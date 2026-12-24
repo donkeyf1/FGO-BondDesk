@@ -1,13 +1,13 @@
 VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(1,0,0,18),prodvers=(1,0,0,18),mask=0x3f,flags=2,OS=0x40004,fileType=1,subtype=0,date=(0,0)),
+  ffi=FixedFileInfo(filevers=(1,0,0,19),prodvers=(1,0,0,19),mask=0x3f,flags=2,OS=0x40004,fileType=1,subtype=0,date=(0,0)),
   kids=[StringFileInfo([StringTable('080404B0',[
     StringStruct('CompanyName','donkey'),
     StringStruct('LegalCopyright','Desktop modifications © 2026 donkey · AGPL-3.0-or-later · see NOTICE.txt'),
     StringStruct('Comments','https://www.bilibili.com/video/BV1ZCStznEpG/'),
     StringStruct('FileDescription','羁绊手帐 · FGO 周回规划器'),
-    StringStruct('FileVersion','1.0.0-beta.18'),
+    StringStruct('FileVersion','1.0.0-beta.19'),
     StringStruct('ProductName','BondDesk · 羁绊手帐'),
-    StringStruct('ProductVersion','1.0.0-beta.18'),
+    StringStruct('ProductVersion','1.0.0-beta.19'),
     StringStruct('OriginalFilename','BondDesk.exe'),
     StringStruct('InternalName','BondDesk')
   ])]),VarFileInfo([VarStruct('Translation',[2052,1200])])])

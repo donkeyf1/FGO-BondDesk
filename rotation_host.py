@@ -1,7 +1,7 @@
 """规划器的本机周回接口。仅在用户点击启动并确认后调用已有引擎。"""
 from collections import deque
 import re, threading, time, csv, os, secrets
-import bridge, engine, local_data as pd, planbundle, runner
+import bridge, engine, local_data as pd, planbundle, runner, stagegoals
 import deskcfg as dc
 from device import require
 captures=pd.Captures()
@@ -18,6 +18,7 @@ def history(k):
     return pd.load(byplan(k),dict(intervals=[],modified=0))
 def save_run(k,lo,hi,rows=None):
     rec=history(k)
+    require(not rec.get('cuts') or lo>rec['cuts'][-1]['end'],'本段已提前完成，不能重复计入。')
     if rec['intervals'] and rec['intervals'][-1][1]+1>=lo:
         a,b=rec['intervals'][-1]
         require(hi>b,'本局已计入，请先核对进度。')
@@ -26,6 +27,16 @@ def save_run(k,lo,hi,rows=None):
     if rows:rec.setdefault('scores',{})[str(hi)]=rows
     rec['modified']=int(time.time())
     pd.write(byplan(k),rec)
+
+def save_cut(k,after,end,targets):
+    rec=history(k)
+    require(rec['intervals'] and rec['intervals'][-1][1]==after and after<end and targets
+            and (not rec.get('cuts') or rec['cuts'][-1]['end']<after),
+            '提前达标与结算记录不一致，请核对。')
+    rec.setdefault('cuts',[]).append(dict(after=after,end=end,targets=list(targets.items())))
+    rec['modified']=int(time.time())
+    pd.write(byplan(k),rec)
+
 def cap(n,lo,hi):
     return type(n) is int and lo<=n<=hi
 
@@ -107,6 +118,7 @@ class Jobs:
         require(valid(profile,PROFILE),'登录数据标记无效。')
         require(valid(session,KEY),'方案会话信息无效。')
         b=planbundle._validate(d['bundle'])
+        b['_goals']=stagegoals.validate(b,d.get('stageGoals',[]))
         b['_session']=session+'-'+profile
         b['_profile']=profile
         b['_manual']=d.get('manual') is True
@@ -146,9 +158,9 @@ class Jobs:
             require(cap(first,1,b['runs']) and cap(last,first,b['runs']),'起始局或结束局超出计划。')
             mode=d['mode']
             require(mode in ('check','team','auto'),'不支持的操作。')
-            keep=d.get('keepFull',False)
-            require(type(keep) is bool and (not keep or mode=='auto'),'满绊继续设置无效。')
-            b['_keep_full']=keep
+            early=d.get('endOnCap',False)
+            require(type(early) is bool and (not early or mode=='auto'),'提前收段设置无效。')
+            b['_end_on_cap']=early
             serial=d['serial']
             require(isinstance(serial,str) and re.fullmatch(r'127\.0\.0\.1:[1-9]\d{0,4}',serial)
                     and int(serial.split(':')[1])<=65535,'请输入 MuMu 本机设备地址。')
@@ -165,6 +177,8 @@ class Jobs:
                             '本机登录数据发生变化，请先同步并重新规划。')
                 rec=history(k)
                 if rec['intervals']:require(first>rec['intervals'][-1][1],'该局已核实结算，不能重复开战。')
+                if rec.get('cuts'):
+                    require(first>rec['cuts'][-1]['end'],'该段已经提前满绊，请从下一段开始。')
                 if rec['intervals'] and first==rec['intervals'][-1][1]+1:
                     lo=max(first-5,rec['intervals'][-1][0])
                     b['_score_history']={n:rec.get('scores',{}).get(str(n)) for n in range(lo,first)}
@@ -181,7 +195,7 @@ class Jobs:
             b['_forms']=forms
             self.ticket=(secrets.token_hex(16),time.monotonic()+180,k,b,profile,mode,first,last,serial,ack,
                          dict(remain=limit,budget=budget,profile=profile,plan=k) if auto else None,current)
-            return dict(ticket=self.ticket[0],saved=current,ack=ack,events=events,auto=auto,ownOnly=own,keepFull=keep,
+            return dict(ticket=self.ticket[0],saved=current,ack=ack,events=events,auto=auto,ownOnly=own,endOnCap=early,
                         title=b['quest']['name'],ap=b['quest'].get('ap'),forms=forms,alias=b['_alias'])
     def start(self,d):
         with self.lock:
@@ -225,11 +239,16 @@ class Jobs:
                         self.log('已核对 BBC 脚本固定站位和本次各段编成。')
                     if b['_forms']:
                         self.log('只读检查不判断战斗形象，请自行核对。' if mode=='check' else '本次战斗形象已由玩家确认，换段时不再询问。')
+                    actual=0
                     def progress(n,rows=None):
+                        nonlocal actual
                         with self.lock:
                             save_run(k,n-1,n-1,rows)
-                            self.line=f'已核实第 {n-1} 局 · 本次完成 {n-first} / {last-first+1} 局'
-                    text=engine.run(mode,dict(b,_confirm=self.confirm_card,_scores=True),first,last,serial,self.log,self.stop.is_set,progress,ack=ack,lanterns=lanterns)
+                            actual+=1
+                            self.line=f'计划第 {n-1} 局已结算 · 本次实刷 {actual} 局'
+                    def complete_stage(after,end,targets):
+                        with self.lock:save_cut(k,after,end,targets)
+                    text=engine.run(mode,dict(b,_confirm=self.confirm_card,_scores=True,_cut=complete_stage),first,last,serial,self.log,self.stop.is_set,progress,ack=ack,lanterns=lanterns)
                     need=bool(mode=='auto' and info(k).get('pending'))
                 except Exception as exc:
                     text=str(exc) or '执行异常，请核对游戏与 BBC。'
@@ -255,7 +274,14 @@ class Jobs:
         if op=='state':return self.status(k)
         if op=='confirm-card':return self.approve_card(d)
         if op=='instance':return d['challenge']
-        if op=='settings':return dc.status(scan=True)
+        if op=='settings':
+            data=dc.status(scan=True)
+            if data['items']['maa']['ok']:
+                import bbc_assist
+                try:data['bbcVersion']=bbc_assist.identify(dc.path('maa'))[1]
+                except ValueError as exc:data['bbcError']=str(exc)
+                except OSError:data['bbcError']='无法读取 BBC 程序，请检查目录权限。'
+            return data
         if op=='launch-bbc':
             with self.lock:
                 require(not self.busy and not self.picking,'周回期间无法启动 BBC。')

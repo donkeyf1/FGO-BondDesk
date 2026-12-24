@@ -173,6 +173,10 @@ def _action(a,quest,allow_map=False):
         raise RuntimeError('回关时出现行动力回复窗口。请处理补给，返回原关卡队伍确认页后再继续。')
     if k=='victory' and d['proof'] and award_prompt(a):
         return '领取已结算的报酬',(641,641)
+    if k=='victory' and d['proof'] and search(a,(508,610,770,685),REF['takeRewards'])[0]>.83:
+        # BBC may have stopped one screen earlier, on the bond summary itself.
+        from stagegoals import bond_page
+        if bond_page(a):return '确认已结算的牵绊页',(641,641)
     if k=='loot' and d['proof'] and d.get('next_center'):
         return '战利品下一步',d['next_center']
     if k=='repeat' and d['proof'] and d.get('close_center'):

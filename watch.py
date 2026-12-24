@@ -40,6 +40,7 @@ class Evidence:
         self.victory_at=None
         self.late_loot=None
         self.candidate=False
+        self.capped=False
 
     def account(self,rows,commit):
         # A second result without a visible battle is provisional until the next
@@ -94,7 +95,8 @@ def stop_owned(log):
         log(f'BBC 停止指令返回异常，{exc}')
     raise RuntimeError('未能确认 BBC 已停止！请立即查看 BBC 并手动停止。')
 
-def launch(dev,n,log,commit,cancelled,record=None,score_base=None,keep_full=False,prior=None):
+def launch(dev,n,log,commit,cancelled,record=None,score_base=None,keep_full=False,prior=None,
+           detector=None,order=None):
     """只启动一次。未知启动结果时不重复发送。"""
     require(not cancelled(),'已取消启动。')
     owned=False
@@ -103,6 +105,8 @@ def launch(dev,n,log,commit,cancelled,record=None,score_base=None,keep_full=Fals
         require(not cancelled(),'已取消启动。')
         owned=True
     tracker=Evidence(n,prior)
+    cap_seen=False
+    settled_victory=False
     if score_base:
         from bondscore import Observations
         obs=Observations(score_base)
@@ -126,7 +130,7 @@ def launch(dev,n,log,commit,cancelled,record=None,score_base=None,keep_full=Fals
             for p in s.get('popups',[]):
                 if '脚本停止' not in p['title'] and '免责声明' not in p['title']:
                     raise RuntimeError('BBC 弹窗需处理，'+p['title'])
-            reading=bool(score_base and tracker.hits and tracker.fighting)
+            reading=bool((score_base or detector) and tracker.hits and tracker.fighting)
             raw,a,page=dev.peek() if reading and not record else dev.snap()
             d=rv.detect_frame(a)
             k=d['kind']
@@ -138,27 +142,52 @@ def launch(dev,n,log,commit,cancelled,record=None,score_base=None,keep_full=Fals
                        and str(settings.get('run_times'))==str(n-tracker.won)
                        and settings.get('battle_type_index')==0)
                 raise SupportLost(clear)
-            if score_base and k=='victory' and d['proof'] and tracker.fighting:
-                obs.see(a)
+            if detector and k in ('battle','repeat','loot','friend'):
+                detector.hits=0
+                cap_seen=settled_victory=False
+            if k=='victory' and d['proof']:
+                if detector and (tracker.fighting or settled_victory):
+                    cap_seen=detector.see(a) or cap_seen
+                if score_base and tracker.fighting:obs.see(a)
             if (armed or active) and tracker.accept(d,now):
-                if score_base:
+                settled_victory=k=='victory'
+                if score_base or detector:
                     # 数字在动画结束后出现。BBC 仍负责操作，只对这段画面加快采样。
                     until=time.monotonic()+1.6
                     if k=='victory':
                         while time.monotonic()<until and not cancelled():
-                            if all(obs.result() or [False]):break
+                            if cap_seen or (score_base and all(obs.result() or [False])):break
                             try:
                                 _,image,_=dev.peek()
                                 if rv.detect_frame(image)['kind']!='victory':break
-                                obs.see(image)
+                                if detector:cap_seen=detector.see(image)
+                                if score_base:obs.see(image)
                             except RuntimeError:break
-                    tracker.account(obs.result(),commit)
-                    obs=Observations(score_base)
+                    rows=obs.result() if score_base else None
+                    if rows and order:rows=[rows[i] for i in order]
+                    tracker.account(rows,commit)
+                    if score_base:obs=Observations(score_base)
                 else:commit(tracker.won,d['evidence'])
                 last=now
                 next_deadline=now+480
                 if tracker.won==n:completed_at=now
             settings=s.get('battle_settings') or {}
+            if cap_seen and settled_victory and tracker.won:
+                # Interrupt only this owned batch, on its verified results page.
+                # Do not take over navigation until BBC confirms it is idle.
+                if tracker.won<n:
+                    if active and owned:
+                        require(settings.get('battle_type_index')==0 and
+                                str(settings.get('run_times')).isdigit() and
+                                n-tracker.won<=int(settings['run_times'])<=n,
+                                'BBC 剩余次数与已核实结算不一致，请核对进度。')
+                        stop_owned(log)
+                        owned=False
+                    require(not bridge.state()['device_running'],'目标已满绊，但 BBC 未确认停止。')
+                    require(not cancelled(),'已请求暂停。')
+                    tracker.capped=True
+                    return tracker
+                tracker.capped=True
             if active:
                 left=settings.get('run_times')
                 require(settings.get('battle_type_index')==0 and str(left).isdigit() and 0<=int(left)<=n,

@@ -12,6 +12,7 @@ import device
 import navigation
 import runner
 import watch
+import stagegoals
 from device import require
 
 from deskcfg import STATE as STORE
@@ -155,15 +156,18 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
             save(bundle,first,last,'feeds',due,True)
             return due
         number=first
+        skipped=0
         sent=False
         feeding=False
         try:
             cfg=dev.guard()
             dev.expected=cfg
             apple=validate(cfg,initial=(cancelled,log))
-            keep_full=bridge.check_bond_mode(cfg,bundle.get('_keep_full',False))
-            if bundle.get('_keep_full'):
-                log('本次满绊后按计划继续，换队、局数和梦火时点不变。')
+            early=bundle.get('_end_on_cap',False)
+            # Defer BBC's untargeted stop only while the planner owns the batch.
+            keep_full=bridge.check_bond_mode(cfg,early)
+            if early:
+                log('本段满绊目标全部达成即收段，只记录实际结算。')
             log('BBC 已连接，出击和补给由 BBC 负责。')
             initial_assist=navigation.assist_page(dev.snap()[1])
             if initial_assist or end<last or (due and lanterns):
@@ -208,6 +212,14 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
                 log(f'准备第 {number} 至 {end} 局。')
                 team=runner.prepare(step,cfg,log,cancelled,apply=True)
                 require(team['same'],'队伍或礼装不符。')
+                order=stagegoals.columns(step,team)
+                goals=bundle.get('_goals',{}).get(step['end']) if early else None
+                detector=None
+                if goals and number<step['end']:
+                    detector=stagegoals.CapDetector(step,order,goals)
+                    names='、'.join(f"{s['name']} Lv.{goals[int(s['id'])]}" for s in step['slots']
+                                   if s['id'] and int(s['id']) in goals)
+                    log('本段满绊目标为 '+names+'。')
                 validate(dev.guard())
                 n=end-number+1
                 log(bridge.set_count(n))
@@ -235,17 +247,35 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
                 prior={i-start+1:rows for i,rows in bundle.get('_score_history',{}).items()
                        if max(step['start'],start-5)<=i<start and rows}
                 try:
-                    watch.launch(dev,n,log,commit,cancelled,score_base=base,keep_full=keep_full,prior=prior)
+                    tracker=watch.launch(dev,n,log,commit,cancelled,score_base=base,keep_full=keep_full,
+                                         prior=prior,order=order,detector=detector)
                 except BaseException:
                     if keep_full:
                         try:bridge._request('bond_continue_finish')
                         except Exception as exc:log(f'请核对 BBC 的满绊设置，{exc}')
                     raise
                 if keep_full:bridge._request('bond_continue_finish')
-                require(number==end+1,'BBC 结束时核实局数与本段不符。')
+                reached=bool(detector and tracker.capped and start<number<=step['end'])
+                require(number==start+tracker.won and (number==end+1 or reached),
+                        'BBC 结束时核实局数与本段不符。')
                 require(not bridge.state()['device_running'],'BBC 尚未停止。')
                 sent=False
+                require(not cancelled(),'已请求暂停。')
+                actual=number-start
+                if reached:
+                    after=number-1
+                    end=step['end']
+                    bundle['_cut'](after,end,goals)
+                    skipped+=end-after
+                    number=end+1
+                    log(f'{names} 已核实满绊。计划第 {after} 局后提前收段，省下 {end-after} 局。')
+                    save(bundle,number,last,'ready')
+                    # A range ending inside this stage never authorizes its later feeds.
+                    if end>last:
+                        return f'目标已满绊，本次实刷 {number-first-skipped} 局。已到所选范围，不执行后续操作。'
                 due=feed_message(bundle,end)
+                if reached and due:
+                    due=due.replace(f'第 {end} 局后','本段已提前达标，')
                 if due and lanterns:
                     cfg=after_batch(cfg)
                     dev.expected=cfg
@@ -256,8 +286,8 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
                     save(bundle,number,last,'feeds',due,True)
                     return due
                 save(bundle,number,last,'done' if end==last else 'ready')
-                log(f'BBC 已停止，确认本段完成 {n} 局。')
-            return f'已核实第 {first} 至 {last} 局共 {last-first+1} 局结算。BBC 已停止。'
+                log(f'BBC 已停止，确认本批实刷 {actual} 局。')
+            return f'已核实本次实刷 {last-first+1-skipped} 局，提前达标省下 {skipped} 局。BBC 已停止。'
         except Exception as exc:
             msg=str(exc) or '程序异常，请核对进度。'
             if isinstance(exc,watch.SupportLost) and exc.clear:

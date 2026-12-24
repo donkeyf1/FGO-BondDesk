@@ -1,4 +1,4 @@
-羁绊手帐 / FGO Bond Desk  1.0.0-beta.18
+羁绊手帐 / FGO Bond Desk  1.0.0-beta.19
 2026-12-24  Windows x64 preview
 
 FGO Bond Desk desktop modifications © 2026 donkey
@@ -18,7 +18,7 @@ progress tracking and optional budgeted bond-cap operations. No original player
 account, hand-written test plan or login response is required to build this package.
 
 The matching complete application source is provided alongside the Windows ZIP
-as BondDesk-1.0.0-beta.18-source.zip. Distributors should make the corresponding
+as BondDesk-1.0.0-beta.19-source.zip. Distributors should make the corresponding
 source and these notices available with the executable.
 
 Game catalog and quest data are derived from Chaldea.

@@ -42,7 +42,7 @@ def _read(sock, length, deadline):
 def _request(command, count=None):
     if command in ("get_status", "get_config", "get_settings", "get_ui_status", "get_popups",
                    "start_battle", "stop_battle","bond_assist_status","bond_assist_select","bond_assist_stop",
-                   "bond_continue_start","bond_continue_finish") and count is None:
+                 "bond_continue_start","bond_continue_finish","bond_compat") and count is None:
         args = {}
     elif command == "set_battle_type" and count is None:
         args = {"battle_type": 0}
@@ -162,7 +162,7 @@ def initial_settings(expected,cancelled,log):
 def check_bond_mode(cfg,enabled):
     if not enabled or cfg.get('fullFriendshipStop')==0:return False
     if cfg.get('fullFriendshipStop')!=1:
-        raise RuntimeError('BBC 的满绊设置无法识别，请核对版本或关闭「满绊后按计划继续」。')
+        raise RuntimeError('BBC 的满绊设置无法识别，请核对版本或关闭「目标满绊后提前结束本段」。')
     try:available=_request('bond_assist_status').get('continueBond') is True
     except RuntimeError:available=False
     if not available:

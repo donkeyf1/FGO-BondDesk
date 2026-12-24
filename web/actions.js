@@ -76,8 +76,44 @@ function rotationBundle() {
     return data;
 }
 
+// Derive cap targets from the original account and the selected plan, not from
+// the current (possibly already projected) login data. Keep the plan key stable.
+function stageGoals(plan,base){
+  const caps=new Map((base??[]).map(p=>[p.id,p.maxRank]));
+  const due=new Map(), filled=new Map(), goals=[];
+  for(const f of plan.feeds??[]){
+    if(!due.has(f.afterRun))due.set(f.afterRun,[]);
+    due.get(f.afterRun).push(f);
+    if(f.filledAfter!=null){
+      if(!filled.has(f.filledAfter))filled.set(f.filledAfter,[]);
+      filled.get(f.filledAfter).push(f);
+    }
+  }
+  let end=0;
+  for(const step of plan.steps){
+    for(const f of due.get(end)??[])caps.set(f.id,f.level);
+    end+=step.runs;
+    const targets=new Map();
+    const gaining=new Set(step.gains.filter(([,amount])=>amount>0).map(([id])=>id));
+    const expect=(id,level)=>{
+      if(level>=10&&level<=15&&caps.get(id)===level&&gaining.has(id))targets.set(id,level);
+    };
+    for(const m of step.milestones??[])for(const level of m.levels)expect(m.id,level);
+    for(const id of step.reached15??[])expect(id,15);
+    for(const f of filled.get(end)??[])expect(f.id,f.level);
+    for(const f of due.get(end)??[])expect(f.id,f.level-1);
+    // A lower, non-cap target cannot be proven by another servant's MAX text.
+    if((step.reached??[]).some(id=>!targets.has(id)))continue;
+    if((due.get(end)??[]).some(f=>targets.get(f.id)!==f.level-1))continue;
+    if((filled.get(end)??[]).some(f=>targets.get(f.id)!==f.level))continue;
+    if(targets.size)goals.push({end,targets:[...targets]});
+  }
+  return goals;
+}
+
 // 在局部闭包中运行。每次从计算时的基准点数推算，重连和重读不重复计入。
-function projectedAccount(before,plan,intervals,opened,lookup,scores={}) {
+function projectedAccount(before,plan,intervals,opened,lookup,scores={},cuts=[]) {
+  const milestones=new Map(cuts.map(c=>[c.end,c.targets]));
   const people=new Map(before.map(p=>[p.id,{...p}]));
   const allow=new Map();
   for(const f of opened)allow.set(f.id,Math.max(f.level,allow.get(f.id)??0));
@@ -145,6 +181,12 @@ function projectedAccount(before,plan,intervals,opened,lookup,scores={}) {
         }else aligned.delete(id);
       }
       if(used<runs){advance((runs-used)*perRun);aligned.delete(id);}
+    }
+    // A confirmed cap applies exactly once, before gains from the next team.
+    for(const [id,level] of milestones.get(last)??[]){
+      const p=people.get(id), max=lookup(id)?.growth?.[level-1];
+      if(!p||!ids.includes(id)||!Number.isSafeInteger(max)||level>p.maxRank)continue;
+      p.points=max;p.rank=level;measured.add(id);aligned.delete(id);
     }
   }
   return {people,covered,read,checked,total,measured};
@@ -265,6 +307,10 @@ function pathView(){
   text('choose-folder',folder.ok?'更换目录':'选择目录');
   text('settings-folder',folder.ok?folder.label:'未设置');
   text('settings-maa',maa.ok?'已关联 · '+maa.label:'选择包含 BBchannel 和 resource 的目录');
+  text('bbc-title',desk.bbcVersion?'BBC '+desk.bbcVersion+' · 助战联动':'BBC 选择助战');
+  text('bbc-note',desk.bbcError||(maa.ok?
+    '保存脚本并退出 BBC（含托盘），再启动助战版。首次启动自动在本机创建独立副本，约需 400 MB。两个版本共用脚本和设置。':
+    '仅规划无需 BBC。自动周回请先关联自己的 MaaFgo MXU 目录，支持 BBC 3.90 和 3.96 x64 的已适配版本。'));
   text('settings-adb',adb.ok?(adb.auto?'自动识别 · MuMu 自带 ADB':'已关联 · adb.exe'):'请启动 MuMu 后重新打开设置');
   if(autoDevice&&desk.device)ui('rot-device').value=desk.device.serial||'';
   text('device-note',desk.device?.note||'国服 · 1280 × 720 横屏');
@@ -455,7 +501,7 @@ function connectData(){
       localStorage.removeItem(legacyCacheKey);
       localStorage.removeItem('bond-rotation-device');
       localStorage.removeItem('bond-rotation-own');
-      localStorage.removeItem('bond-rotation-keep-full');
+      localStorage.removeItem('bond-rotation-end-on-cap');
       location.reload();
     }catch(e){text('desk-error','清除失败，请先关闭其他窗口再试。');}
   };
@@ -487,7 +533,7 @@ function syncProgress(rec,s){
   const m=account.rotation;
   if(m.profile!==rec.profile||m.stamp!==rec.stamp||m.updated>s.history.modified)return;
   const scores=s.history.scores??{};
-  const tick=JSON.stringify([rec.key,s.history.intervals,paper?.verified?.length??0,s.saved?.state,Object.keys(scores).length]);
+  const tick=JSON.stringify([rec.key,s.history.intervals,paper?.verified?.length??0,s.saved?.state,Object.keys(scores).length,s.history.cuts?.length??0]);
   if(tick===lastSave||m.applied===tick){
     if(view?.key===rec.key&&m.estimate){
       text('rot-estimate',m.scoreNote||'已根据结算记录推算羁绊，实际点数以下次登录数据为准。');
@@ -496,7 +542,7 @@ function syncProgress(rec,s){
     return;
   }
   const f=(paper?.profile===rec.profile?paper.verified:[])??[];
-  const {people,covered,read,checked,total,measured}=projectedAccount(rec.base,rec.plan,s.history.intervals,f,personInfo.get.bind(personInfo),scores);
+  const {people,covered,read,checked,total,measured}=projectedAccount(rec.base,rec.plan,s.history.intervals,f,personInfo.get.bind(personInfo),scores,s.history.cuts);
   for(const p of account.servants){
     const q=people.get(p.id);
     if(!q)continue;
@@ -520,7 +566,11 @@ function stageNow(rec,number){
   let end=0;
   view.cards.forEach(({detail},i)=>{
     end+=rec.plan.steps[i].runs;
-    const full=(view.history?.intervals??[]).some(([a,b])=>a<=end-rec.plan.steps[i].runs+1&&b>=end);
+    const cut=view.history?.cuts?.find(c=>c.end===end);
+    const full=!!cut||(view.history?.intervals??[]).some(([a,b])=>a<=end-rec.plan.steps[i].runs+1&&b>=end);
+    if(cut&&!detail.querySelector('.rot-early')){
+      detail.querySelector('summary')?.append(element('span','提前达标 · 省 '+fmt(cut.end-cut.after)+' 局','rot-early rotation-tag'));
+    }
     detail.classList.toggle('rot-finished',full);
     if(i===index)detail.open=true;
   });
@@ -560,8 +610,11 @@ function refreshRange(){
   const blocked=job.busy||processing;
   ui('rot-edit-cap').disabled=blocked||!!worker;
   for(const id of ['first','last','device','limit','qp','segment','own','keep'])ui('rot-'+id).disabled=blocked;
+  const targets=view.goals.find(g=>g.end===plan.steps.slice(0,n+1).reduce((s,x)=>s+x.runs,0))?.targets;
+  const who=targets?.map(([id,level])=>personName(id)+' Lv.'+level).join('、');
   text('rot-keep-note',ui('rot-keep').checked?
-    '本段继续刷到计划局数，不提前换队或使用梦火。仅影响从手帐启动的周回。':
+    (who?'本段满绊目标为 '+who+'。':'本段没有可提前核验的满绊目标。')+
+    '目标全部满绊即收段。范围内自动换队，遇到梦火按下方设置处理。省下的局数不计入结算。':
     '沿用 BBC 的满绊设置。若 BBC 提前停止，手帐会保留已核实的结算。');
   if(finished)for(const id of ['first','last','segment'])ui('rot-'+id).disabled=true;
   text('rot-own-note',ui('rot-own').checked?
@@ -674,8 +727,10 @@ function applyState(v,s,initial=false){
     if(saved.next)stageNow(r,next);
   }
   ui('rot-meter').max=plan.runs;
-  ui('rot-meter').value=progress;
-  text('rot-count','进度 '+fmt(progress)+' / '+fmt(plan.runs)+' 局');
+  const skipped=(s.history?.cuts??[]).reduce((n,c)=>n+c.end-c.after,0);
+  ui('rot-meter').value=progress+skipped;
+  text('rot-count',skipped?'实刷 '+fmt(progress)+' 局 · 提前达标省 '+fmt(skipped)+' 局 · 计划 '+fmt(plan.runs)+' 局':
+    '进度 '+fmt(progress)+' / '+fmt(plan.runs)+' 局');
   text('rot-state',live&&s.review?'等待核对':live?'执行中':pending?'待核实':complete?'已完成':saved.state==='paused'?'已暂停':saved.next?'有存档':'待启动');
   ui('rot-state').className='rotation-tag'+(!live&&pending?' warn':'');
   if(ours&&s.logs?.length){
@@ -693,7 +748,7 @@ async function register(v){
   try{
     const r=v.rec;
     if(!v.bundle)v.bundle=rotationBundle();
-    const s=await call('register',{bundle:v.bundle,ambiguous:ambiguousQuest(v.bundle.quest),manual:!!r.manual,session:r.session,profile:r.profile||'',stamp:r.stamp});
+    const s=await call('register',{bundle:v.bundle,stageGoals:v.goals,ambiguous:ambiguousQuest(v.bundle.quest),manual:!!r.manual,session:r.session,profile:r.profile||'',stamp:r.stamp});
     if(view!==v)return;
     if(r.key&&r.key!==s.key)throw new Error('本地资料与已保存方案不匹配，请重新计算。');
     v.key=r.key=s.key;
@@ -721,7 +776,7 @@ function render(plan,mark,cards,slot){
   sessions.set(plan,r);
   if(rotationCache)rotationCache[slot]=r.session;
   warning='';
-  const v=view={rec:r,mark,cards,err:'',key:'',sending:false};
+  const v=view={rec:r,mark,cards,goals:stageGoals(plan,r.base),err:'',key:'',sending:false};
   ui('rot-alias').value=Number(r.config.quest.id)===4000842&&r.config.quest.ap===40&&
     r.config.quest.name.replace(/\s/g,'')==='类星体·创世纪追忆战α'?'类星体·创世记 追忆战α':'';
   show('rot-estimate',false);
@@ -817,18 +872,18 @@ async function proceed(mode){
     }
     const serial=ui('rot-device').value.trim();
     const ownOnly=ui('rot-own').checked;
-    const keepFull=mode==='auto'&&ui('rot-keep').checked;
+    const endOnCap=mode==='auto'&&ui('rot-keep').checked;
       const alias=ui('rot-alias').value.trim();
-      const request={key:v.key,mode,first,last:lastRun,autoFeed,limit,budget,serial,ownOnly,keepFull,alias};
+      const request={key:v.key,mode,first,last:lastRun,autoFeed,limit,budget,serial,ownOnly,endOnCap,alias};
       let data=await call('prepare',request);
       const prepared=Date.now();
-    if(data.ownOnly!==ownOnly||data.keepFull!==keepFull)throw new Error('手帐版本或周回设置有变，请退出旧版手帐后重新打开。');
+    if(data.ownOnly!==ownOnly||data.endOnCap!==endOnCap)throw new Error('手帐版本或周回设置有变，请退出旧版手帐后重新打开。');
     const count=lastRun-first+1;
     if(mode!=='check'){
       const msg=[data.title+'  ·  MuMu '+serial];
       if(data.alias)msg.push('本次回关核对「'+data.alias+'」及 '+data.ap+' AP。');
       msg.push(ownOnly?'仅核对自有编队。请自行确认助战适合当前脚本。':'同时核对助战从者和礼装。');
-      if(mode==='auto')msg.push(keepFull?'提前满绊仍按原计划继续，不额外增加局数或使用梦火。':'沿用 BBC 的满绊停止设置。');
+      if(mode==='auto')msg.push(endOnCap?'本段目标全部满绊后，先停止 BBC，再按计划换队。需要梦火时按本次设置处理，未刷局数不计入结算。':'沿用 BBC 的满绊停止设置。');
       if(mode==='auto'){
         if(data.ack){
           let q=data.saved.reason||'请先核对实际战果。';
@@ -836,7 +891,7 @@ async function proceed(mode){
           q+='\n\n请确认 BBC 已停止。存档的下一局是第 '+data.saved.next+' 局，确定第 '+first+' 局尚未通关、此前操作已完成吗？';
           if(!confirm(q)){report('未启动，保留原进度。');return;}
         }
-        msg.push('第 '+first+' 至 '+lastRun+' 局，共 '+count+' 局'+(data.ap?'，预计 '+fmt(count*data.ap)+' AP。':'。'));
+        msg.push('第 '+first+' 至 '+lastRun+' 局，最多 '+count+' 局'+(data.ap?'，最多 '+fmt(count*data.ap)+' AP。':'。'));
         msg.push('由 BBC 按段连续出击并按其设置补给。助手不限定苹果总数。请核对脚本、助战与补给设置，关闭出击道具。');
         if(data.auto){
           msg.push('允许自动使用最多 '+limit+' 个梦火，合计不超过 '+fmt(budget)+' 量子。');
@@ -929,7 +984,7 @@ async function init(){
     ui('rot-device').readOnly=autoDevice;
     ui('rot-device').value=autoDevice?'':localStorage.getItem('bond-rotation-device')||'';
     ui('rot-own').checked=localStorage.getItem('bond-rotation-own')!=='off';
-    ui('rot-keep').checked=localStorage.getItem('bond-rotation-keep-full')!=='off';
+    ui('rot-keep').checked=localStorage.getItem('bond-rotation-end-on-cap')!=='off';
     ui('paper-auto').checked=localStorage.getItem('bond-rotation-paper')==='on';
   }catch{}
   saveAccountLabel();
@@ -953,7 +1008,7 @@ async function init(){
   };
   ui('rot-auto').onchange=refreshRange;
   ui('rot-keep').onchange=()=>{
-    try{localStorage.setItem('bond-rotation-keep-full',ui('rot-keep').checked?'on':'off');}catch{}
+    try{localStorage.setItem('bond-rotation-end-on-cap',ui('rot-keep').checked?'on':'off');}catch{}
     refreshRange();
   };
   ui('rot-own').onchange=()=>{
