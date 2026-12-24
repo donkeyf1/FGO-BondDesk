@@ -41,7 +41,8 @@ def _read(sock, length, deadline):
 
 def _request(command, count=None):
     if command in ("get_status", "get_config", "get_settings", "get_ui_status", "get_popups",
-                   "start_battle", "stop_battle","bond_assist_status","bond_assist_select","bond_assist_stop") and count is None:
+                   "start_battle", "stop_battle","bond_assist_status","bond_assist_select","bond_assist_stop",
+                   "bond_continue_start","bond_continue_finish") and count is None:
         args = {}
     elif command == "set_battle_type" and count is None:
         args = {"battle_type": 0}
@@ -158,7 +159,17 @@ def initial_settings(expected,cancelled,log):
         return current
 
 
-def start_batch(n,expected=None,on_send=None):
+def check_bond_mode(cfg,enabled):
+    if not enabled or cfg.get('fullFriendshipStop')==0:return False
+    if cfg.get('fullFriendshipStop')!=1:
+        raise RuntimeError('BBC 的满绊设置无法识别，请核对版本或关闭「满绊后按计划继续」。')
+    try:available=_request('bond_assist_status').get('continueBond') is True
+    except RuntimeError:available=False
+    if not available:
+        raise RuntimeError('当前 BBC 开启了满绊停止。请保存并退出 BBC（含托盘），在新版手帐设置中启动 BBC 助战版，或在 BBC 中关闭满绊停止。')
+    return True
+
+def start_batch(n,expected=None,on_send=None,*,keep_full=False):
     if not _valid_count(n):raise ValueError("次数须在 1 到 500 之间。")
     cfg=bbc_idle()
     if expected is not None and cfg!=expected:
@@ -167,7 +178,7 @@ def start_batch(n,expected=None,on_send=None):
     if settings.get("battle_type_index") != 0 or str(settings.get("run_times")) != str(n):
         raise RuntimeError("BBC 计划次数回读失败。")
     if on_send:on_send()
-    _request("start_battle")
+    _request("bond_continue_start" if keep_full else "start_battle")
 
 
 def stop():

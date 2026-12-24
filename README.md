@@ -6,7 +6,7 @@
 
 ## 下载与上手
 
-在本仓库的 **Releases** 里选择 `BondDesk-1.0.0-beta.17-win-x64.zip`，完整解压，再打开 `BondDesk/BondDesk.exe`。源码包与校验值随版本一起提供。
+在本仓库的 **Releases** 里选择 `BondDesk-1.0.0-beta.18-win-x64.zip`，完整解压，再打开 `BondDesk/BondDesk.exe`。源码包与校验值随版本一起提供。
 
 1. 选择本机的国服登录文件，或点「试用示例」。可关联 PaperMoon 根目录、`results` 或 `results/CN`，勾选「自动同步」。手帐只读取已有的登录结果，本身不抓包。
 2. 找到要刷的关卡，设置局数与 AP 预算，锁定脚本需要的从者和礼装，留出助战位。想自动轮换时，把「按编队顺序分配局数」留空。填 `1,2` 表示总共三局。
@@ -19,13 +19,20 @@
 - 自动梦火默认关闭。开启后会实际消耗梦火和量子。苹果由 BBC 的补给设置管理。请先确认预算和游戏规则。遇到助战失效或识别异常，请先核实游戏画面和已结算局数。
 - 请勿提交登录文件、账号目录、请求内容、个人路径、设备信息或未脱敏的截图。问题反馈请附版本、复现步骤及隐去敏感信息的错误提示。
 
-## 本版回关改进
+## 本版更新
+
+- 同步 [上游 1.14.5 和 1.14.6](https://github.com/Gulzar2000/fgo-bond-planner/compare/7be84bf59...69c6f3a70)。自动配装会去掉只对已满绊成员生效的礼装，仍能帮助其他成员的礼装和玩家手动锁定的礼装会保留。冠位额外两栏仍不占 COST。
+- 每个关卡的最新结果、方案选项和标记阶段保存在本机。编成或账号改变时，旧结果可供查看，请重新计算后再启动。要继续上次任务，请点「上次周回」里的恢复按钮。清除计算结果不会删除已核实的结算记录。
+- 「满绊后按计划继续」默认开启。仅手帐发起的 BBC 批次临时忽略提前满绊，批次结束后恢复设置。到达计划中的梦火节点仍按原有授权和预算处理，助战失效仍会暂停。请保存并完全退出旧 BBC（含托盘），从新版手帐设置重新启动 BBC 助战版。
+- 遇到疑似漏记时，需在同一编队下核对战利品和连续出击画面，并在下一次胜利读到至少两列一致的 NEXT 变化才可补记一局。证据不足时保留待核实状态。旧存档不会被追溯修改。
+
+## 回关核对
 
 先定位唯一的「上次执行」，等菜单渐亮结束后再复核关卡。短暂的闪烁会自动重试。卡片仍有疑问时，玩家可以检查关卡名称、难度和消耗，确认后程序还会重新取图。标记不唯一、AP 明确不符或确认后卡片又变化时不会点击。
 
 ## 致谢与许可
 
-桌面版由 **donkey** 基于 [Gulzar2000 的 FGO 羁绊规划器](https://github.com/Gulzar2000/fgo-bond-planner) 1.14.4 改编。感谢 [BBchannel / BBC](https://github.com/Meowcolm024/FGO-Automata)、[MaaFgo](https://github.com/xlxyvergil/MaaFgo)、PaperMoon、Chaldea、Atlas Academy 及所有贡献者。
+桌面版由 **donkey** 基于 [Gulzar2000 的 FGO 羁绊规划器](https://github.com/Gulzar2000/fgo-bond-planner) 1.14.6 改编。感谢 [BBchannel / BBC](https://github.com/Meowcolm024/FGO-Automata)、[MaaFgo](https://github.com/xlxyvergil/MaaFgo)、PaperMoon、Chaldea、Atlas Academy 及所有贡献者。
 
 程序代码使用 [AGPL-3.0-or-later](LICENSE)。请保留原作者和桌面版的署名与修改说明。游戏素材、数据及第三方组件的权利归各自权利人，详见 [NOTICE.txt](NOTICE.txt) 和 [notices](notices)。本项目为非官方玩家工具。
 

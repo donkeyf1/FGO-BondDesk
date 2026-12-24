@@ -518,6 +518,16 @@ summary span {
 .result-avatar-toggle:hover { background: #f5f8f8; }
 #result.hide-result-avatars .stage-portrait { display: none; }
 #export-status { margin-bottom: 12px; }
+.result-stale {
+  background: #fff9e6;
+  color: #6e4f00;
+  border: 1px solid #e6d18a;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.5;
+}
 
 .back-to-top {
   position: fixed;

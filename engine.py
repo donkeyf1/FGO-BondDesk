@@ -161,6 +161,9 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
             cfg=dev.guard()
             dev.expected=cfg
             apple=validate(cfg,initial=(cancelled,log))
+            keep_full=bridge.check_bond_mode(cfg,bundle.get('_keep_full',False))
+            if bundle.get('_keep_full'):
+                log('本次满绊后按计划继续，换队、局数和梦火时点不变。')
             log('BBC 已连接，出击和补给由 BBC 负责。')
             initial_assist=navigation.assist_page(dev.snap()[1])
             if initial_assist or end<last or (due and lanterns):
@@ -229,7 +232,16 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
                 base=bundle['quest'].get('bond') if (bundle.get('_scores') and
                     sum(bool(s.get('id')) for s in step['slots'])==5 and
                     sum(s.get('name')=='助战' for s in step['slots'])==1) else None
-                watch.launch(dev,n,log,commit,cancelled,score_base=base)
+                prior={i-start+1:rows for i,rows in bundle.get('_score_history',{}).items()
+                       if max(step['start'],start-5)<=i<start and rows}
+                try:
+                    watch.launch(dev,n,log,commit,cancelled,score_base=base,keep_full=keep_full,prior=prior)
+                except BaseException:
+                    if keep_full:
+                        try:bridge._request('bond_continue_finish')
+                        except Exception as exc:log(f'请核对 BBC 的满绊设置，{exc}')
+                    raise
+                if keep_full:bridge._request('bond_continue_finish')
                 require(number==end+1,'BBC 结束时核实局数与本段不符。')
                 require(not bridge.state()['device_running'],'BBC 尚未停止。')
                 sent=False

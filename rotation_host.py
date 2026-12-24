@@ -146,6 +146,9 @@ class Jobs:
             require(cap(first,1,b['runs']) and cap(last,first,b['runs']),'起始局或结束局超出计划。')
             mode=d['mode']
             require(mode in ('check','team','auto'),'不支持的操作。')
+            keep=d.get('keepFull',False)
+            require(type(keep) is bool and (not keep or mode=='auto'),'满绊继续设置无效。')
+            b['_keep_full']=keep
             serial=d['serial']
             require(isinstance(serial,str) and re.fullmatch(r'127\.0\.0\.1:[1-9]\d{0,4}',serial)
                     and int(serial.split(':')[1])<=65535,'请输入 MuMu 本机设备地址。')
@@ -162,6 +165,9 @@ class Jobs:
                             '本机登录数据发生变化，请先同步并重新规划。')
                 rec=history(k)
                 if rec['intervals']:require(first>rec['intervals'][-1][1],'该局已核实结算，不能重复开战。')
+                if rec['intervals'] and first==rec['intervals'][-1][1]+1:
+                    lo=max(first-5,rec['intervals'][-1][0])
+                    b['_score_history']={n:rec.get('scores',{}).get(str(n)) for n in range(lo,first)}
                 require(not any(s['tea'] for s in b['steps'] if s['start']<=last and s['end']>=first),
                         '所选范围需要茶壶，暂不支持。')
                 if current.get('state')=='feeds':
@@ -175,7 +181,7 @@ class Jobs:
             b['_forms']=forms
             self.ticket=(secrets.token_hex(16),time.monotonic()+180,k,b,profile,mode,first,last,serial,ack,
                          dict(remain=limit,budget=budget,profile=profile,plan=k) if auto else None,current)
-            return dict(ticket=self.ticket[0],saved=current,ack=ack,events=events,auto=auto,ownOnly=own,
+            return dict(ticket=self.ticket[0],saved=current,ack=ack,events=events,auto=auto,ownOnly=own,keepFull=keep,
                         title=b['quest']['name'],ap=b['quest'].get('ap'),forms=forms,alias=b['_alias'])
     def start(self,d):
         with self.lock:

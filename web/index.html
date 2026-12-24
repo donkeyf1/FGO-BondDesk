@@ -65,7 +65,7 @@
 </section>
 <dialog class="desk-dialog" id="desk-about" aria-labelledby="desk-about-title">
   <div class="desk-dialog-head"><h2 id="desk-about-title">关于羁绊手帐</h2><button type="button" class="desk-close" id="about-close" aria-label="关闭关于">×</button></div>
-  <p class="note">FGO Bond Desk · Windows x64 · 1.0.0-beta.17</p>
+  <p class="note">FGO Bond Desk · Windows x64 · 1.0.0-beta.18</p>
   <div class="desk-safety">
     <strong>桌面版开发与维护 · <span id="author-name">donkey</span></strong>
     <p><a id="author-video" href="https://www.bilibili.com/video/BV1ZCStznEpG/" target="_blank" rel="noopener noreferrer">在 B 站观看使用教程 ↗</a></p>
@@ -100,7 +100,7 @@
     <p>只选择可信软件。自动周回使用 BBC 第一标签页，苹果和补给策略由 BBC 管理。喂梦火默认关闭。</p></div>
   <p class="note" id="desk-error" role="status"></p>
   <div class="desk-dialog-head"><button type="button" id="desk-forget" class="desk-link">清除本机账号缓存</button><button type="button" class="primary" id="desk-save">完成</button></div>
-  <p class="desk-foot">羁绊手帐 · Windows 预览版 1.0.0-beta.17 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
+  <p class="desk-foot">羁绊手帐 · Windows 预览版 1.0.0-beta.18 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
 </dialog>
 <dialog class="desk-dialog" id="desk-picker" aria-labelledby="pick-title">
   <div class="desk-dialog-head"><h2 id="pick-title">选择历史数据</h2><button type="button" id="pick-close" class="desk-close" aria-label="关闭">×</button></div>
@@ -285,9 +285,11 @@
           <label class="check result-avatar-toggle"><input type="checkbox" id="show-result-avatars" checked>显示头像</label>
           <button type="button" id="export">导出 CSV</button>
           <button type="button" id="export-screenshot">导出截图</button>
+          <button type="button" id="clear-result">清除结果</button>
         </div>
       </div>
       <p class="note result-quest" id="result-quest"></p>
+      <p class="result-stale" id="result-stale" role="status" hidden>当前编成或账号设置已变更，下方显示的是上次缓存的计算结果，可返回编成页重新计算。</p>
       <p class="note" id="export-status" role="status" hidden></p>
       <div id="plan-choice" class="plan-choice" role="group" aria-label="对照方案" hidden></div>
       <p id="switch-search-note" class="note" hidden></p>
@@ -319,6 +321,8 @@
       <label>游戏中显示的完整关卡名<input id="rot-alias" type="text" maxlength="90" placeholder="仅在游戏译名不同时填写，含难度"></label>
       <p class="note">仅用于核对回关卡片。名称、难度和 AP 都一致才会继续。请勿用别名指定其他关卡。</p>
     </details>
+    <div class="rotation-row"><strong>提前满绊</strong><label class="check"><input type="checkbox" id="rot-keep" checked aria-describedby="rot-keep-note">满绊后按计划继续</label></div>
+    <p id="rot-keep-note" class="note">本段继续刷到计划局数，不提前换队或使用梦火。仅影响从手帐启动的周回。</p>
     <div class="rotation-row"><strong id="rot-due">梦火安排</strong><label class="check"><input type="checkbox" id="rot-auto">自动喂梦火并继续</label></div>
     <div id="rot-budget" class="rotation-budget" hidden>
       <label>本次最多使用（个）<input type="number" id="rot-limit" min="1" step="1" value="1"></label>

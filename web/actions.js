@@ -183,6 +183,14 @@ const offline='本机服务未连接，请重新打开羁绊手帐。';
 let view=null, last=null, connected=false, job={}, processing=false, checking=false, loaded=false;
 let paperReading=false, paper=null, manual=false, paperTimer=0, warning='', lastNotice='', lastFile='', lastSave='';
 const sessions=new WeakMap();
+const ready=archive(false).then(saved=>{last=saved;}).catch(()=>{});
+function stale(value){
+  if(!view||!result||visiblePlan()!==view.rec.plan)return;
+  view.stale=value;
+  refreshRange();
+  banner();
+  if(!value&&!view.key)register(view);
+}
 const baselines=new WeakMap();
 const report=(msg,error=false)=>{
   text('rot-status',msg);
@@ -285,7 +293,7 @@ async function confirmImport(parsed,snap,source){
     text('paper-badge','待切换');
     paperMsg('检测到其他账号。已保留现有数据，可在「历史数据」中手动切换。',true);return false;
   }
-  if(!explicit&&result&&(!last||view?.key!==last.key)){
+  if(!explicit&&result&&!restoredPreview&&(!last||view?.key!==last.key)){
     paperMsg('有更新的登录数据。为保留当前方案，等待你点「读取最新」。');return false;
   }
   if(!explicit&&recentEnough(m,snap))return false;
@@ -294,7 +302,7 @@ async function confirmImport(parsed,snap,source){
   }
   const back=recentEnough(m,snap)&&source!=='latest';
   if(explicit&&(back||changedAccount||result)&&!confirm(
-    (changedAccount?'即将切换账号。':back?'所选数据早于或等于当前进度。':'当前方案将关闭。')+
+    (changedAccount?'即将切换账号。':back?'所选数据早于或等于当前进度。':'当前方案会保留为参考。')+
     '原始文件和已记录的局数会保留。确定载入并重新规划吗？'))return false;
   if(job.busy||processing||worker)return false;
   const pinned=source==='history'||source==='file';
@@ -437,14 +445,17 @@ function connectData(){
     refreshRange();
   };
   ui('desk-forget').onclick=async()=>{
-    if(job.busy||processing||worker||choosing||!confirm('清除本机缓存的账号、编队设置和最近方案，并关闭自动同步？登录文件、先前周回记录和用于避免重复消耗的记录会保留。'))return;
+    if(job.busy||processing||worker||choosing||!confirm('清除本机缓存的账号、编队设置和所有关卡的计算结果，并关闭自动同步？登录文件、先前周回记录和用于避免重复消耗的记录会保留。'))return;
     try{
       setAuto(false);
+      resultLoadToken++;
+      await plannerData.clearResults();
       await archive(true,null);
       localStorage.removeItem(cacheKey);
       localStorage.removeItem(legacyCacheKey);
       localStorage.removeItem('bond-rotation-device');
-        localStorage.removeItem('bond-rotation-own');
+      localStorage.removeItem('bond-rotation-own');
+      localStorage.removeItem('bond-rotation-keep-full');
       location.reload();
     }catch(e){text('desk-error','清除失败，请先关闭其他窗口再试。');}
   };
@@ -548,15 +559,19 @@ function refreshRange(){
     '需要梦火时暂停提醒。连续出击和补给由 BBC 负责。');
   const blocked=job.busy||processing;
   ui('rot-edit-cap').disabled=blocked||!!worker;
-  for(const id of ['first','last','device','limit','qp','segment','own'])ui('rot-'+id).disabled=blocked;
+  for(const id of ['first','last','device','limit','qp','segment','own','keep'])ui('rot-'+id).disabled=blocked;
+  text('rot-keep-note',ui('rot-keep').checked?
+    '本段继续刷到计划局数，不提前换队或使用梦火。仅影响从手帐启动的周回。':
+    '沿用 BBC 的满绊设置。若 BBC 提前停止，手帐会保留已核实的结算。');
   if(finished)for(const id of ['first','last','segment'])ui('rot-'+id).disabled=true;
   text('rot-own-note',ui('rot-own').checked?
     '由 BBC 按脚本选助战，手帐仅检查自有从者和礼装。羁绊按方案估算。':
     '由 BBC 选择助战，手帐同时核对助战从者、通常礼装和冠位报酬礼装。');
-  const ready=desk?.items.maa.ok&&desk?.items.adb.ok&&!!view.key&&connected&&ok&&!blocked&&accountOk(r)&&!view.err;
+  const ready=desk?.items.maa.ok&&desk?.items.adb.ok&&!!view.key&&connected&&ok&&!blocked&&accountOk(r)&&!view.err&&!view.stale;
   const missing=desk?['maa','adb'].filter(k=>!desk.items[k].ok).map(k=>k==='maa'?'MaaFgo 目录':'MuMu 的 adb.exe'):[];
   const setup=connected&&!!missing.length&&!blocked;
   const why=ready||blocked||finished?'':!connected?offline:setup?'请先关联'+missing.join('和')+'。':
+    view.stale?'方案设置或账号已有变化，请重新计算。要继续原任务，请从「上次周回」恢复。':
     view.err||(!ok?(a>plan.runs?'方案已完成。':'请核对起始局和结束局。'):
     !accountOk(r)?(accountDemo?'示例仅供预览，请导入账号并重新计算。':'当前账号与方案不一致，请重新计算。'):
     !view.key?'正在关联当前方案…':'正在读取本机配置…');
@@ -621,7 +636,7 @@ function reviewCard(s){
 function banner(){
   const busy=!!job.busy;
   const title=busy?job.title:last?.config?.quest?.name;
-  const same=!!view&&visiblePlan()===view.rec.plan&&!ui('result').hidden&&!ui('planner-screen').hidden;
+  const same=!!view&&!view.stale&&visiblePlan()===view.rec.plan&&!ui('result').hidden&&!ui('planner-screen').hidden;
   const isLast=same&&last?.key&&last.key===view?.key;
   show('rot-current',busy||(!same&&(!!last||!connected)));
   ui('rot-current').classList.toggle('working',busy);
@@ -636,6 +651,7 @@ function banner(){
   ui('rot-notice').classList.toggle('err',!!job.failed);
   ui('planner-input').inert=busy;
   ui('plan-choice').inert=busy;
+  ui('clear-result').disabled=busy||processing;
   ui('team-tab').disabled=busy&&same;
   for(const b of ['paper-read','paper-auto','desk-history','choose-folder'])ui(b).disabled=busy||!connected;
 }
@@ -672,7 +688,7 @@ function applyState(v,s,initial=false){
   }
 }
 async function register(v){
-  if(v!==view||v.err||v.sending||job.busy&&v.rec.key!==job.active)return;
+  if(v!==view||v.err||v.stale||v.sending||job.busy&&v.rec.key!==job.active||!ui('result').getClientRects().length)return;
   v.sending=true;
   try{
     const r=v.rec;
@@ -692,14 +708,18 @@ async function register(v){
     }
   }finally{v.sending=false;}
 }
-function render(plan,mark,cards){
-  const old=sessions.get(plan);
+function render(plan,mark,cards,slot){
+  // Reopen the original session, including its pre-run account snapshot.
+  const ref=rotationCache?.[slot];
+  const saved=ref&&ref===last?.session&&last.quest===ui('quest').value?last:null;
+  const old=sessions.get(plan)||(saved&&{...saved,plan});
   if(!baselines.has(resultConfig))baselines.set(resultConfig,account?.rotation?.updated??0);
-  const r=old||{plan,config:structuredClone(resultConfig),session:newId(),quest:ui('quest').value,
+  const r=old||{plan,config:structuredClone(resultConfig),session:ref||newId(),quest:ui('quest').value,
     baseline:baselines.get(resultConfig),
     base:account?.servants.map(({id,rank,maxRank,points})=>({id,rank,maxRank,points}))??[],
     profile:account?.rotation?.profile??'',stamp:account?.rotation?.stamp??0,identity:account?signature(account):'',manual:!!account?.rotation?.manual};
   sessions.set(plan,r);
+  if(rotationCache)rotationCache[slot]=r.session;
   warning='';
   const v=view={rec:r,mark,cards,err:'',key:'',sending:false};
   ui('rot-alias').value=Number(r.config.quest.id)===4000842&&r.config.quest.ap===40&&
@@ -731,14 +751,17 @@ function render(plan,mark,cards){
   text('rot-state','待核对');
   text('rot-quest',questLine(resultConfig.quest));
   report('正在关联当前显示的方案…');
-  refreshRange();
-  banner();
-  register(v);
+  // renderResult calls stale() after the result and its fingerprint are in place.
 }
 function restore(r){
   if(!r)return;
   if(worker)return report('请先等待计算结束。',true);
   browse(r.quest==='custom'?'#/planner':'#/planner/'+r.quest);
+  resultLoadToken++;
+  rotationCache=null;
+  restoredPreview=false;
+  resultFingerprint='';
+  stageMarks={};
   result=r.plan;
   resultConfig=r.config;
   showingFewer=false;
@@ -781,7 +804,7 @@ function confirmRotation(data,summary,mode){
 }
 async function proceed(mode){
   const v=view;
-  if(!v?.key||job.busy||processing||visiblePlan()!==v.rec.plan||!accountOk(v.rec))return;
+  if(!v?.key||v.stale||job.busy||processing||visiblePlan()!==v.rec.plan||!accountOk(v.rec))return;
   processing=true;warning='';refreshRange();report('正在核对本次范围…');
   try{
     const r=v.rec,first=number('rot-first'),lastRun=number('rot-last'),autoFeed=ui('rot-auto').checked;
@@ -794,16 +817,18 @@ async function proceed(mode){
     }
     const serial=ui('rot-device').value.trim();
     const ownOnly=ui('rot-own').checked;
+    const keepFull=mode==='auto'&&ui('rot-keep').checked;
       const alias=ui('rot-alias').value.trim();
-      const request={key:v.key,mode,first,last:lastRun,autoFeed,limit,budget,serial,ownOnly,alias};
+      const request={key:v.key,mode,first,last:lastRun,autoFeed,limit,budget,serial,ownOnly,keepFull,alias};
       let data=await call('prepare',request);
       const prepared=Date.now();
-    if(data.ownOnly!==ownOnly)throw new Error('手帐版本或编队核对设置有变，请重新打开手帐。');
+    if(data.ownOnly!==ownOnly||data.keepFull!==keepFull)throw new Error('手帐版本或周回设置有变，请退出旧版手帐后重新打开。');
     const count=lastRun-first+1;
     if(mode!=='check'){
       const msg=[data.title+'  ·  MuMu '+serial];
       if(data.alias)msg.push('本次回关核对「'+data.alias+'」及 '+data.ap+' AP。');
       msg.push(ownOnly?'仅核对自有编队。请自行确认助战适合当前脚本。':'同时核对助战从者和礼装。');
+      if(mode==='auto')msg.push(keepFull?'提前满绊仍按原计划继续，不额外增加局数或使用梦火。':'沿用 BBC 的满绊停止设置。');
       if(mode==='auto'){
         if(data.ack){
           let q=data.saved.reason||'请先核对实际战果。';
@@ -828,7 +853,7 @@ async function proceed(mode){
         data=fresh;
       }
     }
-    if(v!==view||worker||!accountOk(r))throw new Error('方案发生了变化，请重新核对。');
+    if(v!==view||v.stale||worker||!accountOk(r))throw new Error('方案发生了变化，请重新核对。');
     if(mode==='auto'){
       await archive(true,r);
       last=r;
@@ -897,13 +922,14 @@ async function poll(){
 }
 async function init(){
   if(loaded)return;
-  try{last=await archive(false);}catch{}
+  await ready;
   loaded=true;
   try{
     autoDevice=localStorage.getItem('bond-device-choice')!=='manual';
     ui('rot-device').readOnly=autoDevice;
     ui('rot-device').value=autoDevice?'':localStorage.getItem('bond-rotation-device')||'';
     ui('rot-own').checked=localStorage.getItem('bond-rotation-own')!=='off';
+    ui('rot-keep').checked=localStorage.getItem('bond-rotation-keep-full')!=='off';
     ui('paper-auto').checked=localStorage.getItem('bond-rotation-paper')==='on';
   }catch{}
   saveAccountLabel();
@@ -926,6 +952,10 @@ async function init(){
     }
   };
   ui('rot-auto').onchange=refreshRange;
+  ui('rot-keep').onchange=()=>{
+    try{localStorage.setItem('bond-rotation-keep-full',ui('rot-keep').checked?'on':'off');}catch{}
+    refreshRange();
+  };
   ui('rot-own').onchange=()=>{
     try{localStorage.setItem('bond-rotation-own',ui('rot-own').checked?'on':'off');}catch{}
     refreshRange();
@@ -948,6 +978,7 @@ async function init(){
         (saved.rotation.stamp>account.rotation.stamp||saved.rotation.updated>account.rotation.updated)){
         account=saved;
         saveAccountLabel();renderLanternSettings();renderSlots();renderExclusions(true);
+          syncResultStaleState();
         refreshRange();
       }
     }catch{}
@@ -956,7 +987,7 @@ async function init(){
   if(last?.key&&last.key===job.active&&job.busy&&!view)restore(last);
   setInterval(()=>{if(!processing)poll();},1500);
 }
-globalThis.rotationUI={render,importLocal,busy:()=>processing||job.busy||paperReading,init};
+globalThis.rotationUI={render,importLocal,busy:()=>processing||job.busy||paperReading,init,stale,ready};
 if(cacheReady)init();
 else{
   const waiting=setInterval(()=>{if(cacheReady){clearInterval(waiting);init();}},100);

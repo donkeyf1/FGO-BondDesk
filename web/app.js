@@ -1,4 +1,4 @@
-/* BondDesk, Windows 桌面版。新增本机同步和周回联动。基于 fgo-bond-planner 1.14.4，AGPL-3.0。 */
+/* BondDesk, Windows 桌面版。新增本机同步和周回联动。基于 fgo-bond-planner 1.14.6，AGPL-3.0。 */
 /* bond-rotation-link v1 */
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 'use strict';
@@ -50,7 +50,21 @@ let accountDemo = false;
 let result = null;
 let showingFewer = false;
 let resultConfig = null;
-const currentStages = new WeakMap();
+let stageMarks = {};
+let resultFingerprint = '';
+let rotationCache = null;
+let restoredPreview = false;
+
+// Upstream's compact result is for display. Keep the identifiers and budgets used by the desktop runner.
+function desktopResultConfig(config) {
+  const {id, phase, bond, ap, singleRun} = config.quest ?? {};
+  const packed = plannerData.packResultConfig(config);
+  Object.assign(packed.quest, {id, phase, bond, ap, singleRun});
+  const {orderedRuns, apBudget, runLimit} = config;
+  return {...packed, orderedRuns, apBudget, runLimit};
+}
+let resultLoadToken = 0;
+let activePlannerTab = 'team';
 let worker = null;
 let updatingGameData = false;
 
@@ -162,7 +176,7 @@ function savePlannerCache(saveQuest = true) {
         manualLanterns: [...manualLanterns.values()], lanternCatchUpIds: [...lanternCatchUpIds]});
     }
     localStorage.setItem(cacheKey, JSON.stringify({route: location.hash, quest, library: readFields(libraryFields),
-      showResultAvatars: $('show-result-avatars').checked, account, accountDemo, cePriorityKeys,
+      showResultAvatars: $('show-result-avatars').checked, activeTab: activePlannerTab, account, accountDemo, cePriorityKeys,
       manualPeople: [...manualPeople.values()], profiles: Object.fromEntries(questProfiles)}));
     $('cache-warning').hidden = true;
     $('active-cache-badge').hidden = !questProfiles.has(quest);
@@ -187,6 +201,7 @@ function restorePlannerCache(saved) {
   }
   restoreFields(libraryFields, saved.library);
   if (typeof saved.showResultAvatars === 'boolean') $('show-result-avatars').checked = saved.showResultAvatars;
+  activePlannerTab = saved.activeTab === 'results' ? 'results' : 'team';
   syncResultAvatars();
 }
 
@@ -258,7 +273,7 @@ function runBudget(config) {
   const ordered = String(config.orderedRuns || '').trim();
   const counts = ordered ? ordered.split(/[,，]/).map(s => /^\d+$/.test(s.trim()) ? Number(s) : 0) : [];
   const total = counts.reduce((a, b) => a + b, 0);
-  const validOrder = counts.length === config.formations?.length && counts.every(x => x > 0 && Number.isSafeInteger(x)) && Number.isSafeInteger(total);
+  const validOrder = counts.length === (config.formations?.length ?? config.formationCount) && counts.every(x => x > 0 && Number.isSafeInteger(x)) && Number.isSafeInteger(total);
   const ap = config.quest.ap > 0 && config.apBudget != null ? Math.floor(config.apBudget / config.quest.ap) : Infinity;
   const max = Math.min(config.mode === 'runs' ? config.runLimit ?? Infinity : Infinity, ap, config.quest.singleRun ? 1 : Infinity);
   const bound = config.quest.singleRun && max === 1 ? '本关只能打 1 局' :
@@ -289,16 +304,99 @@ function updateBudgetNote() {
   $('run-order-tools').hidden = !b.ordered;
 }
 
-function clearResult() {
+function activeStageSlot() {
+  return (showingFewer ? 'fewer' : 'baseline') + (selectedPlan()?.forceGrouping?.grouped ? 'Grouped' : '');
+}
+
+function currentPlanFingerprint() {
+  return plannerData.hashFingerprint({
+    questKey: $('quest').value,
+    config: configFromForm(),
+    account: accountForPlan(),
+    profile: account?.rotation?.profile,
+    stamp: account?.rotation?.stamp,
+    demo: accountDemo,
+    catalogVersion: catalog.version,
+  });
+}
+
+function syncResultStaleState() {
   updateBudgetNote();
+  $('result-stale').hidden = !result || !resultFingerprint || resultFingerprint === currentPlanFingerprint();
+  globalThis.rotationUI?.stale(!$('result-stale').hidden);
+}
+
+function persistResultCache(key = $('quest').value) {
+  if (!result || !resultConfig || !rotationCache) return;
+  const record = plannerData.packResultRecord({
+    result,
+    config: resultConfig,
+    showingFewer,
+    stages: stageMarks,
+    fingerprint: resultFingerprint,
+  });
+  record.config = resultConfig;
+  record.rotationCache = {...rotationCache};
+  plannerData.saveResult(key, record).catch(() => {});
+}
+
+function resetResultView() {
+  updateBudgetNote();
+  rotationCache = null;
+  restoredPreview = false;
   result = null;
   showingFewer = false;
   resultConfig = null;
+  stageMarks = {};
+  resultFingerprint = '';
   $('result').hidden = true;
+  $('result-stale').hidden = true;
   $('results-tab').disabled = true;
-  showPlannerTab(false);
+  showPlannerTab(false, false, false);
   setError('');
   if (!worker) $('working').textContent = '';
+}
+
+function clearResult(deleteCache = false) {
+  resultLoadToken++;
+  resetResultView();
+  if (deleteCache) {
+    activePlannerTab = 'team';
+    plannerData.deleteResult($('quest').value).catch(() => {});
+    savePlannerCache(false);
+  }
+}
+
+async function loadQuestResult(key, {openResultsTab = false} = {}) {
+  const token = ++resultLoadToken;
+  let record;
+  try {
+    record = await plannerData.readResult(key);
+  } catch {
+    return false;
+  }
+  if (token !== resultLoadToken || $('quest').value !== key || worker || !plannerData.isValidResultRecord(record)) {
+    return false;
+  }
+  // Cache restoration can race a manual resume or a different quest selection.
+  await globalThis.rotationUI?.ready;
+  if (token !== resultLoadToken || $('quest').value !== key || worker) return false;
+  if (!record.fingerprint || !record.rotationCache || !record.config.quest) return false;
+  result = record.result;
+  restoredPreview = true;
+  rotationCache = record.rotationCache ?? {};
+  resultConfig = desktopResultConfig(record.config);
+  showingFewer = Boolean(record.showingFewer && result.switchSearch?.alternative);
+  stageMarks = plannerData.normalizeStages(record.stages);
+  resultFingerprint = record.fingerprint ?? '';
+  try {
+    renderResult({switchTab: openResultsTab, scroll: false});
+  } catch {
+    resetResultView();
+    setError('上次结果无法读取，请重新计算。已结算的周回记录仍保留。');
+    return false;
+  }
+  return true;
 }
 
 function canPlan() {
@@ -387,7 +485,7 @@ function updateQuest() {
   $('active-quest').firstElementChild.append(badge);
   refreshSupport(availableSupport(preset));
   updateRunButton();
-  clearResult();
+  resetResultView();
 }
 
 function refreshSupport(value = $('support').value) {
@@ -452,7 +550,7 @@ function updateSlot() {
   renderSlots();
   renderLanternSettings();
   updateRunButton();
-  clearResult();
+  syncResultStaleState();
   savePlannerCache();
 }
 
@@ -646,7 +744,7 @@ function moveCEPriority(key, targetKey) {
   let index = 0;
   cePriorityKeys = all.map((item) => visible.has(item) ? ordered[index++] : item);
   cancelWork();
-  clearResult();
+  syncResultStaleState();
   renderCEPriority(key);
   savePlannerCache(false);
 }
@@ -783,7 +881,7 @@ function selectAllLanternCatchUp() {
   for (const {id} of deployablePendingLanterns()) lanternCatchUpIds.add(id);
   cancelWork();
   renderLanternCatchUp();
-  clearResult();
+  syncResultStaleState();
   savePlannerCache();
 }
 
@@ -1024,7 +1122,7 @@ function setExclusions(ids, exclude) {
   updateExclusionCount();
   renderExclusions(true);
   renderLanternSettings();
-  clearResult();
+  syncResultStaleState();
   savePlannerCache();
 }
 
@@ -1072,7 +1170,6 @@ function updateExclusionCount() {
 
 function acceptAccount(parsed, demo = false) {
   cancelWork();
-  clearResult();
   account = parsed;
   accountDemo = demo;
   for (const id of importedCardIds()) supplementedCEs.delete(`${id}:1`);
@@ -1098,6 +1195,7 @@ function acceptAccount(parsed, demo = false) {
   renderCEPool();
   renderLanternSettings();
   updateRunButton();
+  syncResultStaleState();
   savePlannerCache(questProfiles.has($('quest').value));
 }
 
@@ -1132,7 +1230,7 @@ function syncMode() {
   $('optimize-quartz').disabled = mode !== 'runs';
   $('level-label').firstChild.textContent = all ? '全员目标等级' : lanterns ? '自动换人羁绊上限' : '羁绊计分上限';
   syncSwitchSettings();
-  clearResult();
+  syncResultStaleState();
 }
 
 function syncSwitchSettings() {
@@ -1205,7 +1303,7 @@ function calculate(event) {
   event.preventDefault();
   if (globalThis.rotationUI?.busy()) { setError('请先等待当前周回或账号同步结束。'); return; }
   if (!canPlan() || worker || updatingGameData) return;
-  clearResult();
+  setError('');
   runCalculation({...configFromForm(), memoryMode: searchMemoryMode()});
 }
 
@@ -1248,10 +1346,16 @@ function runCalculation(config) {
     cancelWork();
     $('working').textContent = '';
     if (data.error) { setError(data.error); return; }
+    resultLoadToken++;
     result = data.result;
     showingFewer = Boolean(result.switchSearch?.alternative);
-    resultConfig = config;
-    renderResult();
+    resultConfig = desktopResultConfig(config);
+    restoredPreview = false;
+    rotationCache = {};
+    stageMarks = {};
+    resultFingerprint = currentPlanFingerprint();
+    renderResult({switchTab: true, scroll: true});
+    persistResultCache();
   };
   worker.onerror = (event) => {
     event.preventDefault();
@@ -1274,7 +1378,7 @@ function syncBackToTop() {
   $('back-to-top').hidden = $('result').hidden || window.scrollY <= 0;
 }
 
-function showPlannerTab(results, scroll = false) {
+function showPlannerTab(results, scroll = false, persist = true) {
   const showResults = Boolean(results && result);
   $('planner-input').hidden = showResults;
   $('result').hidden = !showResults;
@@ -1282,6 +1386,10 @@ function showPlannerTab(results, scroll = false) {
   $('results-tab').setAttribute('aria-pressed', String(showResults));
   if (scroll) window.scrollTo(0, 0);
   syncBackToTop();
+  if (persist) {
+    activePlannerTab = showResults ? 'results' : 'team';
+    savePlannerCache(false);
+  }
 }
 
 function selectedPlan() { return showingFewer ? result?.switchSearch?.alternative : result; }
@@ -1308,7 +1416,7 @@ function renderSwitchComparison(baseline) {
       button.setAttribute('aria-pressed', String(showingFewer === selected));
       button.append(element('strong', title), element('span', `${fmt(plan.runs)} 局 · ${fmt(plan.ap)} AP · 换队 ${fmt(plan.switches)} 次`),
         element('small', `${fmt(plan.total)} 有效羁绊`));
-      button.onclick = () => { showingFewer = selected; renderResult(); };
+      button.onclick = () => { showingFewer = selected; renderResult({switchTab: true, scroll: false}); persistResultCache(); };
       return button;
     }));
   }
@@ -1325,11 +1433,12 @@ function renderSwitchComparison(baseline) {
   status.textContent = `${scope}最多 ${fmt(search.ceiling)} 局，${goal}。${tradeoff}${outcome}`;
 }
 
-function renderResult() {
+function renderResult({switchTab = true, scroll = true} = {}) {
   $('export-status').hidden = true;
   renderSwitchComparison(result);
   renderGroupingComparison(selectedPlan());
-  renderSelectedPlan(visiblePlan());
+  renderSelectedPlan(visiblePlan(), {switchTab, scroll});
+  syncResultStaleState();
 }
 
 function renderGroupingComparison(base) {
@@ -1378,7 +1487,7 @@ function stageMilestones(step, lanternMode) {
   });
 }
 
-function renderSelectedPlan(result) {
+function renderSelectedPlan(result, {switchTab = true, scroll = true} = {}) {
   $('result-quest').textContent = resultConfig.quest.name;
   const all = resultConfig.mode === 'all';
   const lanternMode = resultConfig.mode === 'lanterns';
@@ -1446,7 +1555,9 @@ function renderSelectedPlan(result) {
     if (!feedNotes.has(feed.filledAfter)) feedNotes.set(feed.filledAfter, []);
     feedNotes.get(feed.filledAfter).unshift(element('p', `${personName(feed.id)}刷满 Lv.${feed.level}，完成 1 个梦火`, 'note stage-note lantern-fill'));
   }
-  let currentStage = currentStages.get(result);
+  const stageSlot = activeStageSlot();
+  let currentStage = Number.isInteger(stageMarks[stageSlot]) && stageMarks[stageSlot] < result.steps.length
+    ? stageMarks[stageSlot] : undefined;
   const stages = result.steps.map((step, i) => {
     const start = runs + 1;
     runs += step.runs;
@@ -1455,7 +1566,7 @@ function renderSelectedPlan(result) {
     detail.open = i < 3 || currentStage === i;
     const range = !step.runs ? '参考编成' : start === runs ? `第 ${fmt(start)} 局` : `第 ${fmt(start)}–${fmt(runs)} 局`;
     const label = element('summary', step.runs ? `${range}（共 ${fmt(step.runs)} 局）` : range);
-    if (resultConfig.formations?.length > 1) label.append(stageValue(element('span', `编队 ${step.formationIndex + 1}`),
+    if ((resultConfig.formationCount ?? resultConfig.formations?.length ?? 1) > 1) label.append(stageValue(element('span', `编队 ${step.formationIndex + 1}`),
       previous && previous.formationIndex !== step.formationIndex));
     const credited = step.gains.reduce((n, [, gain]) => n + gain, 0);
     label.append(element('span', step.fillOnly ? `COST ${step.cost} · 每局理论羁绊 ${fmt(step.rawBond)} 点`
@@ -1542,31 +1653,34 @@ function renderSelectedPlan(result) {
       detail.append(mark);
       mark.onclick = (event) => {
         event.stopPropagation();
-        setCurrentStage(currentStage === i ? undefined : i);
+        setCurrentStage(currentStage === i ? undefined : i, true);
       };
       detail.onclick = (event) => {
         if (currentStage === i || window.getSelection()?.toString()) return;
         if (detail.open && label.contains(event.target)) event.preventDefault();
-        setCurrentStage(i);
+        setCurrentStage(i, true);
       };
     }
     return {detail, mark, currentLabel};
   });
-  function setCurrentStage(index) {
+  function setCurrentStage(index, persist = false) {
     currentStage = index;
-    currentStages.set(result, index);
+    if (index == null) delete stageMarks[stageSlot];
+    else stageMarks[stageSlot] = index;
     stages.forEach(({detail, mark, currentLabel}, i) => {
       const selected = i === index;
       detail.classList.toggle('stage-current', selected);
       currentLabel.hidden = !selected;
       mark.setAttribute('aria-pressed', String(selected));
     });
+    if (persist) persistResultCache();
   }
-  setCurrentStage(currentStage);
+  setCurrentStage(currentStage, false);
   $('stages').replaceChildren(...(feedNotes.get(0) ?? []), ...stages.map(({detail}) => detail));
   $('results-tab').disabled = false;
-  showPlannerTab(true, true);
-  globalThis.rotationUI?.render(result, setCurrentStage, stages);
+  if (switchTab) showPlannerTab(true, scroll, true);
+  else syncBackToTop();
+  globalThis.rotationUI?.render(result, setCurrentStage, stages, activeStageSlot());
 }
 
 function downloadBlob(blob, filename) {
@@ -1702,7 +1816,7 @@ async function captureResult() {
   snapshot.append(element('p', '羁绊手帐 · 桌面版开发与维护 ' + $('author-name').textContent +
     '　｜　B 站 ' + $('author-video').pathname.split('/')[2], 'snapshot-credit'));
   snapshot.querySelector('#rot-box')?.remove();
-  snapshot.querySelectorAll('[hidden], .result-export-actions, #export-status, .stage-mark').forEach((node) => node.remove());
+  snapshot.querySelectorAll('[hidden], .result-export-actions, #export-status, #result-stale, .stage-mark').forEach((node) => node.remove());
   snapshot.querySelectorAll('details').forEach((node) => { node.open = true; });
   const portraitUrls = new Map();
   if ($('show-result-avatars').checked) {
@@ -1850,7 +1964,7 @@ $('formation-select').addEventListener('change', () => {
 });
 $('formation-copy').addEventListener('click', () => editFormation('copy'));
 $('formation-remove').addEventListener('click', () => editFormation('remove'));
-$('size').addEventListener('change', () => { refreshSupport(availableSupport(presets.get($('quest').value))); updateRunButton(); clearResult(); savePlannerCache(); });
+$('size').addEventListener('change', () => { refreshSupport(availableSupport(presets.get($('quest').value))); updateRunButton(); syncResultStaleState(); savePlannerCache(); });
 $('support').addEventListener('change', updateSlot);
 $('region').addEventListener('change', updateSlot);
 $('grand-mode').addEventListener('change', () => {
@@ -1879,10 +1993,11 @@ $('planner').addEventListener('submit', calculate);
 $('planner').addEventListener('input', (event) => {
   if (event.target.id === 'filter-query' || event.target.id === 'formation-select' || $('exclusions').contains(event.target)) return;
   if (worker) { cancelWork(); $('working').textContent = '设置已变更，请重新计算。'; }
-  clearResult();
+  syncResultStaleState();
   savePlannerCache();
 });
 $('cancel').addEventListener('click', () => { cancelWork(); $('working').textContent = '已停止计算。'; });
 $('show-result-avatars').addEventListener('change', () => { syncResultAvatars(); savePlannerCache(false); });
 $('export').addEventListener('click', saveCsv);
 $('export-screenshot').addEventListener('click', saveScreenshot);
+$('clear-result').addEventListener('click', () => clearResult(true));

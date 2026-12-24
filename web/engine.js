@@ -1,4 +1,4 @@
-/* BondDesk, Windows 桌面版。新增本机同步和周回联动。基于 fgo-bond-planner 1.14.4，AGPL-3.0。 */
+/* BondDesk, Windows 桌面版。新增本机同步和周回联动。基于 fgo-bond-planner 1.14.6，AGPL-3.0。 */
 /* bond-rotation-link v1 */
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 'use strict';
@@ -494,6 +494,11 @@ function createBondEngine() {
     return sum(team.map((member, i) => member == null ? 0 : Math.min(scoreRoom[member], raw[i] * multiplier)));
   }
 
+  const earningRoom = (ctx, remaining) => ctx.stepRoom ?? remaining;
+  const activeMember = (ctx, member, remaining, fillOnly) => member != null && (fillOnly || earningRoom(ctx, remaining)[member] > 0);
+  const activeRaw = (ctx, team, raw, remaining, fillOnly) => sum(team.map((member, i) =>
+    activeMember(ctx, member, remaining, fillOnly) ? raw[i] : 0));
+
   function rewardProgress(person, start, end, cap) {
     // Use fractional progress to rank partial plans and count only completed rewards in the result.
     let value = 0;
@@ -578,7 +583,7 @@ function createBondEngine() {
     }
   }
 
-  function buildLoadout(ctx, recipients, grandSlots) {
+  function buildLoadout(ctx, recipients, grandSlots, active) {
     const base = recipients.map(() => [0, 0]);
     const gear = [];
     for (const [i, slot] of ctx.slots.entries()) {
@@ -593,7 +598,7 @@ function createBondEngine() {
         const pool = lock ? [{...lock, cost: slot.support || reward ? 0 : lock.cost, items: [lock]}] : groups;
         const options = pool.map((group) => ({cost: group.cost, items: group.items, support: slot.support,
           vector: contribution(group.effects, traits, recipients, i)}))
-          .filter((option) => lock || option.vector.some(([rate, flat]) => rate > 0 || flat > 0));
+          .filter((option) => lock || option.vector.some(([rate, flat], pos) => (!active || active[pos]) && (rate > 0 || flat > 0)));
         if (!lock) options.push(null);
         gear.push({i, reward, options, locked: Boolean(lock)});
       }
@@ -643,13 +648,15 @@ function createBondEngine() {
       const score = (draft) => fillOnly ? 0 : credits(team, draft.raw, remaining, multiplier, scoreRoom);
       const extra = (draft) => fillOnly ? 0 : credits(team, draft.raw, remaining, multiplier);
       if (!best || (quartz(candidate) - quartz(best) || score(candidate) - score(best) || extra(candidate) - extra(best) ||
-          sum(candidate.raw) - sum(best.raw) || candidate.filledCEs - best.filledCEs) > 0) best = candidate;
+          activeRaw(ctx, team, candidate.raw, remaining, fillOnly) - activeRaw(ctx, team, best.raw, remaining, fillOnly) ||
+          candidate.filledCEs - best.filledCEs) > 0) best = candidate;
     }
     return best;
   }
 
   function optimizeProfileGear(ctx, team, profiles, grand, remaining, scoreRoom, multiplier, fillOnly) {
-    const {gear, base, cost} = buildLoadout(ctx, profiles, grand);
+    const active = fillOnly ? null : team.map((member) => activeMember(ctx, member, remaining, false));
+    const {gear, base, cost} = buildLoadout(ctx, profiles, grand, active);
     if (cost > ctx.config.maxCost) return null;
     const bonus = bond15Members(ctx, team, remaining).length * bond15Rate;
     let states = [{cost, rates: base.map((v) => v[0]), flats: base.map((v) => v[1]), choices: [], score: 0}];
@@ -665,7 +672,7 @@ function createBondEngine() {
         draft.quartz = fillOnly ? 0 : quartzProgress(ctx, team, raw, remaining, multiplier, scoreRoom);
         draft.score = fillOnly ? 0 : credits(team, raw, remaining, multiplier, scoreRoom);
         draft.extra = fillOnly ? 0 : credits(team, raw, remaining, multiplier);
-        draft.rawScore = sum(raw);
+        draft.rawScore = activeRaw(ctx, team, raw, remaining, fillOnly);
         draft.filled = draft.choices.filter(Boolean).length;
         if (next.length === ctx.memory.beam && compare(draft, next.at(-1)) >= 0) continue;
         const chosen = draft.choices.filter(Boolean).map((c) => ceKey(c.items[0]) + (c.support ? 's' : 'o')).sort();
@@ -796,7 +803,7 @@ function createBondEngine() {
     const extra = fillOnly ? 0 : credits(candidate.members, candidate.raw, remaining, multiplier);
     const earning = ctx.config.mode === 'all' && !fillOnly
       ? candidate.members.filter((member, pos) => member != null && remaining[member] > 0 && candidate.raw[pos] > 0).length : 0;
-    return {quartz, score, earning, extra, rawSum: sum(candidate.raw)};
+    return {quartz, score, earning, extra, rawSum: activeRaw(ctx, candidate.members, candidate.raw, remaining, fillOnly)};
   }
 
   function metricsDiff(a, b) {
@@ -1004,22 +1011,28 @@ function createBondEngine() {
     return {next, gains};
   }
 
-  function rowEquipment(ctx, team, keepGear) {
+  function rowEquipment(ctx, team, keepGear, earningIds) {
     const cards = team.equipped.map((pair) => pair.map((ce) => ce ? {id: ce.id, name: ce.name, level: ce.level} : null));
-    if (keepGear) return {cards, cost: team.cost};
-    let {cost, rates, flats} = team;
+    const totals = raw => ({
+      rawBond: sum(raw),
+      rotationRaw: team.members.flatMap((i, j) => i == null ? [] : [[ctx.people[i].id, raw[j]]]),
+    });
+    if (keepGear) return {cards, cost: team.cost, ...totals(team.raw)};
+    let {cost, rates, flats, raw} = team;
     const bonus = team.bond15.length * bond15Rate;
     for (const gear of [...team.automaticGear].sort((a, b) => b.cost - a.cost)) {
       const nextRates = rates.map((value, i) => value - gear.vector[i][0]);
       const nextFlats = flats.map((value, i) => value - gear.vector[i][1]);
       const without = resultFor(ctx, team.members, nextRates, nextFlats, bonus, team.supportFront);
-      if (!without.every((raw, i) => raw === team.raw[i])) continue;
+      if (!without.every((value, i) =>
+        (earningIds && (team.members[i] == null || !earningIds.has(ctx.people[team.members[i]].id))) || value === raw[i])) continue;
       cards[gear.i][gear.position] = null;
       rates = nextRates;
       flats = nextFlats;
+      raw = without;
       cost -= gear.cost;
     }
-    return {cards, cost};
+    return {cards, cost, ...totals(raw)};
   }
 
   function formationCoverage(ctx, team, cards) {
@@ -1077,7 +1090,8 @@ function createBondEngine() {
   }
 
   function rowFor(ctx, team, played, before, runs, tea, keepGear) {
-    const equipment = rowEquipment(ctx, team, keepGear);
+    const earningIds = runs > 0 ? new Set(played.gains.map(([id]) => id)) : null;
+    const equipment = rowEquipment(ctx, team, keepGear, earningIds);
     const reached = [];
     const reached15 = [];
     for (const member of team.members) {
@@ -1088,7 +1102,7 @@ function createBondEngine() {
       const {bond15Gap, id} = ctx.people[member];
       if (previous < bond15Gap && current >= bond15Gap) reached15.push(id);
     }
-    return {runs, tea, ...equipment, rotationRaw: team.members.flatMap((i,j) => i == null ? [] : [[ctx.people[i].id, team.raw[j]]]), gains: played.gains, grand: team.grand, reached, reached15, rawBond: sum(team.raw),
+    return {runs, tea, ...equipment, gains: played.gains, grand: team.grand, reached, reached15,
       formationIndex: team.formationIndex, supportIndex: team.supportIndex,
       forms: team.profiles.map((profile) => profile?.form ?? null),
       ...rowFormDetails(ctx, team, equipment.cards),
@@ -2166,17 +2180,17 @@ function createBondEngine() {
     return search;
   }
 
-  function enumerateTeams(ctx, stop, preserveFormation = false) {
+  function enumerateTeams(ctx, stop, preserveFormation = false, fillOnly = false) {
     const teams = [];
     for (const template of ctx.templates) {
-      const candidates = enumerateTemplate({...ctx, ...template}, stop, preserveFormation, ctx.memory.teams - teams.length);
+      const candidates = enumerateTemplate({...ctx, ...template}, stop, preserveFormation, ctx.memory.teams - teams.length, fillOnly);
       if (!candidates || stop()) return null;
       for (const candidate of candidates) teams.push(candidate);
     }
     return teams;
   }
 
-  function enumerateTemplate(ctx, stopSearch, preserveFormation, limit) {
+  function enumerateTemplate(ctx, stopSearch, preserveFormation, limit, fillOnly = false) {
     const team = ctx.slots.map((s) => ctx.personById.get(s.servant) ?? null);
     const roster = ctx.people.flatMap((person, i) => ctx.eligible[i] && !ctx.locked.has(person.id) ? [i] : []);
     if (roster.length > 7 || ctx.slots.length > 6) return null;
@@ -2186,7 +2200,8 @@ function createBondEngine() {
     const stop = () => results.size >= limit || stopSearch();
     function outfits(grand, profiles) {
       if (stop()) return;
-      const {gear, base, cost} = buildLoadout(ctx, profiles, grand);
+      const active = fillOnly ? null : team.map((member) => member != null && ctx.initial[member] > 0);
+      const {gear, base, cost} = buildLoadout(ctx, profiles, grand, active);
       function equip(i, state) {
         if (stop() || state.cost > ctx.config.maxCost) return;
         if (i === gear.length) {
@@ -2398,7 +2413,7 @@ function createBondEngine() {
     if (!ctx.config.exact) return best;
     let nodes = 0;
     const deadline = Date.now() + 500;
-    for (const entry of enumerateTeams(ctx, () => ++nodes > 40000 || Date.now() >= deadline) ?? []) {
+    for (const entry of enumerateTeams(ctx, () => ++nodes > 40000 || Date.now() >= deadline, false, true) ?? []) {
       if (Date.now() >= deadline) break;
       const team = scoreTeam(ctx, entry, remaining);
       if (!best || (sum(team.raw) - sum(best.raw) || compareFill(team, best)) > 0) best = team;
@@ -2547,7 +2562,7 @@ function createBondEngine() {
       let multiplier = useTea ? ctx.config.multiplier : 1;
       const autoEligible = ctx.countGoals ? available : null;
       const orderedIndex = ctx.orderedEnds?.findIndex((end) => runs < end);
-      const teamCtx = focus || autoEligible || ctx.orderedEnds ? {...ctx, autoEligible, teamFocus: focus, orderedIndex} : ctx;
+      const teamCtx = {...ctx, autoEligible, teamFocus: focus, orderedIndex, stepRoom: available};
       const teamMultiplier = multiplier * Math.min(block || 1, ctx.maxRuns - runs, useTea ? tea : Infinity);
       let selected;
       if (ctx.catchUpGoals.size) {

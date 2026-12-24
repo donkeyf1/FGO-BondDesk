@@ -1,4 +1,4 @@
-羁绊手帐 / FGO Bond Desk  1.0.0-beta.17
+羁绊手帐 / FGO Bond Desk  1.0.0-beta.18
 2026-12-24  Windows x64 preview
 
 FGO Bond Desk desktop modifications © 2026 donkey
@@ -6,7 +6,7 @@ Desktop project author and maintainer: donkey
 Video guide https://www.bilibili.com/video/BV1ZCStznEpG/
 AGPL-3.0-or-later. Existing upstream and third-party notices remain in effect.
 
-A community desktop adaptation of fgo-bond-planner 1.14.4.
+A community desktop adaptation of fgo-bond-planner 1.14.6.
 Original project and contributors
 https://github.com/Gulzar2000/fgo-bond-planner
 Original licensing and per-file notices are preserved. The planning application
@@ -18,7 +18,7 @@ progress tracking and optional budgeted bond-cap operations. No original player
 account, hand-written test plan or login response is required to build this package.
 
 The matching complete application source is provided alongside the Windows ZIP
-as BondDesk-1.0.0-beta.17-source.zip. Distributors should make the corresponding
+as BondDesk-1.0.0-beta.18-source.zip. Distributors should make the corresponding
 source and these notices available with the executable.
 
 Game catalog and quest data are derived from Chaldea.

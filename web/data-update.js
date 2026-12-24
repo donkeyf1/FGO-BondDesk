@@ -267,21 +267,87 @@ const plannerData = (() => {
     return {...result, timestamp};
   }
 
+  const stageSlotKeys = ['baseline', 'baselineGrouped', 'fewer', 'fewerGrouped'];
+
+  function packResultConfig(config) {
+    return {
+      quest: {
+        name: config?.quest?.name ?? '自定义关卡',
+        classLabel: config?.quest?.classLabel || '',
+      },
+      mode: config?.mode ?? 'runs',
+      level: config?.level ?? 10,
+      lanternTarget: config?.lanternTarget ?? null,
+      mustFinishAuto: Boolean(config?.mustFinishAuto),
+      forceGrouping: Boolean(config?.forceGrouping),
+      memoryMode: config?.memoryMode ?? 'balanced',
+      formationCount: config?.formations?.length ?? config?.formationCount ?? 1,
+    };
+  }
+
+  function normalizeStages(stages) {
+    const clean = {};
+    if (!stages || typeof stages !== 'object') return clean;
+    for (const key of stageSlotKeys) {
+      const value = stages[key];
+      if (Number.isInteger(value) && value >= 0) clean[key] = value;
+    }
+    return clean;
+  }
+
+  function packResultRecord({result, config, showingFewer, stages, fingerprint, savedAt = Date.now()}) {
+    return {
+      version: 1,
+      savedAt,
+      result,
+      config: packResultConfig(config),
+      showingFewer: Boolean(showingFewer),
+      stages: normalizeStages(stages),
+      fingerprint: typeof fingerprint === 'string' ? fingerprint : '',
+    };
+  }
+
+  function isValidResultRecord(record) {
+    return Boolean(record && typeof record === 'object' && record.result && Array.isArray(record.result.steps) &&
+      record.config && typeof record.config === 'object');
+  }
+
+  function hashFingerprint(value) {
+    try {
+      const text = JSON.stringify(value);
+      if (typeof text !== 'string') return '';
+      let h1 = 0x811c9dc5;
+      let h2 = 0x01000193;
+      for (let i = 0; i < text.length; i++) {
+        const ch = text.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 0x01000193);
+        h2 = Math.imul(h2 ^ ch, 0x85ebca6b);
+      }
+      return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+    } catch {
+      return '';
+    }
+  }
+
   function database() {
     return new Promise((resolve, reject) => {
-      const request = indexedDB.open('fgo-bond-planner.data', 1);
-      request.onupgradeneeded = () => request.result.createObjectStore('updates');
+      const request = indexedDB.open('fgo-bond-planner.data', 2);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains('updates')) db.createObjectStore('updates');
+        if (!db.objectStoreNames.contains('results')) db.createObjectStore('results');
+      };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
   }
 
-  async function useStore(mode, operation) {
+  async function useStore(storeName, mode, operation) {
     const db = await database();
     try {
       return await new Promise((resolve, reject) => {
-        const tx = db.transaction('updates', mode);
-        const request = operation(tx.objectStore('updates'));
+        const tx = db.transaction(storeName, mode);
+        const request = operation(tx.objectStore(storeName));
         tx.oncomplete = () => resolve(request.result);
         tx.onabort = () => reject(tx.error ?? new Error('资料缓存读写失败'));
       });
@@ -291,15 +357,20 @@ const plannerData = (() => {
   }
 
   return {download, compileTeam, compileQuests, questEventEffects,
-    read: (key) => useStore('readonly', (store) => store.get(key)),
-    save: (key, value) => useStore('readwrite', (store) => {
+    packResultConfig, normalizeStages, packResultRecord, isValidResultRecord, hashFingerprint,
+    read: (key) => useStore('updates', 'readonly', (store) => store.get(key)),
+    save: (key, value) => useStore('updates', 'readwrite', (store) => {
       const current = store.get(key);
       current.onsuccess = () => {
         if (current.result?.timestamp > value.timestamp) store.transaction.abort();
         else store.put(value, key);
       };
       return current;
-    })};
+    }),
+    readResult: (key) => useStore('results', 'readonly', (store) => store.get(key)),
+    clearResults: () => useStore('results', 'readwrite', (store) => store.clear()),
+    saveResult: (key, value) => useStore('results', 'readwrite', (store) => store.put(value, key)),
+    deleteResult: (key) => useStore('results', 'readwrite', (store) => store.delete(key))};
 })();
 
 if (typeof module !== 'undefined') module.exports = plannerData;

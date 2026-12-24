@@ -10,31 +10,76 @@ class SupportLost(RuntimeError):
         self.clear=clear
         super().__init__('该支援角色不存在，周回已暂停。请手动选择新助战后再继续。')
 
+def confirms_gap(history,won,rows):
+    """Only compare the nearest readable NEXT for each own slot in this formation."""
+    if not rows or len(rows)!=5:return False
+    matched=0
+    for i,current in enumerate(rows):
+        if not current:continue
+        gain,need=current
+        for offset in range(1,6):
+            prev=history.get(won-offset)
+            if not prev or len(prev)!=5 or not prev[i]:continue
+            old_gain,old_need=prev[i]
+            # A rank-up resets NEXT and cannot supply evidence for a missing battle.
+            if old_need>need:
+                if gain<=0 or gain!=old_gain or old_need-need!=gain*(offset+1):return False
+                matched+=1
+            break
+    return matched>=2
+
 class Evidence:
-    def __init__(self,limit):
+    def __init__(self,limit,prior=None):
         self.limit=limit
         self.won=0
         self.fighting=False
         self.hits=0
         self.saw_start=False
         self.last_result=None
+        self.scores=dict(prior or {})
+        self.victory_at=None
+        self.late_loot=None
+        self.candidate=False
 
-    def accept(self,d):
+    def account(self,rows,commit):
+        # A second result without a visible battle is provisional until the next
+        # normal victory. Neither elapsed time nor BBC's counter earns a credit.
+        if self.candidate and self.won<self.limit and confirms_gap(self.scores,self.won,rows):
+            commit(self.won,'战利品、连续出击及至少两位从者的 NEXT 变化一致，补记遗漏结算')
+            self.won+=1
+        self.candidate=False
+        if rows:self.scores[self.won]=rows
+        self.scores.pop(self.won-5,None)
+        commit(self.won,self.last_result,rows)
+
+    def accept(self,d,now=None):
+        if now is None:now=time.monotonic()
         kind=d['kind']
         if kind in ('defeat','disconnect','support_lost'):
             raise RuntimeError(d['evidence'])
         if kind=='battle':
             require(self.won < self.limit,'超过计划次数，已请求停止 BBC。')
+            self.victory_at=self.late_loot=None
             self.fighting=True
             self.saw_start=True
             self.hits=0
-        if not self.fighting:return False
+        if not self.fighting:
+            if d['proof'] and self.won+1<self.limit:
+                if kind=='loot' and self.victory_at is not None:
+                    if now-self.victory_at>=60:self.late_loot=now
+                    self.victory_at=None
+                elif kind=='repeat':
+                    if self.late_loot is not None and 0<=now-self.late_loot<=15:
+                        self.candidate=True
+                    self.victory_at=self.late_loot=None
+            return False
         if d['proof'] and kind in ('victory','loot','repeat'):
             self.hits+=1
             if kind!='victory' or self.hits>=2:
                 self.fighting=False
                 self.won+=1
                 self.last_result=d['evidence']
+                if kind=='victory':self.victory_at=now
                 self.hits=0
                 return True
         return False
@@ -49,7 +94,7 @@ def stop_owned(log):
         log(f'BBC 停止指令返回异常，{exc}')
     raise RuntimeError('未能确认 BBC 已停止！请立即查看 BBC 并手动停止。')
 
-def launch(dev,n,log,commit,cancelled,record=None,score_base=None):
+def launch(dev,n,log,commit,cancelled,record=None,score_base=None,keep_full=False,prior=None):
     """只启动一次。未知启动结果时不重复发送。"""
     require(not cancelled(),'已取消启动。')
     owned=False
@@ -57,12 +102,12 @@ def launch(dev,n,log,commit,cancelled,record=None,score_base=None):
         nonlocal owned
         require(not cancelled(),'已取消启动。')
         owned=True
-    tracker=Evidence(n)
+    tracker=Evidence(n,prior)
     if score_base:
         from bondscore import Observations
         obs=Observations(score_base)
     try:
-        bridge.start_batch(n,dev.expected,sending)
+        bridge.start_batch(n,dev.expected,sending,keep_full=keep_full)
         log(f'已向 BBC 请求连续出击 {n} 局，等待运行状态。')
         start=last=time.monotonic()
         armed=False
@@ -95,7 +140,7 @@ def launch(dev,n,log,commit,cancelled,record=None,score_base=None):
                 raise SupportLost(clear)
             if score_base and k=='victory' and d['proof'] and tracker.fighting:
                 obs.see(a)
-            if (armed or active) and tracker.accept(d):
+            if (armed or active) and tracker.accept(d,now):
                 if score_base:
                     # 数字在动画结束后出现。BBC 仍负责操作，只对这段画面加快采样。
                     until=time.monotonic()+1.6
@@ -107,7 +152,7 @@ def launch(dev,n,log,commit,cancelled,record=None,score_base=None):
                                 if rv.detect_frame(image)['kind']!='victory':break
                                 obs.see(image)
                             except RuntimeError:break
-                    commit(tracker.won,d['evidence'],obs.result())
+                    tracker.account(obs.result(),commit)
                     obs=Observations(score_base)
                 else:commit(tracker.won,d['evidence'])
                 last=now

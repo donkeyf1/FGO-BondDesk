@@ -7,14 +7,72 @@ SERVER='3d0f7837a3d2a92665cd37d9f8f28a2d6cac79a8d2580bd9c1c5c6cf958ce9b9'
 # Runs under BBC's embedded Python 3.6, on its existing loopback dispatcher only.
 EXTENSION=r'''
 import threading as _bd_thread
+import time as _bd_time
 _bd_lock=_bd_thread.Lock()
 _bd_status={'state':'idle','detail':''}
+_bd_session=None
 def _bd_info():
-    return dict(_bd_status,success=True,version=1)
+    return dict(_bd_status,success=True,version=1,continueBond=True)
+
+def _bd_restore(session):
+    global _bd_session
+    if _bd_session is not session:return
+    page,settings,value=session
+    if settings.get('fullFriendshipStop')==0:
+        settings['fullFriendshipStop']=value
+    _bd_session=None
+
+def _bd_finish():
+    with _bd_lock:
+        if _bd_session:
+            if _bd_session[0].device.running:
+                return {'success':False,'error':'battle active'}
+            _bd_restore(_bd_session)
+        return {'success':True}
+
+def _bd_watch(session):
+    # Restore on idle even when the planner is closed unexpectedly.
+    seen=False
+    end=_bd_time.monotonic()+15
+    while True:
+        _bd_time.sleep(.2)
+        with _bd_lock:
+            if _bd_session is not session:return
+            if session[0].device.running:seen=True
+            elif seen or _bd_time.monotonic()>=end:
+                _bd_restore(session)
+                return
+
+def _bd_continue():
+    global _bd_session
+    if not _bd_lock.acquire(False):return {'success':False,'error':'busy'}
+    try:
+        page=get_bb_page()
+        if (_bd_session or not page or page.device.running or not page.device.available
+                or page.stopping or not popup_event_queue.empty()):
+            return {'success':False,'error':'not ready'}
+        cfg=page.SS
+        if cfg.get('fullFriendshipStop')!=1:
+            return {'success':False,'error':'settings changed'}
+        session=(page,cfg,cfg['fullFriendshipStop'])
+        _bd_session=session
+        try:
+            cfg['fullFriendshipStop']=0
+            if page.SS.get('fullFriendshipStop')!=0:
+                _bd_restore(session)
+                return {'success':False,'error':'not writable'}
+            _bd_thread.Thread(target=_bd_watch,args=(session,),daemon=True).start()
+            reply=_bd_original()
+            if not reply.get('success') and not page.device.running:_bd_restore(session)
+            return reply
+        except Exception:
+            if not page.device.running:_bd_restore(session)
+            raise
+    finally:_bd_lock.release()
 def _bd_pick():
     if not _bd_lock.acquire(False):return {'success':False,'error':'busy'}
     page=get_bb_page()
-    if page is None or page.device.running or not page.device.available or page.stopping or not popup_event_queue.empty():
+    if _bd_session or page is None or page.device.running or not page.device.available or page.stopping or not popup_event_queue.empty():
         _bd_lock.release()
         return {'success':False,'error':'not ready'}
     _bd_status.update(state='working',detail='')
@@ -71,10 +129,13 @@ def _bd_abort():
     return _bd_info()
 def _bd_start():
     if not _bd_lock.acquire(False):return {'success':False,'error':'selecting support'}
-    try:return _bd_original()
+    try:
+        if _bd_session:return {'success':False,'error':'previous battle active'}
+        return _bd_original()
     finally:_bd_lock.release()
 _bd_original=CommandDispatcher.HANDLERS['start_battle']
-CommandDispatcher.HANDLERS.update(bond_assist_status=_bd_info,bond_assist_select=_bd_pick,bond_assist_stop=_bd_abort,start_battle=_bd_start)
+CommandDispatcher.HANDLERS.update(bond_assist_status=_bd_info,bond_assist_select=_bd_pick,bond_assist_stop=_bd_abort,start_battle=_bd_start,
+                                  bond_continue_start=_bd_continue,bond_continue_finish=_bd_finish)
 '''
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -103,9 +164,9 @@ def launch():
     try:
         with socket.create_connection(('127.0.0.1',25001),timeout=.6):
             try:
-                if bridge._request('bond_assist_status').get('version')==1:return {'note':'BBC 助战版已启动。'}
+                if bridge._request('bond_assist_status').get('continueBond') is True:return {'note':'BBC 助战版已启动。'}
             except RuntimeError:pass
-            raise ValueError('请先保存配置并退出原 BBC（含托盘），再启动助战版。')
+            raise ValueError('请先保存配置并退出当前 BBC（含托盘），再启动新版助战版。')
     except OSError:pass
     exe,bbc=prepare()
     if subprocess.Popen([str(exe)],cwd=str(bbc),close_fds=True).poll() is not None:

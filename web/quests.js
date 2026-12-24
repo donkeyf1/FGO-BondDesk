@@ -201,6 +201,7 @@ function renderRoute() {
       if (quest) presets.set(key, phasePreset(quest, phase));
       plannerKey = key;
       openQuestProfile(key);
+      loadQuestResult(key, {openResultsTab: false});
     }
   }
   window.scrollTo(0, detail || planner ? 0 : libraryScroll);
@@ -267,13 +268,13 @@ async function updateData(kind) {
     } else {
       $('version').textContent = `游戏资料 ${catalog.version}`;
       $('cost').max = catalog.maxCost;
-      clearResult();
     }
     const [id, phase] = activeKey.split('/').map(Number);
     const quest = byQuest.get(id);
     if (quest && repeatablePhase(quest) === phase) presets.set(activeKey, phasePreset(quest, phase));
     openQuestProfile(activeKey);
     renderRoute();
+    await loadQuestResult(activeKey, {openResultsTab: activePlannerTab === 'results'});
     status.textContent = kind === 'quests' ? `关卡已更新 · ${pack.version} · ${fmt(pack.phases.length)} 个可重复阶段` :
       `编成已更新 · ${pack.version} · ${fmt(pack.servants.length)} 位从者 · ${fmt(pack.ces.length)} 张羁绊礼装`;
   } catch (error) {
@@ -303,17 +304,28 @@ async function initializeLibrary() {
   renderLibraryFilters();
   const savedPlanner = readPlannerCache();
   restorePlannerCache(savedPlanner);
+  const savedRoute = /^#\/(?:quests|quest\/\d+|planner(?:\/\d+\/\d+)?)$/.test(savedPlanner.route) ? savedPlanner.route : '#/quests';
+  const initialRoute = location.hash || savedRoute;
+  const [, routeName, routeId, routePhaseId] = initialRoute.split('/');
+  const routeQuest = routeName === 'planner' && routeId ? byQuest.get(Number(routeId)) : null;
+  const routePhase = Number(routePhaseId);
   const [savedId, savedPhase] = typeof savedPlanner.quest === 'string' ? savedPlanner.quest.split('/').map(Number) : [];
   const savedQuest = byQuest.get(savedId);
-  if (savedQuest && repeatablePhase(savedQuest) === savedPhase) {
+  if (routeName === 'planner' && !routeId) {
+    plannerKey = 'custom';
+  } else if (routeQuest && repeatablePhase(routeQuest) === routePhase) {
+    plannerKey = `${routeQuest.id}/${routePhase}`;
+    presets.set(plannerKey, phasePreset(routeQuest, routePhase));
+  } else if (savedQuest && repeatablePhase(savedQuest) === savedPhase) {
     plannerKey = `${savedId}/${savedPhase}`;
     presets.set(plannerKey, phasePreset(savedQuest, savedPhase));
   } else {
     plannerKey = 'custom';
   }
   openQuestProfile(plannerKey);
-  const savedRoute = /^#\/(?:quests|quest\/\d+|planner(?:\/\d+\/\d+)?)$/.test(savedPlanner.route) ? savedPlanner.route : '#/quests';
-  history.replaceState({bondEntry: true}, '', location.hash || savedRoute);
+  const restored = await loadQuestResult(plannerKey, {openResultsTab: activePlannerTab === 'results'});
+  if (!restored) activePlannerTab = 'team';
+  history.replaceState({bondEntry: true}, '', initialRoute);
   window.addEventListener('popstate', renderRoute);
   refreshLibrary();
   cacheReady = true;
