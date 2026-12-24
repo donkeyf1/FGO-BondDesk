@@ -1,0 +1,38 @@
+羁绊手帐 / FGO Bond Desk  1.0.0-beta.17
+2026-12-24  Windows x64 preview
+
+FGO Bond Desk desktop modifications © 2026 donkey
+Desktop project author and maintainer: donkey
+Video guide https://www.bilibili.com/video/BV1ZCStznEpG/
+AGPL-3.0-or-later. Existing upstream and third-party notices remain in effect.
+
+A community desktop adaptation of fgo-bond-planner 1.14.4.
+Original project and contributors
+https://github.com/Gulzar2000/fgo-bond-planner
+Original licensing and per-file notices are preserved. The planning application
+and these modifications are distributed under GNU AGPL v3 or later. See LICENSE.
+
+Changes in this release include a Windows launcher and loopback service, local file
+sync and account selection, team and CE recognition, BBchannel integration,
+progress tracking and optional budgeted bond-cap operations. No original player
+account, hand-written test plan or login response is required to build this package.
+
+The matching complete application source is provided alongside the Windows ZIP
+as BondDesk-1.0.0-beta.17-source.zip. Distributors should make the corresponding
+source and these notices available with the executable.
+
+Game catalog and quest data are derived from Chaldea.
+https://github.com/chaldea-center/chaldea
+Offline portraits and class icons are sourced via Atlas Academy.
+https://atlasacademy.io/
+Fate/Grand Order, associated marks, artwork and UI graphics remain the property
+of their respective owners. This is an unofficial project. No endorsement by the
+game, the original planner, MuMu, MaaFgo, BBchannel or any data provider is implied.
+Rights to game materials are separate from the application code license.
+
+Bundled runtime notices are under notices/. Python and its library notices, Tcl/Tk,
+NumPy and OpenBLAS, OpenCV, PyInstaller bootloader and related licenses are included
+where applicable. Microsoft system runtime libraries are provided under their
+respective Microsoft terms. Pillow is used only to build the icon. MuMu, MaaFgo,
+BBchannel, game clients, game accounts and login data providers are not included.
+

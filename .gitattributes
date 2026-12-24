@@ -1,0 +1,5 @@
+* -text
+*.png binary
+*.npz binary
+*.npy binary
+*.ico binary

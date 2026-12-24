@@ -1,0 +1,32 @@
+# Local builds
+.venv/
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.zip
+*.exe
+*.pdb
+*.dll
+*.log
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+# Local user data
+.env*
+*.key
+*.pem
+local.session
+preferences.json
+records/
+captures/
+results/
+[Tt][Oo][Pp][Ll][Oo][Gg][Ii][Nn]*
+*.csv
+*.h264
+*.mp4
+*.sqlite*
+*.db
+*.dmp
+*.bak

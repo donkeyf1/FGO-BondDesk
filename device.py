@@ -1,0 +1,263 @@
+"""MuMu 国服 1280×720，操作范围仅限队伍确认、队伍编制、从者与礼装选择。"""
+import functools
+import re
+import subprocess
+import time
+from pathlib import Path
+import cv2
+import numpy as np
+import vision
+import cevision as ce
+import filters
+from bridge import bbc_idle
+
+from deskcfg import path as _path
+ADB = _path("adb")
+SERIAL = '127.0.0.1:16384'
+ROOT = Path(__file__).resolve().parent
+CENTERS = (134, 334, 534, 749, 949, 1149)
+HOME = ('confirm','edit')
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+@functools.lru_cache(None)
+def anchors():
+    result = {}
+    path=ROOT/'controls.npz'
+    with np.load(path, allow_pickle=False) as z:
+        for key in z.files:
+            page,x,y = key.split('_')
+            result.setdefault(page,[]).append((int(x),int(y),z[key]))
+    return result
+
+def matches(a, page):
+    for x,y,tpl in anchors()[page]:
+        if page=='sv' and x==920 and y==105 and filters.button(a,'sv') is True:
+            continue
+        h,w=tpl.shape[:2]
+        roi = cv2.resize(a[y:y+2*h,x:x+2*w], (w,h), interpolation=cv2.INTER_AREA)
+        if cv2.absdiff(roi,tpl).mean() > 12 or cv2.matchTemplate(roi,tpl,cv2.TM_CCOEFF_NORMED)[0,0] < .89:
+            return False
+    return True
+
+def classify(a):
+    candidates = [p for p in anchors() if matches(a,p)]
+    return candidates[0] if len(candidates)==1 else None
+
+def roster(a,support=None,own_only=False):
+    slots=vision._identify(a,ce.MAA)
+    ids=[s['id'] for s in slots]
+    actual=vision._support(a,ce.MAA)
+    require(actual is not None and (support is None or support==actual),
+            '未能唯一确认助战标记，或实际助战位置与 BBC 不符。')
+    if own_only:
+        ids[actual-1]='@support'
+    unknown=[str(i+1) for i,sid in enumerate(ids) if not sid]
+    require(not unknown, '无法核验第 '+ '、'.join(unknown)+' 位从者，请检查空位或遮挡。')
+    require(len(set(ids[:actual-1]+ids[actual:]))==5,'自有从者身份重复，无法确认队伍。')
+    return ids
+
+@functools.lru_cache(None)
+def faces(sid):
+    folder=ce.MAA/'resource/base/image/servant_face'
+    ans=[]
+    seen=set()
+    require(sid.isascii() and sid.isdigit() and len(sid)>=5, '从者 ID 错误')
+    prefix='f_'+sid[:-2]
+    extra=folder/'f_8002000.png'
+    for f in [*folder.glob(prefix+'*.png')]+([extra] if sid=='800100' and extra.is_file() else []):
+        if f!=extra and not re.fullmatch(prefix+r'\d{3}d?\.png', f.name):continue
+        b=f.read_bytes()
+        if b in seen:continue
+        seen.add(b)
+        img=cv2.imdecode(np.frombuffer(b,np.uint8),1)
+        chip=cv2.resize(img,(118,118))[30:78,20:106]
+        ans.append((chip,cv2.resize(chip,(43,24),interpolation=cv2.INTER_AREA)))
+    require(ans, f'图库里缺少从者 {sid} 的卡面。')
+    return ans
+
+def locate(a,sid):
+    small=cv2.resize(a[170:720,80:1210],None,fx=.5,fy=.5,interpolation=cv2.INTER_AREA)
+    hits={}
+    for chip,thumb in faces(sid):
+        m=cv2.matchTemplate(small,thumb,cv2.TM_CCOEFF_NORMED)
+        for _ in range(32):
+            _,score,_,(u,v)=cv2.minMaxLoc(m)
+            if score<.76:break
+            m[max(0,v-24):v+25,max(0,u-42):u+43]=-1
+            x=2*u+80
+            y=2*v+170
+            _,score,_,(dx,dy)=cv2.minMaxLoc(cv2.matchTemplate(a[y-4:y+52,x-4:x+90],chip,cv2.TM_CCOEFF_NORMED))
+            x+=dx+35
+            y+=dy+18
+            col=round((x-156)/139.7)
+            if 0<=col<8 and abs(x-(156+139.7*col))<=5 and 200<=y<=682 and score>=.87:
+                if not any(abs(u-x)<6 and abs(v-y)<6 for u,v in hits):
+                    hits[(x,y)]=score
+    if not hits:return None
+    # 同排头像锚点可能相差几个像素，先归入顶行再按横坐标取第一张。
+    top=min(y for x,y in hits)
+    return min(xy for xy in hits if xy[1]<=top+10)
+
+def scroll_thumb(a):
+    import numpy as np
+    rows=np.where(a[170:710,1236:1243].min(axis=2).mean(axis=1)>160)[0]
+    if len(rows)<8 or rows[-1]-rows[0]>len(rows)+4:return None
+    return int(rows[0]),int(rows[-1])
+
+
+def list_still(first,second):
+    # 冠位礼装和「编队」会在静止列表中轮显，结合右侧滑块和整页头像判断。
+    p,q=scroll_thumb(first),scroll_thumb(second)
+    delta=(cv2.absdiff(first[210:670,100:1160],second[210:670,100:1160]).max(axis=2)>40).mean()
+    if p is None or q is None:return delta<.036
+    return p==q and delta<.125
+
+
+class Device:
+    def __init__(self,log,cancelled):
+        self.log=log
+        self.cancelled=cancelled
+        self.support=None
+        self.own_only=False
+        self.mutable=()
+        self.expected=None
+
+    def run(self,*args):
+        require(not self.cancelled(),'已中止。若游戏还在编制页，可手动取消。')
+        try:
+            return subprocess.check_output([str(ADB),'-s',SERIAL,*map(str,args)],timeout=8,
+                    creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),stderr=subprocess.PIPE)
+        except (OSError,subprocess.SubprocessError) as e:
+            raise RuntimeError(f'无法访问 MuMu 设备 {SERIAL}。请核对设备和 ADB。') from e
+
+    def guard(self):
+        cfg=bbc_idle()
+        if self.expected is not None:
+            require(cfg==self.expected,'BBC 设置在换队期间发生变化，已停止。')
+        require(any(b'mCurrentFocus=' in l and b'com.bilibili.fatego/' in l
+              for l in self.run('shell','dumpsys','window').splitlines()), 'MuMu 前台不是国服 FGO。')
+        return cfg
+
+    def snap(self):
+        raw=self.run('exec-out','screencap','-p')
+        a=cv2.imdecode(np.frombuffer(raw,np.uint8),1)
+        require(a is not None and a.shape==(720,1280,3),'仅支持 MuMu 1280×720 横屏。')
+        return raw,a,classify(a)
+
+    def peek(self):
+        """只用于视觉核验，支持原始 RGBA 的设备可省去两次 PNG 编解码。"""
+        if getattr(self,'_raw_ok',True):
+            try:
+                data=self.run('exec-out','screencap')
+                size=1280*720*4
+                if (len(data)-size in (12,16) and
+                        tuple(np.frombuffer(data[:12],dtype='<u4'))==(1280,720,1)):
+                    pixels=np.frombuffer(data,dtype=np.uint8,offset=len(data)-size).reshape(720,1280,4)
+                    a=cv2.cvtColor(pixels,cv2.COLOR_RGBA2BGR)
+                    return None,a,classify(a)
+            except RuntimeError:
+                if self.cancelled():
+                    raise
+            self._raw_ok=False
+        return self.snap()
+
+    def wait(self,pages,limit=5):
+        deadline=time.monotonic()+limit
+        while True:
+            frame=self.snap()
+            if frame[2] in pages:return frame
+            require(time.monotonic()<deadline,'未识别预期界面。请核对当前画面、弹窗和 COST。')
+            time.sleep(.25)
+
+    def act(self,frame,where,expect,*,save=False,drag=False,delay=.83,target=None,card=None):
+        self.guard()
+        _,old,page=frame
+        _,a,now=self.peek()
+        require(page and page==now, '页面发生了变化，已中止。')
+        x,y=where
+        if save:
+            require(now=='edit' and (x,y)==(1159,668) and not matches(a,'confirm'),
+                    '无法确认编制页的「决定」，未点击。')
+            require(cv2.absdiff(a[648:699,1101:1237],old[648:699,1101:1237]).mean()<3,
+                    '保存按钮变化，未点击。')
+        else:
+            require(0<x<1279 and 0<y<719 and (not(x>1030 and y>610) or (now=='sv' and target)
+                    or (now in ('ce','reward') and card)),
+                    '触及出击按钮保护区域，已中止。')
+        if now in HOME:
+            roi=np.s_[223:365,36:1246]
+        elif now=='sv':
+            roi=np.s_[212:680,150:1100]
+        else:
+            roi=np.s_[185:620,230:1040]
+        if now=='sv':
+            require(list_still(a,old),'从者列表仍在移动，请核实筛选和位置。')
+            if target:
+                hit=locate(a,target)
+                require(hit and abs(hit[0]-x)<=2 and abs(hit[1]-y)<=2,'目标从者位置变化，未点击。')
+            elif not drag:
+                require(where==(87,40),'未核对待选从者。')
+        else:
+            require((cv2.absdiff(a[roi],old[roi]).max(axis=2)>40).mean()<.036,
+                    '卡面或列表仍在移动，请等画面稳定再操作。')
+        if card:
+            require(now in ('ce','reward') and not drag and not save,'当前不在礼装选择列表。')
+            name,mode=card
+            hit=ce.first_choice(cv2.imencode('.png',a)[1].tobytes(),name,mode)
+            require(hit and hit['x']==x and hit['y']+(65 if mode=='current' else 0)==y,
+                    '礼装位置、满破或占用状态发生变化。')
+        if drag:
+            if now in ('ce','reward'):
+                require(x==598 and y in (433,588),'礼装列表滑动超出范围。')
+                self.run('shell','input','swipe',x,y,x,1021-y,575)
+            else:
+                require(now=='sv' and x==598 and y in (624,298),'禁止在该页滑动。')
+                self.run('shell','input','swipe',x,y,x,922-y,610)
+        else:
+            self.run('shell','input','tap',x,y)
+        time.sleep(delay)
+        return self.wait(expect)
+
+    def servant(self,frame,slot,sid):
+        require(frame[2] in HOME and slot in self.mutable and slot in (4,5,6)
+                and self.support in range(1,7) and slot!=self.support,'该位置受 BBC 配置保护。')
+        ids=roster(frame[1],self.support,self.own_only)
+        require(sid not in ids[:self.support-1]+ids[self.support:],'目标从者已在队内。')
+        ids[slot-1]=sid
+        start=time.monotonic()
+        page=self.act(frame,(CENTERS[slot-1],287),('sv',),delay=.96)
+        page,hit=self.find_servant(page,sid)
+        nxt=self.act(page,hit,HOME,delay=1.05,target=sid)
+        require(roster(nxt[1],self.support,self.own_only)==ids,'更换后的从者与目标不符，请在编制页核对。')
+        self.log(f'第 {slot} 位已换好并核实，耗时 {time.monotonic()-start:.1f} 秒。')
+        return nxt
+
+    def find_servant(self,page,sid):
+        hit=locate(page[1],sid)
+        if hit:
+            self.log('目标从者已在当前页，直接核对卡面。')
+            return page,hit
+        for stars in (True,False):
+            if not stars and filters.options(sid,True)[0]==filters.options(sid,False)[0]:
+                break
+            page=filters.servants(self,page,sid,stars)
+            limit=6 if filters.options(sid,stars)[0] else 25
+            for y in (298,624):
+                for _ in range(limit):
+                    hit=locate(page[1],sid)
+                    if hit:
+                        return page,hit
+                    last=page[1]
+                    thumb=scroll_thumb(last)
+                    if not thumb or (y==298 and thumb[0]<=30):
+                        break
+                    page=self.act(page,(598,y),('sv',),drag=True,delay=.78)
+                    if list_still(last,page[1]):
+                        break
+                hit=locate(page[1],sid)
+                if hit:
+                    return page,hit
+        raise RuntimeError(f'筛选后未找到从者 {sid}，请检查持有情况、卡面及本关编成限制。')

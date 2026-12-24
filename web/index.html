@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; worker-src blob:; connect-src 'self' https://data-cn.chaldea.center https://data.chaldea.center https://api.atlas.chaldea.center https://api.atlasacademy.io; base-uri 'none'; form-action 'none'">
+  <title>羁绊手帐 · FGO 周回规划器</title>
+  <link rel="icon" href="app.svg">
+  <script src="bootstrap.js"></script>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="catalog.js"></script>
+  <script defer src="quest-index.js"></script>
+  <script defer src="quest-classes.js"></script>
+  <script defer src="engine.js"></script>
+  <script defer src="data-update.js"></script>
+  <script defer src="app.js"></script>
+  <script defer src="app-update.js"></script>
+  <script defer src="quests.js"></script>
+  <link rel="stylesheet" href="rotation.css">
+  <link rel="stylesheet" href="desk.css">
+  <script defer src="actions.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell topbar">
+      <div class="brand"><button type="button" id="navigate-back" class="back-action" aria-label="返回" hidden>‹</button><img src="app.svg" class="desk-logo" alt=""><div class="desk-brand-name"><b>羁绊手帐</b><small>FGO · BOND DESK</small></div><button type="button" id="desk-author" aria-haspopup="dialog" title="关于羁绊手帐与视频教程">by donkey</button><h1 id="screen-title">关卡</h1></div>
+      <div class="header-data">
+        <span class="version" id="version"></span>
+        <button type="button" id="update-team" disabled>更新编成资料</button>
+        <button type="button" id="desk-gear"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 5h16M2 15h16"/><circle cx="7" cy="5" r="2.6" fill="#1e4851"/><circle cx="13" cy="15" r="2.6" fill="#1e4851"/></svg>设置</button>
+      </div>
+    </div>
+    <p class="shell header-status" id="team-update-status" role="status" hidden></p>
+    <p class="shell header-status" id="app-update-controls" hidden>
+      <button type="button" id="app-update">检查程序更新</button>
+      <span id="app-update-status" role="status"></span>
+      <button type="button" id="app-update-github" hidden>GitHub 下载 APK ↗</button>
+    </p>
+  </header>
+  <main class="shell">
+<section id="drop" class="desk-account" aria-labelledby="import-title">
+  <div class="desk-top">
+    <div class="desk-info">
+      <div class="desk-line"><h2 id="import-title">账号数据</h2><span class="desk-badge" id="paper-badge">尚未导入</span></div>
+      <p id="import-status" aria-live="polite">拖入登录数据，或选择本机的 JSON、TXT 文件。</p>
+    </div>
+    <div class="desk-actions">
+      <label class="button primary desk-import" for="file" tabindex="0">选择文件</label>
+      <input id="file" type="file" accept=".json,.txt,application/json,text/plain" class="file-input">
+      <button type="button" id="desk-history">历史数据</button>
+      <button type="button" id="sample">试用示例</button>
+    </div>
+  </div>
+  <div class="desk-sync">
+    <div class="desk-sync-row">
+      <span id="desk-dot"></span>
+      <span class="desk-path" id="folder-name">未设置同步目录</span>
+      <button type="button" class="desk-link" id="choose-folder">选择目录</button>
+      <label class="check desk-switch"><input id="paper-auto" type="checkbox">自动同步</label>
+      <button type="button" class="desk-link" id="paper-read">读取最新</button>
+    </div>
+    <p class="desk-description" id="paper-text" role="status">选定目录后，自动读取新生成的 toplogin 文件。</p>
+  </div>
+</section>
+<dialog class="desk-dialog" id="desk-about" aria-labelledby="desk-about-title">
+  <div class="desk-dialog-head"><h2 id="desk-about-title">关于羁绊手帐</h2><button type="button" class="desk-close" id="about-close" aria-label="关闭关于">×</button></div>
+  <p class="note">FGO Bond Desk · Windows x64 · 1.0.0-beta.17</p>
+  <div class="desk-safety">
+    <strong>桌面版开发与维护 · <span id="author-name">donkey</span></strong>
+    <p><a id="author-video" href="https://www.bilibili.com/video/BV1ZCStznEpG/" target="_blank" rel="noopener noreferrer">在 B 站观看使用教程 ↗</a></p>
+  </div>
+  <p class="note">基于 Gulzar2000 的 <a href="https://github.com/Gulzar2000/fgo-bond-planner" target="_blank" rel="noopener noreferrer">FGO 羁绊规划器</a>。感谢 <a href="https://github.com/Meowcolm024/FGO-Automata" target="_blank" rel="noopener noreferrer">BBchannel / BBC</a>、MaaFgo 及所有贡献者。</p>
+  <p class="note">非官方玩家工具 · AGPL-3.0-or-later<br>第三方组件和游戏素材的归属见随附的 NOTICE.txt。</p>
+</dialog>
+<dialog class="desk-dialog" id="desk-options" aria-labelledby="opt-title">
+  <div class="desk-dialog-head"><h2 id="opt-title">应用设置</h2><button type="button" class="desk-close" id="desk-close" aria-label="关闭">×</button></div>
+  <p class="note">使用羁绊规划无需配置模拟器。自动周回需要先关联本机的 MaaFgo 和 MuMu。</p>
+  <div class="desk-setting">
+    <div><strong>登录数据目录</strong><p id="settings-folder">未设置</p></div>
+    <div class="desk-actions"><button type="button" id="remove-folder">断开</button><button type="button" id="select-folder">选择目录</button></div>
+  </div>
+  <div class="desk-setting">
+    <div><strong>MaaFgo</strong><p id="settings-maa">选择包含 BBchannel 和 resource 的目录</p></div>
+    <button type="button" id="select-maa">选择目录</button>
+  </div>
+    <div class="desk-setting">
+      <div><strong>BBC 选择助战</strong><p id="bbc-note" role="status">先保存配置并退出原 BBC。首次启动在 BBchannel/dist 下创建独立副本，约需 400 MB。保留原程序。</p></div>
+      <button type="button" id="launch-bbc">启动 BBC 助战版</button>
+    </div>
+  <div class="desk-setting">
+    <div><strong>MuMu 调试桥</strong><p id="settings-adb">自动查找运行中的 MuMu</p></div>
+    <button type="button" id="select-adb">手动指定</button>
+  </div>
+  <div class="desk-setting">
+    <div><strong>模拟器地址</strong><p id="device-note">国服 · 1280 × 720 横屏</p><label><input type="checkbox" id="auto-device" checked> 自动识别设备</label></div>
+    <input type="text" id="settings-device" spellcheck="false" placeholder="127.0.0.1:16384" aria-label="模拟器地址">
+  </div>
+  <div class="desk-safety"><strong id="desk-health"></strong>
+    <p>只选择可信软件。自动周回使用 BBC 第一标签页，苹果和补给策略由 BBC 管理。喂梦火默认关闭。</p></div>
+  <p class="note" id="desk-error" role="status"></p>
+  <div class="desk-dialog-head"><button type="button" id="desk-forget" class="desk-link">清除本机账号缓存</button><button type="button" class="primary" id="desk-save">完成</button></div>
+  <p class="desk-foot">羁绊手帐 · Windows 预览版 1.0.0-beta.17 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
+</dialog>
+<dialog class="desk-dialog" id="desk-picker" aria-labelledby="pick-title">
+  <div class="desk-dialog-head"><h2 id="pick-title">选择历史数据</h2><button type="button" id="pick-close" class="desk-close" aria-label="关闭">×</button></div>
+  <p class="note">按文件更新时间列出最近 100 份登录数据。载入历史文件后会暂停自动同步，原文件保持不变。</p>
+  <div id="desk-files"></div>
+  <div class="desk-actions"><button type="button" id="desk-choose-other">选择其他文件</button><button type="button" id="pick-folder">切换目录</button></div>
+</dialog>
+
+<section class="rotation-strip" id="rot-current" hidden>
+  <div class="rotation-row">
+    <div class="actions"><span class="rotation-tag" id="rot-global">周回助手</span><strong id="rot-title"></strong></div>
+    <div class="actions">
+      <button id="rot-resume" type="button" hidden>查看上次方案</button>
+      <button id="rot-stop" class="rotation-stop" type="button" hidden>立即暂停</button>
+    </div>
+  </div>
+  <p class="note" id="rot-notice" hidden></p>
+</section>
+
+    <section id="quest-library" aria-label="关卡列表">
+      <div class="library-controls">
+        <label>搜索关卡<input id="library-search" type="search" placeholder="名称、章节或关卡 ID"></label>
+        <div class="grid two">
+          <label>类型<select id="library-type"></select></label>
+          <label>章节 / 活动<select id="library-war"></select></label>
+        </div>
+      </div>
+      <div class="section-top library-heading"><span class="note" id="library-count" role="status"></span><div class="actions">
+        <button type="button" id="update-quests" disabled>更新关卡资料</button><button type="button" id="manual-planner">自定义关卡</button>
+      </div></div>
+      <p class="note" id="quest-update-status" role="status" hidden></p>
+      <div class="quest-list" id="library-rows"></div>
+      <button id="library-more" type="button" class="more-button" hidden>加载更多</button>
+    </section>
+    <section id="quest-details" aria-label="关卡详情" hidden></section>
+    <div id="planner-screen" hidden>
+    <div id="active-quest" class="quest-context"></div>
+    <div class="planner-tabs" role="group" aria-label="羁绊规划页面">
+      <button type="button" id="team-tab" aria-pressed="true">编成</button>
+      <button type="button" id="results-tab" aria-pressed="false" disabled>结果</button>
+    </div>
+    <div id="planner-input">
+    <p id="cache-warning" class="note" hidden>当前环境无法保存本机设置。</p>
+
+    <form id="planner">
+      <div class="workspace">
+        <div class="column">
+          <section class="panel">
+            <div class="section-top"><h2>关卡与预算</h2></div>
+            <input id="quest" type="hidden" value="custom">
+            <p class="note" id="quest-note"></p>
+            <label id="custom-quest-label" hidden>关卡名称<input type="text" id="custom-quest-name" maxlength="100" placeholder="例如 本期活动 90++"></label>
+            <div class="grid two">
+              <label>每局 AP<input id="quest-ap" type="number" min="0" required></label>
+              <label>基础羁绊<input id="quest-bond" type="number" min="0" required></label>
+              <label>规划目标<select id="mode"><option value="runs">指定预算内最大化羁绊</option><option value="all">全员达到目标等级</option><option value="lanterns">刷满指定数量梦火</option></select></label>
+              <label id="level-label">羁绊计分上限<select id="level"></select></label>
+              <label id="lantern-target-label" hidden>目标梦火数量<input id="lantern-target" type="number" min="1" step="1" value="1" required disabled></label>
+              <label id="run-label">局数上限<input id="runs" type="number" min="1" placeholder="留空则使用 AP 上限" value="100" aria-describedby="run-budget-note"></label>
+              <label>AP 上限<input id="ap" type="number" min="1" placeholder="不限"></label>
+              <label>可用茶壶数<input id="tea" type="number" min="0" value="0" required></label>
+              <label>茶壶倍率<select id="multiplier"><option value="2">2 倍</option><option value="3">3 倍</option></select></label>
+            </div>
+            <div id="run-budget" class="run-budget" hidden>
+              <span id="run-budget-note" role="status"></span>
+              <div class="actions" id="run-order-tools" hidden>
+                <button type="button" id="run-auto">改为自动分配</button>
+                <button type="button" id="run-edit">修改各队局数</button>
+              </div>
+            </div>
+            <p class="note" id="lantern-target-note" hidden>自动补位的从者刷到羁绊上限后会换人。梦火目标从者可继续刷到计划等级，手动锁定的从者保留站位。刷满本次新解锁的等级后，计入梦火目标。</p>
+            <label class="check" id="lantern-exception-label"><input type="checkbox" id="lantern" checked><span><strong>继续刷已喂梦火的从者</strong><small>已经喂过梦火、但还没刷满的从者，可以超过设置的羁绊上限进入编队。</small></span></label>
+            <label class="check" id="optimize-quartz-label"><input type="checkbox" id="optimize-quartz"><span><strong>优先获取羁绊石头</strong><small>在当前预算和羁绊上限内，优先比较实际获得的圣晶石，同石头数时比较有效羁绊。</small></span></label>
+            <label class="check"><input type="checkbox" id="fewer-switches"><span><strong>减少换队</strong><small>保持规划目标，在原方案局数加上允许的局数后，搜索换队更少的方案。</small></span></label>
+            <label id="switch-extra-runs-row" hidden>允许增加的局数<input type="number" id="switch-extra-runs" min="0" step="1" value="0" required disabled></label>
+          </section>
+
+          <section class="panel" id="lantern-settings">
+            <div class="section-top"><h2>梦火规划</h2><button id="add-lantern-servant" type="button">指定从者</button></div>
+            <p class="note">指定从者的最高等级后，按当前已解锁等级计算梦火数量。锁定从者勾选允许刷到 Lv.15 时，按指定梦火规划解锁到 Lv.15。</p>
+            <div id="manual-lanterns" class="manual-lanterns"></div>
+            <div class="grid two lantern-auto">
+              <label>自动分配的梦火数量<input id="auto-lanterns" type="number" min="0" step="1" value="0" required></label>
+              <label class="check"><input id="auto-lanterns-finish" type="checkbox">自动分配的梦火必须全部喂完并刷满</label>
+              <label>自动分配方式<select id="auto-lanterns-strategy" aria-describedby="auto-lanterns-strategy-note">
+                <option value="optimal">最优分配</option>
+                <option value="bond15">优先刷到 15 绊</option>
+              </select></label>
+              <p class="note" id="auto-lanterns-strategy-note">最优分配按规划目标择优。优先刷到 15 绊按当前羁绊等级从高到低分配，同级时优先给预计更快刷满下一等级的从者。</p>
+            </div>
+            <section class="lantern-catch-up" aria-labelledby="lantern-catch-up-title">
+              <div class="section-top">
+                <h3 id="lantern-catch-up-title">梦火补刷</h3>
+                <button type="button" id="lantern-catch-up-select-all" aria-label="全选可补刷从者" disabled>全选</button>
+              </div>
+              <p class="note">勾选后，规划必须刷满该从者当前已解锁的羁绊等级。</p>
+              <div id="lantern-catch-up-list" class="check-list"></div>
+            </section>
+          </section>
+
+          <section class="panel" id="ce-pool">
+            <div class="section-top"><h2>附加可用礼装</h2><button type="button" id="add-ce">附加礼装</button></div>
+            <p id="ce-pool-count" class="note"></p>
+            <div id="supplemented-ces" class="check-list"></div>
+          </section>
+
+          <section class="panel" aria-labelledby="ce-priority-title">
+            <div class="section-top"><h2 id="ce-priority-title">礼装优先级</h2></div>
+            <p class="note" id="ce-priority-note">拖动右侧手柄调整 +5% 羁绊礼装的顺序，也可用方向键上下移动。效果和 COST 相同时，自动选装优先使用靠前的礼装。</p>
+            <p class="note" id="ce-priority-empty">暂无持有或附加的 +5% 羁绊礼装。</p>
+            <ol id="ce-priority-list" class="ce-priority-list" aria-describedby="ce-priority-note" hidden></ol>
+          </section>
+
+          <details class="panel filters">
+            <summary>从者排除 <span id="exclude-count"></span></summary>
+            <p class="note">选中即排除自动编入。手动锁定的编成优先。</p>
+            <label>名称 / ID<input id="filter-query" type="search" placeholder="搜索"></label>
+            <fieldset class="exclusion-filter"><legend>星级</legend><div id="exclusion-rarity" class="exclusion-chips"></div></fieldset>
+            <fieldset class="exclusion-filter"><legend>职阶</legend><div id="exclusion-class" class="exclusion-chips"></div></fieldset>
+            <div class="exclusion-actions">
+              <span class="note" id="exclusion-matches" aria-live="polite"></span>
+              <button type="button" id="exclude-visible">全选可见</button>
+              <button type="button" id="include-visible">全不选可见</button>
+            </div>
+            <div class="check-list" id="exclusions"></div>
+          </details>
+        </div>
+
+        <div class="column">
+          <section class="panel">
+            <div class="section-top"><h2>编成</h2><span class="note">点选从者或礼装可锁定</span></div>
+            <div class="formation-controls">
+              <select id="formation-select" aria-label="当前编辑的编队"></select>
+              <button type="button" id="formation-copy">复制为新编队</button>
+              <button type="button" id="formation-remove" disabled>移除本队</button>
+              <label class="check force-grouping">
+                <input type="checkbox" id="force-grouping" aria-describedby="force-grouping-hint">
+                <span><strong>强制聚合相同编队</strong><small id="force-grouping-hint"><span>将同编队聚合在一起，</span><span>可能损失效率</span></small></span>
+              </label>
+            </div>
+            <p class="note">计算时可在各套编队之间轮换，未锁定的位置由计算器补齐。</p>
+            <label>按编队顺序分配局数（可选）
+              <input type="text" id="ordered-runs" maxlength="240" placeholder="留空自动优化，例如 2，1" aria-describedby="ordered-hint">
+            </label>
+            <p class="note" id="ordered-hint">留空时按预算自动分配。填写后按顺序执行，每队填一个正整数，总和就是指定的总局数。例如填 1,2 只安排 3 局。此项随关卡保存。</p>
+            <div class="grid two">
+              <label>COST 上限<input id="cost" type="number" min="0" required></label>
+              <label>编成位置<select id="size"></select></label>
+              <label>助战位置<select id="support"></select></label>
+              <label>助战礼装范围<select id="region"><option value="CN">国服已收录</option><option value="ALL">所有已收录</option></select></label>
+            </div>
+            <div class="slots" id="slots"></div>
+            <p class="note slot-note" id="crown-note"></p>
+            <details class="advanced" open>
+              <summary>其他编成设置</summary>
+              <div class="grid two">
+                <label>自有冠位人数上限<input id="grand-max" type="number" min="0" max="5" value="0"></label>
+                <label class="check" id="grand-mode-row"><input id="grand-mode" type="checkbox">启用冠位编成</label>
+              </div>
+              <label class="check"><input id="front" type="checkbox" checked>前排羁绊加成</label>
+              <label class="check"><input id="event" type="checkbox" checked>采用已收录的关卡活动羁绊被动</label>
+              <label class="check"><input id="exact" type="checkbox" checked>尝试证明全局最优</label>
+            </details>
+          </section>
+
+        </div>
+      </div>
+      <div class="run-bar">
+        <button type="submit" class="button primary" id="run" disabled>计算轮换</button>
+        <button type="button" id="cancel" hidden>停止</button>
+        <span id="working" role="status"></span>
+        <progress id="search-progress" max="1" aria-label="轮换计算进度" hidden></progress>
+      </div>
+    </form>
+
+    <p id="error" class="error" role="alert" hidden></p>
+    </div>
+    <section class="results" id="result" hidden aria-labelledby="results-title">
+      <div class="section-top results-heading">
+        <h2 id="results-title">轮换方案</h2>
+        <div class="actions result-export-actions">
+          <label class="check result-avatar-toggle"><input type="checkbox" id="show-result-avatars" checked>显示头像</label>
+          <button type="button" id="export">导出 CSV</button>
+          <button type="button" id="export-screenshot">导出截图</button>
+        </div>
+      </div>
+      <p class="note result-quest" id="result-quest"></p>
+      <p class="note" id="export-status" role="status" hidden></p>
+      <div id="plan-choice" class="plan-choice" role="group" aria-label="对照方案" hidden></div>
+      <p id="switch-search-note" class="note" hidden></p>
+      <div class="metrics" id="metrics"></div>
+<section class="rotation-box" id="rot-box" aria-labelledby="rot-heading">
+  <div class="rotation-row">
+    <div class="actions"><h3 id="rot-heading">自动周回</h3><span class="rotation-tag" id="rot-state">连接中</span></div>
+    <strong id="rot-count">等待载入</strong>
+  </div>
+  <p class="note" id="rot-quest"></p>
+  <progress id="rot-meter" max="1" value="0" aria-label="本方案已核实的结算进度"></progress>
+  <div class="rotation-details">
+    <label>起始局<input type="number" id="rot-first" min="1" step="1" inputmode="numeric"></label>
+    <label>结束局<input type="number" id="rot-last" min="1" step="1" inputmode="numeric" aria-describedby="rot-cap-note"></label>
+    <label>MuMu 设备<input id="rot-device" spellcheck="false" placeholder="自动识别" readonly></label>
+  </div>
+  <div class="run-budget" id="rot-cap" hidden>
+    <span id="rot-cap-note"></span>
+    <button type="button" id="rot-edit-cap">返回编成调整</button>
+  </div>
+  <div class="rotation-row">
+    <span class="rotation-led" id="rot-span"></span>
+    <div class="actions"><button id="rot-segment" type="button">到本段末</button><button id="rot-locate" type="button">定位当前段</button></div>
+  </div>
+  <div class="rotation-sub">
+    <div class="rotation-row"><strong>编队核对</strong><label class="check"><input type="checkbox" id="rot-own" aria-describedby="rot-own-note" checked>仅核对自有编队</label></div>
+    <p class="note" id="rot-own-note">跳过助战从者和礼装核对。请自行确认助战适合 BBC 脚本。</p>
+    <details><summary>游戏内关卡别名（可选）</summary>
+      <label>游戏中显示的完整关卡名<input id="rot-alias" type="text" maxlength="90" placeholder="仅在游戏译名不同时填写，含难度"></label>
+      <p class="note">仅用于核对回关卡片。名称、难度和 AP 都一致才会继续。请勿用别名指定其他关卡。</p>
+    </details>
+    <div class="rotation-row"><strong id="rot-due">梦火安排</strong><label class="check"><input type="checkbox" id="rot-auto">自动喂梦火并继续</label></div>
+    <div id="rot-budget" class="rotation-budget" hidden>
+      <label>本次最多使用（个）<input type="number" id="rot-limit" min="1" step="1" value="1"></label>
+      <label>量子总上限（万）<input type="number" id="rot-qp" min="1" step="1" value="1000"></label>
+    </div>
+    <p class="note" id="rot-feed-note">需要梦火时暂停提醒。连续出击和补给由 BBC 负责。</p>
+  </div>
+  <div class="rotation-footer">
+    <button class="primary" id="rot-run" type="button" disabled>一键启动周回</button>
+    <button id="rot-check" type="button" disabled>只读检查</button>
+    <button id="rot-team" type="button" disabled>只换队</button>
+    <button class="rotation-stop" id="rot-pause" type="button" disabled>立即暂停</button>
+  </div>
+  <div class="rotation-row" id="rot-setup" hidden>
+    <span class="note" id="rot-disabled-reason" role="status"></span>
+    <button type="button" id="rot-open-settings" hidden>打开设置</button>
+  </div>
+  <p id="rot-status" class="rotation-status" role="status">正在连接本机助手…</p>
+  <p id="rot-estimate" class="note" hidden></p>
+  <details id="rot-logbox"><summary>运行日志</summary><pre id="rot-log" class="rotation-log">本次尚未执行任务。</pre></details>
+</section>
+
+      <p class="note" id="force-grouping-summary" hidden></p>
+      <details id="force-grouping-details" class="panel filters" hidden><summary>查看逐人羁绊损失</summary><div class="check-list" id="force-grouping-losses"></div></details>
+      <div class="result-rewards">
+        <div class="reward-totals">
+          <p>总计喂梦火数量（刷满数量）：<strong id="result-lantern-total"></strong></p>
+          <p>总计获得圣晶石数量：<strong id="result-quartz-total"></strong></p>
+        </div>
+        <p>喂梦火从者：<span id="result-lantern-servants"></span></p>
+      </div>
+      <p class="note" id="proof"></p>
+      <details id="lantern-shortfall-section" class="panel filters" hidden><summary>梦火达标缺口</summary><div class="check-list" id="lantern-shortfalls"></div></details>
+      <details id="shortfall-section" class="panel filters" hidden><summary id="shortfall-title"></summary><div class="check-list" id="shortfalls"></div></details>
+      <div class="stages" id="stages"></div>
+    </section>
+    <button type="button" id="back-to-top" class="primary back-to-top" aria-label="回到顶部" title="回到顶部" hidden>↑</button>
+    </div>
+  </main>
+  <dialog id="card-picker" aria-labelledby="picker-title">
+    <div class="section-top picker-bar"><h2 id="picker-title"></h2><button type="button" id="picker-close">关闭</button></div>
+    <div class="picker-content" id="picker-content"></div>
+  </dialog>
+</body>
+</html>

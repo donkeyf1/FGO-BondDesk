@@ -1,0 +1,61 @@
+/* 桌面版的入口、数据同步和设备设置。 */
+.masthead {padding:19px 0;background:#102e38}
+.brand {gap:12px}
+.desk-logo{width:44px;height:44px;display:block}
+.desk-brand-name{font-size:22px;letter-spacing:.04em;line-height:1.22;color:#f1faf8}
+.desk-brand-name small{display:block;margin-top:4px;color:#accbc9;font-size:10px;letter-spacing:.19em;font-weight:600}
+#screen-title{font-weight:500;font-size:16px;color:#c4dbda;padding-left:14px;border-left:1px solid #40616c}
+#desk-gear{color:#ecfffb;background:#1e4851;border:1px solid #477078;font-weight:600;display:inline-flex;align-items:center;gap:6px;padding:8px 13px}
+#desk-gear svg{width:16px;height:16px}
+#desk-author{color:#9fe8d8;background:none;border:0;font-size:13px;line-height:1.4;padding:5px 1px;min-height:28px;white-space:nowrap;align-self:center}
+#desk-author:hover,#desk-author:focus-visible{text-decoration:underline;text-underline-offset:4px}
+#desk-about a{color:#11665f;text-underline-offset:3px}
+#desk-about .desk-safety p{margin:5px 0 0}
+.snapshot-credit{border-top:1px solid var(--line);margin:18px 0 0;padding:12px 0 0;font-size:15px;line-height:1.6;color:var(--accent-dark);text-align:center;font-weight:600}
+#update-team{background:transparent;color:#c2ece2;border:0}
+.desk-account{padding:17px 19px 13px;border:1px solid #d4e0e2;border-radius:14px;background:white;margin:0 0 16px;color:var(--ink);box-shadow:0 2px 5px #10324504}
+.desk-account.drag{outline:2px dashed #1f8276;outline-offset:-4px;background:#f2faf8}
+.desk-top,.desk-line,.desk-actions,.desk-sync-row,.desk-setting,.desk-dialog-head{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.desk-top,.desk-dialog-head,.desk-setting{justify-content:space-between;gap:14px}
+.desk-info {min-width:0}
+.desk-badge{font-size:12px;font-weight:600;color:#536776;background:#eff3f6;border-radius:6px;padding:4px 8px}
+.desk-badge.active{background:#e0f4ec;color:#115c51}
+.desk-info p,.desk-sync p,.desk-setting p,.desk-foot,.desk-safety p{margin:5px 0 0;font-size:13px;color:#586f7d;line-height:1.6;overflow-wrap:anywhere}
+.desk-sync {border-top:1px solid #e4ecee;margin-top:14px;padding-top:11px}
+.desk-sync-row {font-size:13px;gap:5px 12px}
+.desk-path {font-weight:600;font-size:13px;max-width:45%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#desk-dot {width:8px;height:8px;background:#b6c7cf;border-radius:100%}
+#desk-dot.on {background:#188775;box-shadow:0 0 0 3px #e1f2eb}
+.desk-switch {margin-left:auto;white-space:nowrap}
+button.desk-link,button#sample{border:0;background:none;color:#165e5b;font-weight:600;padding:4px 3px;min-height:28px;font-size:13px}
+button.desk-link:hover,button#sample:hover {text-decoration:underline}
+.desk-import{display:inline-flex;align-items:center;cursor:pointer}
+.desk-import:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.desk-sync p {font-size:12px}
+#paper-text.err,#desk-error.err {color:#9b3429}
+.desk-dialog{width:min(548px,calc(100% - 30px));max-height:90vh;overflow:auto;background:white;color:var(--ink);padding:22px;border:1px solid var(--line);border-radius:16px;box-shadow:0 20px 66px #102b3440}
+.desk-dialog::backdrop{background:#09273370}
+.desk-dialog h2{font-size:20px}
+.desk-dialog .note{font-size:13px;margin:8px 0 13px;line-height:1.65}
+.desk-close{line-height:1;padding:4px 9px;font-weight:400;font-size:22px;color:#4e6470}
+.desk-setting{border-top:1px solid #e2e9ec;padding:13px 0;flex-wrap:nowrap;font-size:14px}
+.desk-setting button{flex:none;white-space:nowrap}
+.desk-setting p{margin:2px 0 0;font-size:12px;max-width:268px}
+#settings-device{max-width:168px}
+.desk-safety{padding:12px;background:#eef7f4;border-radius:10px;color:var(--accent-dark);font-size:14px}
+.desk-foot{text-align:center;padding-top:12px;font-size:12px}
+#desk-files{display:grid;gap:8px;max-height:45vh;overflow:auto;margin:12px 0 16px}
+#desk-files button{display:flex;align-items:center;justify-content:space-between;text-align:left}
+#desk-files span{font-size:12px;font-weight:400;color:var(--muted)}
+#desk-forget{color:#8c3e2d}
+#rot-current.working{z-index:20}
+@media(max-width:800px){
+ .masthead{padding:13px 0}.desk-logo{width:37px;height:37px}
+ .desk-brand-name{font-size:19px}.desk-brand-name small{font-size:9px}
+ .desk-account{padding:14px}#screen-title{font-size:14px}
+ .desk-top{gap:11px}.desk-actions{gap:8px}.desk-path{max-width:40%}
+ .header-data{margin-left:auto;gap:6px}.desk-dialog{padding:16px}
+}
+@media(max-width:700px){#version{display:none}.desk-account .button,.desk-actions button{padding:8px 10px}.desk-setting{flex-wrap:wrap}.desk-switch{margin-left:0}.desk-path{max-width:48%}.desk-sync-row{gap:6px 9px}.desk-setting p{max-width:240px}}
+@media(max-width:490px){#screen-title{display:none}.brand{gap:8px}.desk-brand-name{font-size:17px}.version{font-size:12px}.header-data #update-team{font-size:12px;padding:6px 3px}.desk-path{max-width:55%}.desk-info p{font-size:12px}.desk-sync-row{gap:4px 9px}#desk-gear{padding:8px}.desk-actions{gap:7px}.desk-import,.desk-actions button{font-size:13px}}
+

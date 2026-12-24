@@ -1,0 +1,221 @@
+"""只读分析一张国服横屏截图。此模块不访问模拟器、不点击、不维护战斗进度。
+
+proof 标记本帧有明确的结算标题、连续出击询问或完整战利品页。调用方仍须
+核对本局已开战、屏幕变化顺序和去重。单独的下一步、升级或 BBC 停止不能
+用来记账。仅确认战利品页时才返回 next_center，连续出击和关闭按钮成对
+且位置吻合时返回左侧关闭按钮 close_center。单位按 1280×720 换算。
+"""
+
+from functools import lru_cache
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+from deskcfg import path as _path
+MAA = _path('maa')
+_NCC = cv2.TM_CCOEFF_NORMED
+
+# 实机“获得的战利品”标题的颜色特征。每个数值是 4×4 像素块的黄色强度，
+# 只保留文字覆盖范围，不包含道具、战斗背景和账户信息。
+_LOOT_HEADER = np.array([int(v, 16) * 13 for v in (
+    "0000000000000000000000000000000000000000000000000000000"
+    "1000110000147667411857773036045100822861266621711566640"
+    "461037100049b99b8349898a63aa69aa21a74a8427b595a23b657a0"
+    "5c614c71002894486178887a5496a82921a78ba748b796a23a436a0"
+    "4bb54cc60018b479824979983495972922a33a5527b596a22899950"
+    "4bb94bba2028a79a8399788965ba8759399a398408c596a27885884"
+    "4ba44ba50017a17a1049778b658584593949399129a786929596866"
+    "4a503a6100269398504856493484801838495951669364928386656"
+    "3400251000069742834726591388605827776676238105828785885"
+    "0000000000032200111300320022103301110032014003202321221"
+)], dtype=np.float32).reshape(10, 55)
+
+
+def _reply(kind, evidence, score=0., proof=False):
+    return {"kind": kind, "evidence": evidence, "score": round(float(score), 4),
+            "proof": bool(proof)}
+
+
+@lru_cache(maxsize=2)
+def _templates(root):
+    cn = root / "resource/cn/image"
+    ch = root / "BBchannel/assets/battle/CH"
+    result = {}
+
+    def add(key, p, area, minimum=.87, tolerance=33, crop=None, scale=1.):
+        im = cv2.imdecode(np.frombuffer(p.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        if im is None:
+            raise ValueError(f"模板损坏 {p.name}")
+        if crop:
+            x, y, w, h = crop
+            im = im[y:y+h, x:x+w]
+        if scale != 1.:
+            im = cv2.resize(im, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        half = cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), None, fx=.5, fy=.5,
+                          interpolation=cv2.INTER_AREA)
+        result.setdefault(key, []).append((im, half, area, minimum, tolerance))
+
+    def bbc(key, name, area, minimum=.87, tolerance=33):
+        add(key, ch / (name + ".png"), area, minimum, tolerance, scale=2/3)
+
+    # Maa 国服素材是 1280×720 标尺。部分文件名包含不可见字符，按前缀查找。
+    # “支援不存在”的字样在当前国服加载页放大了，需与独立的退出按钮同时命中。
+    add("lost", cn / "支援不存在.png", (350, 250, 930, 435), .77, 39, scale=1.74)
+    add("lost", cn / "支援不存在.png", (350, 250, 930, 435), .87, 32)
+    add("exit", cn / "退出.png", (480, 490, 800, 630), .91, 24)
+    add("ap", next(cn.glob("AP_replenishment*_UI.png")), (240, 0, 1040, 340), .82, 29)
+    add("ap", next((cn / "grand").glob("grand_ap_insufficient*.png")),
+        (220, 270, 1120, 682), .91, 27)
+    add("retry", cn / "断网重连.png", (150, 210, 1140, 694), .90, 27)
+    bbc("retry", "reconnect", (150, 210, 1140, 694), .92, 27)
+    # BBC 首局会打开战斗菜单检查开关，菜单右上的白字“撤退”并不代表战败。
+    bbc("settings_retreat", "fight_menu", (768, 186, 1084, 302), .87, 30)
+    bbc("settings_close", "x", (1090, 44, 1252, 169), .89, 25)
+    add("retreat", cn / "battle/scene_defeat.png", (390, 312, 890, 540),
+        .89, 29, crop=(58, 12, 154, 49))
+    add("retreat", cn / "battle/撤退.png", (300, 312, 980, 660), .90, 27)
+    # Maa 的连续出击按钮在 (743, 564, 194, 48) 附近，避免匹配其他页面的文字。
+    add("repeat", cn / "battle/连续出击_继续.png", (620, 420, 1110, 684), .90, 26)
+    bbc("repeat", "run_again", (620, 420, 1110, 684), .91, 26)
+    add("repeat_close", cn / "close_botton.png", (280, 416, 596, 686), .89, 28)
+    bbc("friend", "friend_apply_1", (600, 430, 1160, 700), .87)
+    add("end_friend", cn / "battle/关闭好友申请.png", (124, 470, 570, 700), .90)
+    # 蓝色“战斗结果”四字比单个“战”或动画符号更有辨识度。
+    add("title", ch / "fight_end.png", (410, 0, 870, 170), .85, 46, scale=.72)
+    bbc("title", "fight_end", (410, 0, 870, 170), .85, 44)
+    # “等级提升”的金色片段有多种来源，仅作提示。
+    bbc("bond", "relationship_up", (80, 12, 1200, 630), .81, 46)
+    add("next", cn / "battle/scene_postbattle.png", (780, 502, 1280, 720), .88, 26)
+    add("next", cn / "battle/下一步.png", (850, 502, 1280, 720), .91, 26)
+    bbc("menu", "fight_menu_button", (1110, 110, 1278, 302), .84, 40)
+    bbc("attack", "attack", (1040, 570, 1278, 718), .86, 39)
+    # 裁去绿幕遮罩，只保留指令卡界面右下的蓝色返回按钮。
+    add("command", cn / "battle/scene_command_selection.png", (1090, 615, 1280, 720),
+        .89, 32, crop=(17, 14, 94, 28))
+    return result
+
+
+def _match(frame, small, variants, positions=None):
+    for target, thumb, (x0, y0, x1, y1), minimum, tolerance in variants:
+        # 缩略图粗搜，原分辨率复核颜色和文字。淡出、压暗和遮挡时不按高相关记账。
+        area = small[y0//2:y1//2, x0//2:x1//2]
+        _, approx, _, (u, v) = cv2.minMaxLoc(cv2.matchTemplate(area, thumb, _NCC))
+        if approx < minimum - .19:
+            continue
+        x, y = x0 + 2*u, y0 + 2*v
+        h, w = target.shape[:2]
+        left, top = max(x0, x-4), max(y0, y-4)
+        region = frame[top:min(y1, y+h+4), left:min(x1, x+w+4)]
+        if region.shape[0] < h or region.shape[1] < w:
+            continue
+        _, score, _, (dx, dy) = cv2.minMaxLoc(cv2.matchTemplate(region, target, _NCC))
+        if score < minimum:
+            continue
+        found = region[dy:dy+h, dx:dx+w]
+        if cv2.absdiff(found, target).mean() <= tolerance:
+            if positions is not None:
+                positions.append((left+dx+w//2, top+dy+h//2))
+            return float(score)
+    return 0.
+
+
+def _loot_evidence(frame, templates):
+    """同时核对金色标题、完整白色按钮和蓝字，页面变暗、移动或有遮挡时不放行。"""
+    blue, green, red = cv2.split(frame[32:72, 116:336].astype(np.float32))
+    yellow = np.minimum(red-blue, green-blue).clip(0, 210)
+    header = cv2.resize(yellow, (55, 10), interpolation=cv2.INTER_AREA)
+    score = float(cv2.matchTemplate(header, _LOOT_HEADER, _NCC)[0, 0])
+    if score < .92 or cv2.absdiff(header, _LOOT_HEADER).mean() > 15:
+        return None
+    full, label = (variant[0] for variant in templates["next"])
+    for target, x, y in ((full, 945, 601), (label, 1043, 611)):
+        h, w = target.shape[:2]
+        roi = frame[y-4:y+h+4, x-4:x+w+4]
+        _, match, _, (dx, dy) = cv2.minMaxLoc(cv2.matchTemplate(roi, target, _NCC))
+        if match < .92 or cv2.absdiff(roi[dy:dy+h, dx:dx+w], target).mean() > 18:
+            return None
+        score = min(score, match)
+    return dict(_reply("loot", "已核对“获得的战利品”标题及“下一步”按钮", score, True),
+                next_center=(1111, 641))
+
+
+def detect_frame(frame: np.ndarray) -> dict:
+    """识别 OpenCV BGR 截图，可直接复用已经解码的帧。"""
+    if (not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3
+            or frame.dtype != np.uint8 or frame.shape[0] < 360
+            or abs(frame.shape[1] / frame.shape[0] - 16/9) > .025):
+        return _reply("unknown", "需要完整的 16∶9 横屏画面")
+    try:
+        templates = _templates(Path(MAA))
+    except (OSError, ValueError, cv2.error, StopIteration):
+        return _reply("unknown", "本机的 MaaFgo 或 BBC 国服结算模板缺失或损坏")
+    if frame.shape[:2] != (720, 1280):
+        frame = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
+    small = cv2.cvtColor(cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA),
+                         cv2.COLOR_BGR2GRAY)
+
+    def match(key):
+        return _match(frame, small, templates[key])
+
+    # 异常弹窗优先于其背后保留的战斗和奖励页面。
+    if score := match("exit"):
+        if lost := match("lost"):
+            return _reply("support_lost", "该支援角色不存在，需重新选择助战", min(score, lost))
+        # Unknown exit dialogs also stop the run. Never dismiss them or issue a retry.
+        try:
+            import lantern
+            (title,p),(button,q)=lantern.read(frame,[[520,312,762,386],[582,542,699,587]])
+            if title.strip()=='关卡已关闭' and button.strip()=='退出' and min(p,q)>.9:
+                return _reply("disconnect","关卡已关闭，请更换关卡并重新核对 BBC 脚本。",score)
+        except (ValueError,RuntimeError,ImportError,AttributeError):
+            pass
+        return _reply("disconnect","检测到退出弹窗，已暂停。请核对游戏中的提示。",score)
+    for key, kind, message in (("retry", "disconnect", "出现重试按钮，请检查网络或服务器提示"),
+                               ("ap", "ap", "出现行动力回复提示"),
+                               ("retreat", "defeat", "出现居中撤退选项，请核对战败提示")):
+        if score := match(key):
+            return _reply(kind, message, score)
+    if score := match("settings_retreat"):
+        if close := match("settings_close"):
+            return _reply("battle", "战斗菜单已打开，正在检查战斗设置", min(score, close))
+    positions = []
+    if score := _match(frame, small, templates["repeat"], positions):
+        close = _match(frame, small, templates["repeat_close"], positions)
+        if close:
+            (rx, ry), (cx, cy) = positions
+            if abs(rx-840) < 18 and abs(cx-443) < 18 and abs(cy-ry) < 14:
+                return dict(_reply("repeat", "已核对连续出击与左侧关闭按钮", min(score, close), True),
+                            close_center=(cx, cy))
+        return _reply("repeat", "出现连续出击字样，未核对到配对的关闭按钮", score)
+    if score := match("friend"):
+        ends = []
+        if end := _match(frame, small, templates["end_friend"], ends):
+            return dict(_reply("friend", "出现申请好友和结束按钮", min(score, end)),
+                        close_center=ends[0])
+    if score := match("title"):
+        return _reply("victory", "识别到蓝色“战斗结果”标题", score, True)
+    if score := match("bond"):
+        return _reply("bond", "出现与羁绊等级提升相符的金色提示", score)
+    if score := match("next"):
+        return _loot_evidence(frame, templates) or _reply(
+            "loot", "右下有“下一步”，但未确认完整战利品页", score)
+    if score := match("menu"):
+        return _reply("battle", "战斗菜单图标", score)
+    if score := match("attack"):
+        return _reply("battle", "战斗攻击按钮", score)
+    if score := match("command"):
+        return _reply("battle", "指令卡选择页的返回按钮", score)
+    return _reply("unknown", "未识别到明确的战斗或结算标记")
+
+
+def detect(raw: bytes) -> dict:
+    """读取一张 PNG 或 JPEG 截图，返回 kind、evidence、score、proof。"""
+    if not raw:
+        return _reply("unknown", "截图为空")
+    try:
+        frame = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    except (cv2.error, ValueError, TypeError):
+        return _reply("unknown", "截图解码失败")
+    return detect_frame(frame)

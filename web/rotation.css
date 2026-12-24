@@ -1,0 +1,65 @@
+/* 周回操作沿用规划器的颜色、按钮与间距。 */
+.run-budget {display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;padding:10px 12px;margin:6px 0;background:#edf7f5;border-left:3px solid var(--accent);border-radius:5px;color:var(--accent-dark);font-size:14px;line-height:1.6}
+.run-budget > span {flex:1 1 270px;min-width:0;overflow-wrap:anywhere}
+.run-budget.limited {background:#fff7e5;border-color:#cc8c22;color:#734608}
+.run-budget .actions {flex-wrap:wrap}
+.run-budget button {white-space:normal}
+.rotation-strip,.rotation-box,.rotation-data {color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:13px 15px;display:grid;gap:10px;margin:0 0 12px}
+.rotation-strip {padding:10px 14px;gap:6px}
+.rotation-strip.working {border-color:#137a70;position:sticky;top:6px;z-index:9;box-shadow:0 4px 14px #163e4717}
+.rotation-row {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px}
+.rotation-row strong{font-size:14px}
+.rotation-box {border-color:#9cc7be;padding:15px 16px;gap:12px}
+.rotation-box h3 {font-size:17px;margin:0}
+.rotation-strip .note,.rotation-data .note,.rotation-box .note,.rotation-box p {margin:0;line-height:1.6;white-space:normal;overflow-wrap:anywhere}
+.rotation-box .rotation-status,.rotation-led {font-size:13px;color:var(--accent);font-weight:600}
+.rotation-box .rotation-status.err,.rotation-led.err,.rotation-strip .err,.rotation-data .err{color:#922e21}
+.rotation-data {background:#f5faf9;gap:6px}
+.rotation-data .actions,.rotation-row .actions {flex-wrap:wrap;gap:7px}
+.rotation-tag {display:inline-block;padding:3px 8px;border-radius:6px;font-size:12px;color:#14564b;background:#e3f3ee;line-height:1.55;font-weight:600}
+.rotation-tag.dim {background:#edf1f4;color:#566a76}
+.rotation-tag.warn {background:#fff1d4;color:#79521a}
+.rotation-details {display:grid;grid-template-columns:repeat(2,minmax(90px,1fr)) minmax(164px,1.5fr);gap:10px}
+.rotation-details label,.rotation-budget label {font-size:13px;min-width:0;font-weight:600;display:grid;gap:6px}
+.rotation-details input,.rotation-budget input {width:100%;min-width:0;font-weight:400}
+.rotation-footer {display:flex;gap:8px;flex-wrap:wrap}
+.rotation-footer .primary {min-width:128px;flex:1}
+.rotation-stop {background:#fff5f4;border:1px solid #e3b4aa;color:#872d20}
+.rotation-sub {padding:10px 12px;display:grid;gap:7px;border-radius:8px;background:#f3f7f7}
+.rotation-budget {display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.rotation-box progress {display:block;appearance:none;width:100%;height:8px;border-radius:8px;overflow:hidden;background:#e3ebeb}
+.rotation-box progress::-webkit-progress-bar {background:#e3ebeb}
+.rotation-box progress::-webkit-progress-value {background:var(--accent);border-radius:8px}
+.rotation-log {margin:0;max-height:195px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.7 "Segoe UI","Microsoft YaHei UI",sans-serif}
+.rotation-box details {border-top:1px solid var(--line);padding-top:10px}
+.rotation-box summary {font-size:13px;color:var(--muted)}
+.rotation-box summary+pre {padding:8px 0 0}
+.rotation-box button,.rotation-data button,.rotation-strip button{min-height:34px}
+.stage.rot-finished summary::after {content:"已结算";color:var(--accent);font-size:12px;font-weight:600}
+#rot-nav {font-size:12px}
+@media(max-width:600px){
+.rotation-box,.rotation-data,.rotation-strip {padding:11px 12px}
+.rotation-details {grid-template-columns:1fr 1fr}
+.rotation-details label:last-child {grid-column:1/-1}
+.rotation-footer button{padding:7px 11px}
+.rotation-row .actions {justify-content:flex-start}
+.rotation-box .actions .primary{min-width:116px}
+.rotation-box .rotation-row h3{font-size:16px}
+}
+
+
+
+dialog.route-dialog {border:1px solid #d5e3e6; margin:auto; padding:22px; width:min(620px,calc(100vw - 38px)); max-height:90vh; overflow:auto; box-shadow:0 18px 60px #0d293b33; border-radius:16px; background:#fff; color:#152c40}
+dialog.route-dialog:not([open]){display:none}
+dialog.route-dialog[open]{display:grid;gap:14px}
+dialog.route-dialog::backdrop {background:rgba(6,32,42,.51)}
+.route-dialog img {width:100%;height:auto;border-radius:9px;display:block}
+.route-dialog p,.route-dialog h3{margin:0}
+.route-dialog .actions {justify-content:flex-end; flex-wrap:wrap}
+.route-dialog strong{font-size:14px;color:#935012}
+.route-dialog .form-review-item{display:grid;gap:7px;padding:14px 16px;border-radius:12px;border:1px solid #d2e6e4;background:#f0f8f7;overflow-wrap:anywhere}
+.route-dialog .form-review-item strong{color:#136963;font-size:16px}
+.route-dialog .form-review-item p{line-height:1.55}
+#rot-quest {overflow-wrap:anywhere;margin:0;color:#175d65;font-size:14px}
+
+.slot-gear .bond-static{display:block;font-size:12px;line-height:1.45;padding:2px 8px;color:var(--muted,#5c6b71);font-weight:500;overflow-wrap:anywhere}
