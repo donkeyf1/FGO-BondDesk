@@ -25,7 +25,7 @@ def candidate(current,desired,support,crowns):
 
 
 def clean(name):
-    return re.sub(r'[\s·・•‧]','',unicodedata.normalize('NFKC',name)).casefold()
+    return re.sub(r'[\s·・•‧]','',unicodedata.normalize('NFKC',name)).casefold().replace('〔','[').replace('〕',']')
 
 
 def parties(names,ids,src,dst,support):
@@ -41,22 +41,60 @@ def parties(names,ids,src,dst,support):
     return tuple(result)
 
 
-def matches(a,expected):
-    """核对专用标题、转移方向和双方全名。别名或读数不稳时放弃直转。"""
-    if not expected or not ce.transfer_dialog(a):return False
+_FIELDS=('标题','原从者标识','原从者姓名','目标从者标识','目标从者姓名','转移确认语')
+
+
+def _verify_brackets(a,box,want):
+    # 仅允许括号字形得分偏低；括号内称号、罗马数字等仍须逐字达标。
+    import lantern
+    if not re.search(r'\[[^\[\]]+\]',want):return False
+    x,y,r,b=box
+    if r-x<48:return False
+    variants=lantern.read(a,[box,[x+3,y-1,r-3,b+1]],details=True)
+    if len(variants)!=2:return False
+    for text,scores in variants:
+        if len(scores)!=len(text) or clean(text)!=want:return False
+        for char,score in zip(text,scores):
+            threshold=.50 if clean(char) in ('[',']') else .86
+            if not threshold<=score<=1:return False
+    return True
+
+
+def matches(a,expected,log=lambda _:None):
+    """核对专用标题、转移方向和双方全名。未识别的字符不能用相似名字代替。"""
+    if not expected or not ce.transfer_dialog(a):
+        log('未确认转移弹窗或双方身份。')
+        return False
     import lantern
     boxes=[]
-    for y in (134,211,276,341,406,471):
+    for i,y in enumerate((134,211,276,341,406,471)):
         white=a[y-18:y+18,226:1055].min(2)>211
         xx=np.flatnonzero(white.sum(0)>=3)
-        if xx.size<4:return False
+        if xx.size<4:
+            log('转移弹窗未定位到'+_FIELDS[i]+'。')
+            return False
         boxes.append([int(xx[0])+219,y-18,int(xx[-1])+234,y+18])
     try:
         result=lantern.read(a,boxes)
         labels=['装备概念礼装的变更','现在装备中的从者',expected[0],
                 '变更后装备的从者',expected[1],'是否进行所装备的概念礼装的变更']
-        return len(result)==6 and all(
-            score>=.86 and clean(text).rstrip('?')==clean(want)
-            for (text,score),want in zip(result,labels))
-    except (RuntimeError,TypeError,ValueError,IndexError):
+        if len(result)!=len(labels):
+            log('转移弹窗识别行数不完整。')
+            return False
+        for i,((text,score),label) in enumerate(zip(result,labels)):
+            want=clean(label)
+            actual=clean(text)
+            if i==5:actual=actual.rstrip('?')
+            if not want or actual!=want:
+                log(f'转移弹窗{_FIELDS[i]}与预期不符，识别置信度 {score:.1%}。')
+                return False
+            if .86<=score<=1:continue
+            if i in (2,4) and .50<=score<.86 and _verify_brackets(a,boxes[i],want):
+                log(f'转移弹窗{_FIELDS[i]}的括号读数较低，已换范围逐字复核全名和称号。')
+                continue
+            log(f'转移弹窗{_FIELDS[i]}置信度 {score:.1%}，复核未通过。')
+            return False
+        return True
+    except (RuntimeError,TypeError,ValueError,IndexError,AttributeError):
+        log('转移弹窗文字识别不可用或返回结果不完整。')
         return False

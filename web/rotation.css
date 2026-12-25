@@ -26,7 +26,7 @@
 .rotation-footer .primary {min-width:128px;flex:1}
 .rotation-stop {background:#fff5f4;border:1px solid #e3b4aa;color:#872d20}
 .rotation-sub {padding:10px 12px;display:grid;gap:7px;border-radius:8px;background:#f3f7f7}
-.rotation-budget {display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.rotation-budget {display:grid;max-width:18rem}
 .rotation-box progress {display:block;appearance:none;width:100%;height:8px;border-radius:8px;overflow:hidden;background:#e3ebeb}
 .rotation-box progress::-webkit-progress-bar {background:#e3ebeb}
 .rotation-box progress::-webkit-progress-value {background:var(--accent);border-radius:8px}

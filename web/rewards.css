@@ -1,0 +1,38 @@
+/* 本次收益延用周回面板的进度色和间距。 */
+#rot-rewards {
+  min-width: 0;
+  padding: 10px 12px;
+  background: var(--soft);
+  border-radius: 8px;
+  font-size: 13px;
+}
+#rot-rewards .reward-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+#rot-rewards .reward-heading strong { font-size: 14px }
+#rot-rewards .reward-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(136px,100%),1fr));
+  gap: 8px 16px;
+  margin: 8px 0;
+}
+#rot-rewards .reward-metric {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#rot-rewards .reward-metric span:first-child { display: block }
+#rot-rewards .reward-metric strong {
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--accent-dark);
+}
+#rot-rewards span, #rot-rewards .note { color: var(--muted) }
+#rot-rewards .reward-cards { margin: 6px 0 }
+#rot-rewards summary, #rot-rewards .reward-cards b { color: var(--accent) }
+#rot-rewards details { margin: 4px 0 0 }
+#rot-rewards details p { margin: 4px 0 }
+#rot-rewards summary { cursor: pointer; width: fit-content }

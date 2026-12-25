@@ -3,6 +3,7 @@ import time, functools, json
 import numpy as np
 import cv2
 import frameio
+import apguard
 import cevision as ce
 import resultvision as rv
 from device import ROOT, require
@@ -28,6 +29,10 @@ def search(a,rect,t):
 def assist_page(a):
     return search(a,(990,0,1280,87),image(CN/'助战选择界面标记.png'))[0]>.92
 
+class MultipleMarkers(RuntimeError):
+    pass
+
+
 def last_quest(a,quest):
     tpl=image(CN/'event/卡片上回挑战.png')
     score,x,y=search(a,(0,58,1260,661),tpl)
@@ -35,7 +40,7 @@ def last_quest(a,quest):
     area=a[58:661,:1260]
     m=cv2.matchTemplate(area,tpl,cv2.TM_CCOEFF_NORMED)
     m[max(0,y-58-20):y-58+22,max(0,x-32):x+34]=0
-    require(m.max()<.83,'出现多个上次执行标记。')
+    if m.max()>=.83:raise MultipleMarkers('出现多个上次执行标记，未选择关卡。')
     require(x<=770 and y<=594,'上次执行的关卡卡片未完整显示。')
     return (x+254,y+43)
 
@@ -125,6 +130,11 @@ def select_support(dev,step,cfg):
         return _select_support(dev,step,bound)
 
 
+def _check_capacity(a):
+    import overflow
+    if overflow.detect(a):raise overflow.Full(0)
+
+
 def _select_support(dev,step,cfg):
     """BBC owns support selection only. A completed request is not proof of the next screen."""
     import bridge
@@ -142,9 +152,11 @@ def _select_support(dev,step,cfg):
             state=st.get('state')
             require(state in ('working','done'),'BBC 选择助战未完成，请检查配置和列表。'+str(st.get('detail',''))[:70])
             _,a,page=dev.peek()
+            _check_capacity(a)
             screen=rv.detect_frame(a)
             require(screen['kind']!='support_lost','该支援角色不存在，已暂停，请手动处理。')
-            require(screen['kind'] not in ('battle','defeat','disconnect','ap','repeat'),'助战选择期间画面异常，已暂停。')
+            require(screen['kind']!='ap','选助战时出现行动力回复提示，未自动使用道具。'+apguard.STOP)
+            require(screen['kind'] not in ('battle','defeat','disconnect','repeat'),'助战选择期间画面异常，已暂停。')
             if state=='done':
                 if not done:deadline=min(deadline,time.monotonic()+23)
                 done=True
@@ -170,7 +182,7 @@ def award_prompt(a):
     return (search(a,(518,160,774,233),REF['masterXp'])[0]>.90 and
             search(a,(508,610,770,685),REF['takeRewards'])[0]>.83)
 
-def _action(a,quest,allow_map=False):
+def _action(a,quest,allow_map=False,*,add_friend=False):
     d=rv.detect_frame(a)
     k=d['kind']
     if k in ('disconnect','defeat','support_lost','battle'):
@@ -189,6 +201,11 @@ def _action(a,quest,allow_map=False):
     if k=='repeat' and d['proof'] and d.get('close_center'):
         return '关闭连续出击提示',d['close_center']
     if k=='friend' and d.get('close_center'):
+        if d.get('already_sent'):
+            return '已申请好友，结束',d['close_center']
+        if add_friend:
+            if not d.get('apply_center'):return None
+            return '按 BBC 设置申请好友',d['apply_center']
         return '结束好友申请',d['close_center']
     if k=='unknown':
         hit=last_quest(a,quest)
@@ -201,14 +218,15 @@ def _action(a,quest,allow_map=False):
 
 
 def checked_card(dev,quest,frame,point,*,main=None):
-    """Re-detect the only last-played marker on every sample, including after review."""
+    """Re-detect the only last-played marker on every sample."""
     def refresh():
         time.sleep(.26)
         dev.guard()
         _,a,k=dev.snap()
         require(not k and not assist_page(a),'已离开关卡列表，未点击关卡。请核对当前页面。')
         if main is not None and not main(a):return a,None
-        action=_action(a,quest,False)
+        try:action=_action(a,quest,False)
+        except MultipleMarkers:return a,None
         require(not action or action[0]=='上次执行的关卡','回关时页面已改变，未点击关卡。')
         return a,action[1] if action else None
     return dev.route.check(frame,point,refresh)
@@ -219,18 +237,55 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
     targets(step,cfg)
     used={'已核对关卡列表'} if verified_list else set()
     deadline=time.monotonic()+85
+    duplicates=0
+    add_friend=cfg.get('addFriend',0)==1
+    submitted=None
+    reply_deadline=None
     while time.monotonic()<deadline:
+        require(not dev.cancelled(),'已请求暂停。')
         _,a,k=dev.snap()
+        popup=apguard.panel(a)
+        if reply_deadline is not None:
+            require(time.monotonic()<reply_deadline,'已提交补给，未能确认返回助战或队伍页，不重复点击。'+apguard.STOP)
+            if popup and (popup!='list' or submitted.enough(quest['ap'])):
+                time.sleep(.35)
+                continue
+        if popup:
+            require(not stop_at_list and '上次执行的关卡' in used,
+                    '行动力回复窗口并非来自本次点击的「上次执行」关卡，未使用道具。'+apguard.STOP)
+            if popup=='header':
+                time.sleep(.35)
+                _,a,k=dev.snap()
+                popup=apguard.panel(a)
+                if not popup:continue
+            started=time.monotonic()
+            refill=apguard.replenish(dev,a,quest.get('ap'),submitted)
+            if refill is None:
+                # 旧列表仍在显示。保留原超时时间，不重复选果。
+                time.sleep(.35)
+                continue
+            submitted=refill
+            reply_deadline=time.monotonic()+20
+            deadline=max(reply_deadline,deadline+time.monotonic()-started)
+            continue
+        _check_capacity(a)
         if k=='confirm':
             require(not stop_at_list,'梦火操作必须从指定关卡列表进入。')
             return
         if assist_page(a):
             require('上次执行的关卡' in used,'未确认从关卡列表进入，不能排除选助战后直接开战。请手动回到队伍确认页。')
+            if submitted is not None:dev.log('补给后已进入原关卡助战页，继续换队。')
             dev.log('已回到该关卡的助战列表。')
             select_support(dev,step,cfg)
             return
         allow_map=bool({'战利品下一步','关闭连续出击提示'} & used) and '上次执行的关卡' not in used
-        action=_action(a,quest,allow_map)
+        try:action=_action(a,quest,allow_map,add_friend=add_friend)
+        except MultipleMarkers:
+            duplicates+=1
+            if duplicates>=3:raise
+            time.sleep(.35)
+            continue
+        duplicates=0
         if action and action[0] not in used:
             title,point=action
             if title=='上次执行的关卡':
@@ -244,7 +299,7 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
                 time.sleep(.35)
                 dev.guard()
                 _,b,k=dev.snap()
-                if k or _action(b,quest,allow_map)!=action:
+                if k or _action(b,quest,allow_map,add_friend=add_friend)!=action:
                     time.sleep(.35)
                     continue
             dev.log('换段准备  ·  '+title)

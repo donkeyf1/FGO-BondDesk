@@ -7,6 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import frameio
+import diagnostics
 import vision
 import cevision as ce
 import filters
@@ -111,6 +112,16 @@ def scroll_thumb(a):
     return int(rows[0]),int(rows[-1])
 
 
+def moving_portrait(first,second):
+    # 冠位卡框有持续流光。只比较每张卡内部，不跨过边框，也不把单个位的变化摊到整队。
+    worst=(0,0.)
+    for slot,x in enumerate(CENTERS,1):
+        roi=np.s_[230:355,x-80:x+80]
+        rate=float((cv2.absdiff(first[roi],second[roi]).max(axis=2)>40).mean())
+        if rate>worst[1]:worst=(slot,rate)
+    return worst if worst[1]>=.036 else None
+
+
 def list_still(first,second):
     # 冠位礼装和「编队」会在静止列表中轮显，结合右侧滑块和整页头像判断。
     p,q=scroll_thumb(first),scroll_thumb(second)
@@ -153,7 +164,9 @@ class Device:
         if len(attempts)>1 and mode not in self._noticed:
             self._noticed.add(mode)
             self.log('截图已恢复。'+'，'.join(t.summary() for t in attempts))
-        return raw,a,classify(a)
+        page=classify(a)
+        diagnostics.recognition(a,page,mode)
+        return raw,a,page
 
     def snap(self):
         return self._frame(False)
@@ -169,11 +182,31 @@ class Device:
             require(time.monotonic()<deadline,'未识别预期界面。请核对当前画面、弹窗和 COST。')
             time.sleep(.25)
 
+    def stable_home(self,old,a,page):
+        # 始终对照操作前已经核验的原图，绝不把新换入的卡面当作基准。
+        for attempt in range(4):
+            diff=moving_portrait(old,a)
+            if diff is None:
+                if attempt:self.log('卡面已恢复，与原编制一致。')
+                return a
+            slot,rate=diff
+            if attempt==3:
+                raise RuntimeError(f'第 {slot} 位从者卡面持续变化（{rate:.1%}），未点击。请核对原编制后重试。')
+            if attempt==0:self.log(f'第 {slot} 位卡面变化 {rate:.1%}，等待稳定并重新截图。')
+            time.sleep(.22)
+            require(not self.cancelled(),'已请求暂停。')
+            self.guard()
+            _,a,now=self.peek()
+            require(page==now,'核对卡面时页面发生变化，未点击。')
+        raise RuntimeError('卡面核验未完成。')
+
     def act(self,frame,where,expect,*,save=False,drag=False,delay=.83,target=None,card=None):
         self.guard()
         _,old,page=frame
         _,a,now=self.peek()
         require(page and page==now, '页面发生了变化，已中止。')
+        if now in HOME:
+            a=self.stable_home(old,a,now)
         x,y=where
         if save:
             require(now=='edit' and (x,y)==(1159,668) and not matches(a,'confirm'),
@@ -189,20 +222,17 @@ class Device:
                     and ce.transfer_dialog(old) and ce.transfer_dialog(a)
                     and all((cv2.absdiff(a[y:y+39,224:1056],old[y:y+39,224:1056]).max(2)>32).mean()<.006
                             for y in (257,387)), '礼装转移对象或弹窗发生变化，未确认。')
-        if now in HOME:
-            roi=np.s_[223:365,36:1246]
-        elif now=='sv':
-            roi=np.s_[212:680,150:1100]
-        else:
-            roi=np.s_[185:620,230:1040]
         if now=='sv':
+            if drag:
+                require(filters.button(a,'sv') is True,'筛选已关闭，停止从者列表滑动。')
             require(list_still(a,old),'从者列表仍在移动，请核实筛选和位置。')
             if target:
                 hit=locate(a,target)
                 require(hit and abs(hit[0]-x)<=2 and abs(hit[1]-y)<=2,'目标从者位置变化，未点击。')
             elif not drag:
                 require(where==(87,40),'未核对待选从者。')
-        else:
+        elif now not in HOME:
+            roi=np.s_[185:620,230:1040]
             require((cv2.absdiff(a[roi],old[roi]).max(axis=2)>40).mean()<.036,
                     '卡面或列表仍在移动，请等画面稳定再操作。')
         if card:
@@ -242,25 +272,34 @@ class Device:
         if hit:
             self.log('目标从者已在当前页，直接核对卡面。')
             return page,hit
+        primary=filters.options(sid,True)[0]
+        group=filters.options(sid,False)[0]
         for stars in (True,False):
-            if not stars and filters.options(sid,True)[0]==filters.options(sid,False)[0]:
-                break
+            if not stars:
+                if not group or primary==group or getattr(self,"sv_group_only",False):break
+                self.log('星级与职阶筛选下未命中，保留职阶再查一次。')
             page=filters.servants(self,page,sid,stars)
-            limit=6 if not self.unfiltered and filters.options(sid,stars)[0] else 30
-            for y in (298,624):
-                for _ in range(limit):
+            pages=0
+            for direction,y in ((-1,298),(1,624)):
+                for turn in range(7):
+                    require(page[2]=='sv' and filters.button(page[1],'sv') is True,
+                            '从者筛选已失效，已停止翻页。请检查筛选按钮和列表布局。')
                     hit=locate(page[1],sid)
                     if hit:
+                        self.log(f'筛选后找到目标，从者列表共滑动 {pages} 次。')
                         return page,hit
-                    last=page[1]
-                    thumb=scroll_thumb(last)
-                    if not thumb or (y==298 and thumb[0]<=30):
+                    thumb=scroll_thumb(page[1])
+                    if not thumb or (direction<0 and thumb[0]<=20) or (direction>0 and thumb[1]>=520):break
+                    if turn==6:break
+                    next_page=self.act(page,(598,y),('sv',),drag=True,delay=.78)
+                    pages+=1
+                    after=scroll_thumb(next_page[1])
+                    if after and direction*(after[0]-thumb[0]) < -2:
+                        raise RuntimeError(f'从者列表滑动方向与预期不符，滑块 {thumb} → {after}，停止翻页。')
+                    page=next_page
+                    if after and abs(after[0]-thumb[0])<=2:
+                        self.log(f'从者列表已停止移动，滑块 {after}，停止该方向翻页。')
                         break
-                    page=self.act(page,(598,y),('sv',),drag=True,delay=.78)
-                    if list_still(last,page[1]):
-                        break
-                hit=locate(page[1],sid)
-                if hit:
-                    return page,hit
-            if self.unfiltered:break
-        raise RuntimeError(f'筛选后未找到从者 {sid}，请检查持有情况、卡面及本关编成限制。')
+                if not scroll_thumb(page[1]):break
+            self.log(f'筛选列表未找到目标，滑动 {pages} 次，末次滑块 {scroll_thumb(page[1])}。')
+        raise RuntimeError(f'筛选后未找到从者 {sid}，请检查是否持有、八列显示、识别图库及本关编成限制。')

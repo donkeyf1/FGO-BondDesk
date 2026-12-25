@@ -1,7 +1,7 @@
 """Build a private companion from the player's matching local BBC. Keep originals untouched."""
 import hashlib,os,shutil,subprocess,tempfile,time
 from pathlib import Path
-import deskcfg
+import deskcfg,scriptbank
 VERSIONS={
     'abf9356a74bc515bd68ceed6df721d7771ed4efa6be7541c4d1698a16e40322d':'3.90',
     '7b0664dd3213cb761b16f0e87d798229a45125367d21478b25f497ad4d67a736':'3.96',
@@ -285,6 +285,129 @@ def _bd_release(token):
 
 CommandDispatcher.HANDLERS.update(bond_slots_status=_bd_roster_info,bond_slots_bind=_bd_bind,bond_slots_release=_bd_release)
 '''
+TEAM_EXTENSION=EXTENSION
+EXTENSION+='\n_bd_fields='+repr(scriptbank.FIELDS)+'\n_bd_round_pattern='+repr(scriptbank.ROUND)+'\n'
+EXTENSION+=r'''
+# The script lease surrounds zero or more nested, shorter team leases.
+# Only the strategy changes. Never invoke BBC's load_config or save_config.
+import re as _bd_re
+_bd_script=None
+_bd_script_restored=None
+
+def _bd_is_action(key):
+    return key in _bd_fields or _bd_re.fullmatch(_bd_round_pattern,key) is not None
+
+def _bd_script_info():
+    page=get_bb_page()
+    return dict(success=True,version=1,idle=_bd_script is None and _bd_roster is None,
+                capable=bool(page and callable(getattr(page,'reset',None)) and len(page.servantGroup)==6))
+
+def _bd_script_equal(current,expected):
+    if current==expected:return True
+    used=list(expected.get('usedServant') or [])
+    used.extend(i for i in range(3) if i not in used)
+    return current==dict(expected,usedServant=used)
+
+_bd_restore_team=_bd_revert
+def _bd_revert(st):
+    # Team release creates a fresh SS to preserve unrelated manual edits.
+    # Adopt it only when it was a confirmed release of this very script.
+    ok=_bd_restore_team(st)
+    if ok and _bd_script and st[2] is _bd_script['patch']:
+        _bd_script['patch']=st[0].SS
+    return ok
+
+def _bd_script_revert(st,failed_init=False):
+    global _bd_script,_bd_script_restored
+    if st is not _bd_script:return False
+    page=st['page']
+    if _bd_roster or _bd_session or page.device.running or _bd_status.get('state')=='working':return False
+    try:
+        # Do not undo a user's manual load or edits.
+        if page.SS is not st['patch']:return False
+        if not failed_init and not _bd_script_equal(page.SS,st['expected']):return False
+        page.SS=st['original']
+        page.reset()
+        if page.SS!=st['original'] or _bd_digest(page.SS)!=st['original_id']:return False
+        if any(bool(page.servantGroup[i].exist)!=bool(page.SS.get('servant_%d_name'%i)) for i in range(6)):return False
+        _bd_script_restored=st['token']
+        return True
+    finally:
+        _bd_script=None
+
+def _bd_script_watch(st):
+    while True:
+        _bd_time.sleep(2)
+        with _bd_lock:
+            if _bd_script is not st:return
+            if _bd_roster or _bd_session or st['page'].device.running or _bd_status.get('state')=='working':
+                st['last']=_bd_time.monotonic()
+            elif _bd_time.monotonic()-st['last']>180:
+                _bd_script_revert(st)
+                return
+
+def _bd_script_touch(token):
+    with _bd_lock:
+        if not _bd_script or _bd_script['token']!=token:return {'success':False}
+        _bd_script['last']=_bd_time.monotonic()
+        return {'success':True}
+
+def _bd_script_bind(token,expected,values):
+    global _bd_script
+    with _bd_lock:
+        page=get_bb_page()
+        if (not page or _bd_roster or _bd_session or _bd_script or page.device.running or not page.device.available
+            or page.stopping or _bd_status.get('state')=='working' or not popup_event_queue.empty()
+            or page.SS.get('server')!='CH' or expected!=_bd_digest(page.SS)
+            or getattr(page,'_maa_battle_start',{}).get('status')=='scheduled'):
+            return {'success':False,'error':'stale or busy'}
+        if (not isinstance(token,str) or len(token)!=32 or not isinstance(values,dict)
+                or not all(_bd_is_action(k) for k in values) or values.get('specialKeys')
+                or type(values.get('assistIdx')) is not int or values['assistIdx'] not in range(6)):
+            return {'success':False,'error':'invalid strategy'}
+        base=_bd_os.path.dirname(_bd_os.path.dirname(_bd_os.path.dirname(_bd_os.path.abspath(__file__))))
+        with open(_bd_os.path.join(base,'servant_info_CH.json'),encoding='utf-8-sig') as f:
+            catalog=_bd_json.load(f)
+        for i in range(6):
+            name=values.get('servant_%d_name'%i)
+            if name is not None and (not isinstance(name,str) or name not in catalog):
+                return {'success':False,'error':'unknown servant'}
+        ensure_imports()
+        if getattr(CT,'SettingOn',False) or getattr(CT,'LongEffectOn',False):
+            return {'success':False,'error':'editing'}
+        before=BattleSettingsAPI.get_settings()
+        if not before.get('success'):return {'success':False}
+        orig=page.SS
+        patch=_bd_copy.deepcopy({k:v for k,v in orig.items() if not _bd_is_action(k)})
+        patch.update(_bd_copy.deepcopy(values))
+        st=dict(page=page,token=token,original=orig,original_id=expected,patch=patch,
+                expected=_bd_copy.deepcopy(patch),last=_bd_time.monotonic())
+        _bd_script=st
+        try:
+            page.SS=patch
+            page.reset()
+            ok=(page.SS is patch and patch==st['expected'] and BattleSettingsAPI.get_settings()==before
+                and all(bool(g.exist)==bool(patch.get('servant_%d_name'%i)) and
+                        (not g.exist or g.servantName==patch['servant_%d_name'%i])
+                        for i,g in enumerate(page.servantGroup)))
+            if not ok:
+                _bd_script_revert(st,True)
+                return {'success':False,'error':'readback'}
+            _bd_thread.Thread(target=_bd_script_watch,args=(st,),daemon=True).start()
+            return {'success':True}
+        except Exception:
+            if _bd_script is st:_bd_script_revert(st,True)
+            raise
+
+def _bd_script_release(token):
+    with _bd_lock:
+        if not isinstance(token,str) or len(token)!=32:return {'success':False}
+        if _bd_script is None:return {'success':token==_bd_script_restored}
+        return {'success':_bd_script['token']==token and _bd_script_revert(_bd_script)}
+
+CommandDispatcher.HANDLERS.update(bond_script_status=_bd_script_info,bond_script_bind=_bd_script_bind,
+                                  bond_script_touch=_bd_script_touch,bond_script_release=_bd_script_release)
+'''
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 def resolve(maa):
@@ -337,7 +460,7 @@ def prepare(maa=None,base=None):
 def compatible(layout,s):
     exe,version,_,_=resolve(layout)
     # The server may come from a newer verified kit used with the same BBC.
-    return (s.get('adapter') in {fingerprint(layout,exe,sha,ext) for sha in SERVERS for ext in (EXTENSION,LEGACY_EXTENSION)}
+    return (s.get('adapter') in {fingerprint(layout,exe,sha,ext) for sha in SERVERS for ext in (EXTENSION,TEAM_EXTENSION,LEGACY_EXTENSION)}
             and s.get('bbcVersion')==version and all(s.get(k) is True for k in
             ('devicesApi','continueBond','supportApi','settingsApi')))
 

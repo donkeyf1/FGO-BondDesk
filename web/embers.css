@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#rot-embers { display:grid; gap:7px; min-width:0; padding:9px 0; border-block:1px solid var(--line) }
+#rot-embers .rotation-row strong { font-size:14px }
+#rot-embers select { width:auto; max-width:100%; min-height:32px; padding:5px 9px; font-size:14px }
+#rot-embers .ember-options,#rot-embers .ember-stars,#rot-embers .ember-limit {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; font-weight:600; font-size:13px;
+}
+#rot-embers .ember-options { justify-content:space-between }
+#rot-embers .ember-warning {
+  padding:9px 12px; border-left:3px solid #b76329; border-radius:5px; color:#803b12;
+  font-size:13px; background:#fff3e4;
+}
+#rot-embers .ember-warning label { margin-top:5px }
+#rot-embers [hidden] { display:none }

@@ -1,6 +1,8 @@
 """规划器的本机周回接口。仅在用户点击启动并确认后调用已有引擎。"""
 from collections import deque
+import diagnostics
 import re, threading, time, csv, os, secrets
+import batchcfg, scriptbank, embers
 import bridge, engine, local_data as pd, planbundle, runner, stagegoals, lineup
 import deskcfg as dc
 from device import require
@@ -74,12 +76,10 @@ class Jobs:
         self.ticket=None
         self.picking=False
         self.launching=False
-        self.review=None
-        self.review_gate=None
     def working(self):
         with self.lock:
             return bool(self.busy or self.picking or self.launching or dc.installer.state['busy']
-                        or self.pause_dialogs or self.review)
+                        or self.pause_dialogs)
 
     def in_use(self):
         # 浏览器在后台可能长时间不再轮询。等待玩家查看暂停提醒期间仍需提供存档和日志。
@@ -97,43 +97,11 @@ class Jobs:
                 self.last=time.monotonic()
                 self.pause_dialogs-=1
 
-    def confirm_card(self,quest,reason,card):
-        import cv2,base64
-        ok,raw=cv2.imencode('.jpg',card,[cv2.IMWRITE_JPEG_QUALITY,93])
-        require(ok,'暂时无法显示本关，请手动核对。')
-        gate=threading.Event()
-        with self.lock:
-            require(self.busy and not self.stop.is_set(),'周回已暂停。')
-            prompt=dict(ticket=secrets.token_hex(16),name=quest['name'],ap=quest.get('ap'),phase=quest.get('phase'),
-                        reason=reason,picture=base64.b64encode(raw.tobytes()).decode('ascii'))
-            self.review=prompt
-            self.review_gate=gate
-            self.line='正在等待核对本关，BBC 已停止。请查看手帐中的关卡卡片。'
-            self.log(self.line)
-        try:
-            deadline=time.monotonic()+600
-            while not gate.wait(.2):
-                require(not self.stop.is_set(),'已暂停，尚未选择关卡。')
-                require(time.monotonic()<deadline,'未收到关卡确认，已停止。请回到正确的队伍确认页再继续。')
-            require(not self.stop.is_set(),'已暂停。')
-        finally:
-            with self.lock:
-                self.review=None
-                self.review_gate=None
-        self.line='重新核对当前关卡画面…'
-    def approve_card(self,d):
-        with self.lock:
-            require(self.busy and not self.stop.is_set() and self.review and self.review_gate
-                    and d.get('job')==self.job and d.get('ticket')==self.review['ticket']
-                    and d.get('approve') is True and not self.review_gate.is_set(),'关卡确认已失效，请查看最新任务。')
-            self.review_gate.set()
-            return {'ok':True}
-
-
     def log(self,msg):
+        diagnostics.message(msg)
         with self.lock:
             self.logs.append(time.strftime('%H:%M:%S')+'  '+str(msg)[:1000])
-            if self.busy and not self.review and str(msg).startswith(('准备第','换段准备','BBC 正在','BBC 已选完','BBC 已接管','正在选择第','已向 BBC','已逐位','正在核对','已核对 BBC 连续')):
+            if self.busy and str(msg).startswith(('准备第','换段准备','BBC 正在','BBC 已选完','BBC 已接管','正在选择第','已向 BBC','已逐位','正在核对','已核对 BBC 连续')):
                 self.line=str(msg)[:140]
     def register(self,d):
         session=d.get('session','')
@@ -146,7 +114,6 @@ class Jobs:
         b['_profile']=profile
         b['_manual']=d.get('manual') is True
         k=engine.key(b)
-        b['_ambiguous']=d.get('ambiguous') is not False
         if profile:
             require(cap(d.get('stamp'),1400000000,10**11),'登录时间无效。')
             b['_snapshot']=d['stamp']
@@ -158,10 +125,11 @@ class Jobs:
     def progress(self,k):
         with self.lock:
             if not valid(k,KEY):return {}
-            return dict(saved=info(k),history=history(k),known=k in self.plans)
+            profile=self.plans[k][1] if k in self.plans else None
+            return dict(saved=info(k),history=history(k),known=k in self.plans,receipts=pd.confirmed(profile) if profile else [])
     def status(self,k):
         with self.lock:
-            return dict(busy=self.busy,active=self.active,job=self.job,mode=self.mode,review=self.review,
+            return dict(busy=self.busy,active=self.active,job=self.job,mode=self.mode,
                         title=self.title,message=self.line,logs=list(self.logs),failed=self.failed,**self.progress(k))
     def preflight(self,d):
         with self.lock:
@@ -176,9 +144,10 @@ class Jobs:
             # 仅绑定本次确认。切换核对策略不应改变方案标识或清空结算历史。
             selected=lineup.normalize(d.get('fixedSlots'))
             b=dict(b,_own_only=own,_fixed=selected)
-            alias=d.get('alias','')
-            require(isinstance(alias,str) and len(alias)<=90 and all(c.isprintable() or c=='　' for c in alias),'关卡别名无效。')
-            b['_alias']=alias.strip()
+            batchcfg.associate(b,d)
+            b['_embers']=embers.policy(d.get('embers') if d.get('mode')=='auto' else None)
+            if b['_embers']['mode']!='stop':
+                require(dc.status()['ocr'],'自动处理种火需要本机文字识别组件，请先在设置中获取资源。')
             first,last=d['first'],d['last']
             require(cap(first,1,b['runs']) and cap(last,first,b['runs']),'起始局或结束局超出计划。')
             mode=d['mode']
@@ -193,7 +162,6 @@ class Jobs:
             ack=bool(pending or (current and current.get('next')!=first))
             auto=mode=='auto' and d.get('autoFeed') is True
             limit=d.get('limit',0)
-            budget=d.get('budget',0)
             if mode=='auto':
                 if profile and not b['_manual']:
                     latest=captures.latest()
@@ -206,29 +174,30 @@ class Jobs:
                 if rec['intervals'] and first==rec['intervals'][-1][1]+1:
                     lo=max(first-5,rec['intervals'][-1][0])
                     b['_score_history']={n:rec.get('scores',{}).get(str(n)) for n in range(lo,first)}
-                require(not any(s['tea'] for s in b['steps'] if s['start']<=last and s['end']>=first),
-                        '所选范围需要茶壶，暂不支持。')
+                require(b['_allow_items'] or not any(s['tea'] for s in b['steps'] if s['start']<=last and s['end']>=first),
+                        '本段规划需要茶壶。请核对游戏设置并勾选「允许自动使用出击道具」。')
                 if current.get('state')=='feeds':
                     require(current.get('next')==first,'请先确认当前时点全部梦火并从存档的下一局恢复。')
             events=[f for f in b['feeds'] if first-1<=f['afterRun']<=last]
             if auto:
                 require(profile and dc.status()['ocr'],'自动喂梦火需要已同步的账号及本机文字识别组件。')
-                require(cap(limit,1,9999) and cap(budget,1,9999999999),'请限定本次可用的梦火数和量子总额。')
+                require(cap(limit,1,9999),'请限定本次可用的梦火数。')
                 require(all(f.get('level') in range(11,16) for f in events),'计划缺少梦火目标等级。')
             forms=form_reminders(b,first,last if mode=='auto' else first,own)
             b['_forms']=forms
             fixed=support=None
-            if selected is not None:
+            if selected is not None or b['_auto_slots'] or b['_bindings'] or b['_auto_master']:
                 cfg=bridge.bbc_idle(serial)
                 fixed,sync=runner.validate_range(b,cfg,first,last if mode=='auto' else first)
-                support=cfg['assistIdx']+1
+                support=b['_preview'][0]['support']
+                if b['_bindings'] and mode!='check':bridge.scripts_ready()
                 if mode=='auto' and sync:bridge.slots_ready()
                 b['_script']=bridge.config_id(cfg)
             self.ticket=(secrets.token_hex(16),time.monotonic()+180,k,b,profile,mode,first,last,serial,ack,
-                         dict(remain=limit,budget=budget,profile=profile,plan=k) if auto else None,current)
+                         dict(remain=limit,profile=profile,plan=k) if auto else None,current)
             return dict(ticket=self.ticket[0],saved=current,ack=ack,events=events,auto=auto,ownOnly=own,endOnCap=early,
-                        title=b['quest']['name'],ap=b['quest'].get('ap'),forms=forms,alias=b['_alias'],
-                        fixedSlots=selected,locked=fixed,supportSlot=support)
+                        title=b['quest']['name'],ap=b['quest'].get('ap'),forms=forms,
+                        fixedSlots=selected,locked=fixed,supportSlot=support,bindings=b.get('_preview',[]),allowItems=b['_allow_items'],embers=b['_embers'])
     def start(self,d):
         with self.lock:
             t=self.ticket
@@ -258,8 +227,10 @@ class Jobs:
             self.log('仅核对自有编队，保留助战位置，跳过助战从者和礼装。' if b['_own_only']
                      else '同时核对助战从者和礼装。')
             def work():
+                diagnostics.start(mode,b,first,last)
+                failed=False
                 try:
-                    if mode=='auto' or b['_fixed'] is not None:
+                    if mode=='auto' or b['_fixed'] is not None or b.get('_script'):
                         bridge.select_device(serial)
                         cfg=bridge.bbc_idle()
                         if b.get('_script') and bridge.config_id(cfg)!=b['_script']:
@@ -268,7 +239,8 @@ class Jobs:
                         fixed,sync=runner.validate_range(b,cfg,first,last if mode=='auto' else first)
                         if mode=='auto' and sync:bridge.slots_ready()
                         if self.stop.is_set():raise RuntimeError('已请求暂停。')
-                        if b['_fixed'] is not None:
+                        if b['_bindings'] and mode!='check':bridge.scripts_ready()
+                        if b['_fixed'] is not None and not b['_bindings']:
                             free=[str(n) for n in range(1,7) if n not in fixed]
                             self.log('固定第 '+'、'.join(map(str,fixed))+' 位，含助战。'+('轮换第 '+'、'.join(free)+' 位。' if free else '全部固定。'))
                         self.log('已核对 BBC 脚本固定站位和本次各段编成。')
@@ -284,9 +256,11 @@ class Jobs:
                     def complete_stage(after,end,targets):
                         with self.lock:save_cut(k,after,end,targets)
                     transport=dc.devices(True).transport(serial)
-                    text=engine.run(mode,dict(b,_confirm=self.confirm_card,_scores=True,_cut=complete_stage),first,last,transport,self.log,self.stop.is_set,progress,ack=ack,lanterns=lanterns)
+                    text=engine.run(mode,dict(b,_scores=True,_cut=complete_stage),first,last,transport,self.log,self.stop.is_set,progress,ack=ack,lanterns=lanterns)
                     need=bool(mode=='auto' and info(k).get('pending'))
                 except Exception as exc:
+                    diagnostics.error('run',exc)
+                    failed=True
                     text=str(exc) or '执行异常，请核对游戏与 BBC。'
                     need=True
                 notify=need and os.name=='nt'
@@ -296,6 +270,7 @@ class Jobs:
                     self.failed=need
                     self.line=text
                     self.log(text)
+                    diagnostics.finish(need,self.stop.is_set(),failure=failed)
                     self.last=time.monotonic()
                 if notify:self.notify_pause(text)
             threading.Thread(target=work,daemon=True).start()
@@ -303,9 +278,13 @@ class Jobs:
     def api(self,d):
         self.last=time.monotonic()
         op=d['op']
+        if op in ('diag-info','diag-set','diag-export','diag-web'):
+            with self.lock:
+                if op=='diag-set':
+                    require(not self.busy,'请等待本次周回结束后再修改截图选项。')
+                return diagnostics.api(op,d)
         k=d.get('key','')
         if op=='state':return self.status(k)
-        if op=='confirm-card':return self.approve_card(d)
         if op=='instance':return d['challenge']
         if op=='version':return dict(version=dc.VERSION)
         if op=='settings':return dc.status(scan=True)
@@ -332,6 +311,8 @@ class Jobs:
                 return bbc_assist.launch(for_rotation=automatic)
             finally:
                 with self.lock:self.launching=False
+        if op=='script-catalog':
+            return dict(scripts=scriptbank.catalog())
         if op=='read-slots':
             with self.lock:
                 require(not self.busy and not self.launching,'请等待当前任务结束。')

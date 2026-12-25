@@ -148,6 +148,9 @@ def detect_frame(frame: np.ndarray) -> dict:
             or frame.dtype != np.uint8 or frame.shape[0] < 360
             or abs(frame.shape[1] / frame.shape[0] - 16/9) > .025):
         return _reply("unknown", "需要完整的 16∶9 横屏画面")
+    from apguard import panel
+    if panel(frame) in ('list','confirm'):
+        return _reply("ap","出现行动力回复窗口",1.)
     try:
         templates = _templates(MAA)
     except (OSError, ValueError, cv2.error, StopIteration):
@@ -190,11 +193,23 @@ def detect_frame(frame: np.ndarray) -> dict:
                 return dict(_reply("repeat", "已核对连续出击与左侧关闭按钮", min(score, close), True),
                             close_center=(cx, cy))
         return _reply("repeat", "出现连续出击字样，未核对到配对的关闭按钮", score)
-    if score := match("friend"):
-        ends = []
-        if end := _match(frame, small, templates["end_friend"], ends):
-            return dict(_reply("friend", "出现申请好友和结束按钮", min(score, end)),
-                        close_center=ends[0])
+    ends = []
+    if end := _match(frame, small, templates["end_friend"], ends):
+        buttons = []
+        score = _match(frame, small, templates["friend"], buttons)
+        x,y = ends[0]
+        if score and abs(buttons[0][1]-y)<15 and 530<buttons[0][0]-x<690:
+            return dict(_reply("friend", "已核对申请好友和结束按钮", min(score, end)),
+                        close_center=(x,y), apply_center=buttons[0])
+        # 已经申请时右侧按钮置灰，无法匹配可用按钮。只允许点左侧结束。
+        if abs(x-330)<15 and abs(y-616)<15:
+            b,g,r = cv2.split(frame[283:315,480:800].astype(np.int16))
+            status = ((g>100)&(g>r+55)&(g>b+55)).sum()
+            gray = frame[602:634,1050:1080]
+            heading = (frame[168:243,445:834].min(axis=2)>200).sum()
+            if status>1300 and heading>3000 and 65<gray.mean()<145 and gray.std()<16:
+                return dict(_reply("friend","已向该玩家发送好友申请，按钮已置灰",end),
+                            close_center=(x,y), already_sent=True)
     if score := match("title"):
         return _reply("victory", "识别到蓝色“战斗结果”标题", score, True)
     if score := match("bond"):

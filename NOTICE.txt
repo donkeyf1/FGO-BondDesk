@@ -1,5 +1,5 @@
-羁绊手帐 / FGO Bond Desk  1.0.0-beta.28
-2026-12-25  Windows x64 preview
+羁绊手帐 / FGO Bond Desk  1.0.0
+2026-12-26  Windows x64
 
 FGO Bond Desk desktop modifications © 2026 donkey
 Desktop project author and maintainer: donkey
@@ -18,7 +18,7 @@ progress tracking and optional budgeted bond-cap operations. No original player
 account, hand-written test plan or login response is required to build this package.
 
 The matching complete application source is provided alongside the Windows ZIP
-as BondDesk-1.0.0-beta.28-source.zip. Distributors should make the corresponding
+as BondDesk-1.0.0-source.zip. Distributors should make the corresponding
 source and these notices available with the executable.
 
 Game catalog and quest data are derived from Chaldea.
@@ -36,6 +36,13 @@ where applicable. Microsoft system runtime libraries are provided under their
 respective Microsoft terms. Pillow is used only to build the icon. MuMu, MaaFgo,
 BBchannel, game clients, game accounts and login data providers are not included.
 
+
+The AP refill classifier uses small feature grids from the apple and stone
+UI reference images in MaaFgo v2.0.66, credited to the respective rightsholders.
+The offline EXP-card classifier uses small grayscale feature grids derived
+from the Mooncell FGO Wiki EXP card reference icons, https://fgo.wiki/w/种火 .
+The game artwork is credited to the respective rightsholders. Full reference
+images and personal gameplay captures are not distributed in this package.
 
 Optional recognition and communication components may be obtained on request
 from https://github.com/xlxyvergil/MaaFgo/releases/tag/v2.0.66 .

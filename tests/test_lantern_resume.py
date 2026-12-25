@@ -17,11 +17,11 @@ class NameGuard(TestCase):
         self.extra=[(self.f['name'],x) for x in (.998,.991)]
         self.rest=[('10/10',.999),('10/11',.999),('10,000,000',1),('1',.999),('19',.999),('25,000,000',1)]
 
-    def inspect(self,extra=None,limit=10000000):
+    def inspect(self,extra=None):
         with patch.object(lantern,'ispage',return_value=True), \
              patch.object(lantern,'read',side_effect=[self.names+self.rest,extra or self.extra]) as read:
             image=object()
-            result=lantern.inspect(image,self.f,limit)
+            result=lantern.inspect(image,self.f)
             self.assertIs(read.call_args_list[-1].args[0],image)
             return result,read
 
@@ -47,9 +47,8 @@ class NameGuard(TestCase):
         self.assertFalse(lantern.verified_name(dict(f,id='600501'),alias))
         self.assertFalse(lantern.verified_name(f,alias[:1]))
 
-    def test_level_fee_inventory_and_budget_still_required(self):
-        with self.assertRaisesRegex(RuntimeError,'预算'):
-            self.inspect(limit=9999999)
+    def test_level_fee_inventory_and_balance_still_required(self):
+        self.assertEqual(self.inspect()[0],(10000000,25000000))
         for i,value in [(1,'10/12'),(2,'9,000,000'),(3,'2'),(4,'0'),(5,'2,000,000')]:
             old=self.rest[i]
             self.rest[i]=(value,.999)
@@ -59,7 +58,7 @@ class NameGuard(TestCase):
     def test_already_submitted_never_resends(self):
         dev=Mock()
         with patch.object(lantern.pd,'feed_record',return_value={'state':'sending'}), self.assertRaises(RuntimeError):
-            lantern.spend(dev,self.f,'test','plan',10000000)
+            lantern.spend(dev,self.f,'test','plan')
         dev.run.assert_not_called()
 
 
@@ -91,9 +90,10 @@ class Overnight(TestCase):
              patch.object(host.dc,'status',return_value=dict(ocr=True)):
             host.pd.write(Path(tmp)/(key+'.json'),dict(state='feeds',pending=True,next=34,last=250))
             host.save_run(key,1,33)
-            req=dict(key=key,mode='auto',serial='127.0.0.1:12345',last=250,autoFeed=True,limit=1,budget=10000000)
+            req=dict(key=key,mode='auto',serial='127.0.0.1:12345',last=250,autoFeed=True,limit=1)
             for n in (7,33,35):
                 with self.assertRaises(RuntimeError):jobs.preflight(dict(req,first=n))
+            with self.assertRaisesRegex(RuntimeError,"梦火数"):jobs.preflight(dict(req,first=34,limit=0))
             answer=jobs.preflight(dict(req,first=34))
             self.assertTrue(answer['ack'])
             self.assertEqual(answer['events'],[feed])

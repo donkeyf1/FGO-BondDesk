@@ -50,7 +50,6 @@ let accountDemo = false;
 let result = null;
 let showingFewer = false;
 let resultConfig = null;
-let stageMarks = {};
 let resultFingerprint = '';
 let rotationCache = null;
 let restoredPreview = false;
@@ -60,8 +59,8 @@ function desktopResultConfig(config) {
   const {id, phase, bond, ap, singleRun} = config.quest ?? {};
   const packed = plannerData.packResultConfig(config);
   Object.assign(packed.quest, {id, phase, bond, ap, singleRun});
-  const {orderedRuns, apBudget, runLimit} = config;
-  return {...packed, orderedRuns, apBudget, runLimit};
+  const {orderedRuns, apBudget, runLimit, multiplier} = config;
+  return {...packed, orderedRuns, apBudget, runLimit, multiplier, frontBonus:!!config.frontBonus, advanced:config.advanced};
 }
 let resultLoadToken = 0;
 let activePlannerTab = 'team';
@@ -332,7 +331,7 @@ function persistResultCache(key = $('quest').value) {
     result,
     config: resultConfig,
     showingFewer,
-    stages: stageMarks,
+    stages: {},
     fingerprint: resultFingerprint,
   });
   record.config = resultConfig;
@@ -347,7 +346,6 @@ function resetResultView() {
   result = null;
   showingFewer = false;
   resultConfig = null;
-  stageMarks = {};
   resultFingerprint = '';
   $('result').hidden = true;
   $('result-stale').hidden = true;
@@ -387,7 +385,6 @@ async function loadQuestResult(key, {openResultsTab = false} = {}) {
   rotationCache = record.rotationCache ?? {};
   resultConfig = desktopResultConfig(record.config);
   showingFewer = Boolean(record.showingFewer && result.switchSearch?.alternative);
-  stageMarks = plannerData.normalizeStages(record.stages);
   resultFingerprint = record.fingerprint ?? '';
   try {
     renderResult({switchTab: openResultsTab, scroll: false});
@@ -1172,6 +1169,7 @@ function acceptAccount(parsed, demo = false) {
   cancelWork();
   account = parsed;
   accountDemo = demo;
+  globalThis.bondAdvanced?.reload();
   for (const id of importedCardIds()) supplementedCEs.delete(`${id}:1`);
   account.servants.sort((a, b) => personInfo.get(a.id).no - personInfo.get(b.id).no);
   const pending = pendingLanterns().length;
@@ -1253,6 +1251,7 @@ function configFromForm() {
     mode, level: numberIn('level'), maxCost: numberIn('cost'), apBudget: numberIn('ap'),
     runLimit: mode === 'runs' ? numberIn('runs') : null, teaCount: numberIn('tea'), multiplier: numberIn('multiplier'),
     finishLanterns: mode !== 'lanterns' && $('lantern').checked,
+    ...globalThis.bondAdvanced?.config(),
     optimizeQuartz: mode === 'runs' && $('optimize-quartz').checked,
     lanternTarget: mode === 'lanterns' ? numberIn('lantern-target') : null,
     autoLanterns: numberIn('auto-lanterns') ?? 0, mustFinishAuto: $('auto-lanterns-finish').checked,
@@ -1352,7 +1351,6 @@ function runCalculation(config) {
     resultConfig = desktopResultConfig(config);
     restoredPreview = false;
     rotationCache = {};
-    stageMarks = {};
     resultFingerprint = currentPlanFingerprint();
     renderResult({switchTab: true, scroll: true});
     persistResultCache();
@@ -1488,6 +1486,7 @@ function stageMilestones(step, lanternMode) {
 }
 
 function renderSelectedPlan(result, {switchTab = true, scroll = true} = {}) {
+  globalThis.bondAdvanced?.report(result,resultConfig);
   $('result-quest').textContent = resultConfig.quest.name;
   const all = resultConfig.mode === 'all';
   const lanternMode = resultConfig.mode === 'lanterns';
@@ -1555,15 +1554,12 @@ function renderSelectedPlan(result, {switchTab = true, scroll = true} = {}) {
     if (!feedNotes.has(feed.filledAfter)) feedNotes.set(feed.filledAfter, []);
     feedNotes.get(feed.filledAfter).unshift(element('p', `${personName(feed.id)}刷满 Lv.${feed.level}，完成 1 个梦火`, 'note stage-note lantern-fill'));
   }
-  const stageSlot = activeStageSlot();
-  let currentStage = Number.isInteger(stageMarks[stageSlot]) && stageMarks[stageSlot] < result.steps.length
-    ? stageMarks[stageSlot] : undefined;
   const stages = result.steps.map((step, i) => {
     const start = runs + 1;
     runs += step.runs;
     const previous = result.steps[i - 1];
     const detail = element('details', '', 'stage');
-    detail.open = i < 3 || currentStage === i;
+    detail.open = i < 3;
     const range = !step.runs ? '参考编成' : start === runs ? `第 ${fmt(start)} 局` : `第 ${fmt(start)}–${fmt(runs)} 局`;
     const label = element('summary', step.runs ? `${range}（共 ${fmt(step.runs)} 局）` : range);
     if ((resultConfig.formationCount ?? resultConfig.formations?.length ?? 1) > 1) label.append(stageValue(element('span', `编队 ${step.formationIndex + 1}`),
@@ -1647,35 +1643,15 @@ function renderSelectedPlan(result, {switchTab = true, scroll = true} = {}) {
     }
     detail.append(...stageMilestones(step, lanternMode));
     if (step.runs && feedNotes.has(runs)) detail.append(...feedNotes.get(runs));
-    const mark = element('button', '标为当前进度', 'stage-mark');
-    mark.type = 'button';
-    if (step.runs) {
-      detail.append(mark);
-      mark.onclick = (event) => {
-        event.stopPropagation();
-        setCurrentStage(currentStage === i ? undefined : i, true);
-      };
-      detail.onclick = (event) => {
-        if (currentStage === i || window.getSelection()?.toString()) return;
-        if (detail.open && label.contains(event.target)) event.preventDefault();
-        setCurrentStage(i, true);
-      };
-    }
-    return {detail, mark, currentLabel};
+    return {detail, currentLabel};
   });
-  function setCurrentStage(index, persist = false) {
-    currentStage = index;
-    if (index == null) delete stageMarks[stageSlot];
-    else stageMarks[stageSlot] = index;
-    stages.forEach(({detail, mark, currentLabel}, i) => {
-      const selected = i === index;
-      detail.classList.toggle('stage-current', selected);
-      currentLabel.hidden = !selected;
-      mark.setAttribute('aria-pressed', String(selected));
+  // 当前段由当前方案的结算存档驱动，展开、收起和浏览卡片均不写进度。
+  function setCurrentStage(index) {
+    stages.forEach(({detail, currentLabel}, i) => {
+      detail.classList.toggle('stage-current', i === index);
+      currentLabel.hidden = i !== index;
     });
-    if (persist) persistResultCache();
   }
-  setCurrentStage(currentStage, false);
   $('stages').replaceChildren(...(feedNotes.get(0) ?? []), ...stages.map(({detail}) => detail));
   $('results-tab').disabled = false;
   if (switchTab) showPlannerTab(true, scroll, true);

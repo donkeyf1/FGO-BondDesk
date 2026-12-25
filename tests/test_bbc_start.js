@@ -3,9 +3,9 @@ const test=require('node:test')
 const assert=require('node:assert/strict')
 const {readFileSync}=require('node:fs')
 const source=readFileSync(require('node:path').resolve(__dirname,'../web/actions.js'),'utf8')
-const body=source.slice(source.indexOf('async function proceed(mode)'),source.indexOf('async function pause()'))
+const body=source.slice(source.indexOf('function equipmentNotes(plan,first,last)'),source.indexOf('async function pause()'))
 const make=new Function('options', [
-  "const calls=[],el={},plan={},view={key:'plan',rec:{plan}},desk={};",
+  "const calls=[],el={},account=options.account,personName=String,plan={steps:options.steps||[]},view={key:'plan',rec:{plan},canFeed:options.canFeed},desk={};",
   "const ui=id=>el[id]??={value:'127.0.0.1:7555',checked:false};",
   "const text=(id,x)=>{ui(id).label=x},visiblePlan=()=>plan,accountOk=()=>true,number=()=>1;",
   "const localStorage={setItem(){},getItem(){return null}},worker=false,refreshRange=()=>{},report=()=>{},fmt=String;",
@@ -20,6 +20,7 @@ const make=new Function('options', [
   "const confirmRotation=async(data,msg)=>{options.lines=msg;calls.push('confirm');return !options.cancel};",
   "const archive=async()=>calls.push('archive');",
   source.slice(source.indexOf('const slotNos='),source.indexOf('function refreshRange()')),
+  "scriptPlan=view.key;",
   body,
   "return {proceed,calls,el,get warning(){return warning},get processing(){return processing}}"
 ].join('\n'))
@@ -85,7 +86,7 @@ const makeSlots=new Function('call',[
   "const localStorage={getItem:k=>cache.get(k),setItem:(k,v)=>cache.set(k,v)};",
   "const refreshRange=()=>updateSlots(false);",
   source.slice(source.indexOf('const slotNos='),source.indexOf('function refreshRange()')),
-  "refreshRange();return {ui,view,updateSlots,selectedSlots,rememberSlots,readScriptSlots};"
+  "updateScripts=()=>{};refreshRange();return {ui,view,updateSlots,selectedSlots,rememberSlots,readScriptSlots};"
 ].join('\n'))
 test('script pins can include reserves and are remembered only on that plan',async()=>{
   const app=makeSlots(async op=>{assert.equal(op,'read-slots');return {locked:[2,3,5],support:3}})
@@ -118,4 +119,45 @@ test('late BBC response cannot change another plan',async()=>{
   app.view.key='a'
   app.updateSlots(false)
   assert.deepEqual(app.selectedSlots(),[1,2,3])
+})
+
+test('stored switches survive success, cancellation and a blocked start without enabling idle feeds',async()=>{
+  for(const options of [{canFeed:true},{canFeed:false},{canFeed:true,cancel:true},{canFeed:true,offline:true}]){
+    const app=make(options)
+    app.el['rot-items']={checked:true}
+    app.el['rot-auto']={checked:true}
+    await app.proceed('auto')
+    assert.equal(app.el['rot-items'].checked,true)
+    assert.equal(app.el['rot-auto'].checked,true)
+    if(!options.offline){
+      assert.equal(options.req.allowItems,true)
+      assert.equal(options.req.autoFeed,options.canFeed)
+    }
+  }
+})
+test('persisted consent never enables consumption during read-only checks or team changes',async()=>{
+  for(const mode of ['check','team']){
+    const options={canFeed:true},app=make(options)
+    app.el['rot-items']={checked:true}
+    app.el['rot-auto']={checked:true}
+    await app.proceed(mode)
+    assert.equal(options.req.allowItems,false)
+    assert.equal(options.req.autoFeed,false)
+    assert.equal(options.req.embers,undefined)
+    assert.equal(app.el['rot-auto'].checked,true)
+    assert.equal(app.el['rot-items'].checked,true)
+  }
+})
+
+test('review displays uncertain crown and ordinary placeholder only for owned positions in range',async()=>{
+  const opts={account:{servants:[{id:20,grand:true},{id:21,grand:false},{id:22,grand:false}]},
+    steps:[{runs:1,members:[22,21],supportIndex:0,cards:[[null,{}],[{name:'其它五星'},{}]]},
+      {runs:1,members:[22],supportIndex:-1,cards:[[null,{}]]}]}
+  const app=make(opts)
+  app.el['rot-master']={checked:true}
+  await app.proceed('auto')
+  assert.equal(opts.req.autoMaster,true)
+  assert.match(opts.lines.join(' '),/冠位的从者有 21。/)
+  assert.match(opts.lines.join(' '),/保留对应位置的原礼装/)
+  assert.doesNotMatch(opts.lines.join(' '),/22/)
 })

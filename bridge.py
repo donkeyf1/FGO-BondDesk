@@ -43,9 +43,9 @@ def _read(sock, length, deadline):
 def _request(command, count=None):
     if command in ("get_status", "get_config", "get_settings", "get_ui_status", "get_popups",
                    "start_battle", "stop_battle","bond_assist_status","bond_assist_select","bond_assist_stop",
-                 "bond_continue_start","bond_continue_finish","bond_compat","bond_devices","bond_slots_status") and count is None:
+                 "bond_continue_start","bond_continue_finish","bond_compat","bond_devices","bond_slots_status","bond_script_status") and count is None:
         args = {}
-    elif command in ("bond_slots_bind","bond_slots_release") and type(count) is dict:
+    elif command in ("bond_slots_bind","bond_slots_release","bond_script_bind","bond_script_touch","bond_script_release") and type(count) is dict:
         args=count
     elif command == "set_battle_type" and count is None:
         args = {"battle_type": 0}
@@ -54,7 +54,7 @@ def _request(command, count=None):
     else:
         raise ValueError("不支持该 BBC 操作或参数。")
     payload = json.dumps({"cmd": command, "args": args}, separators=(",", ":")).encode("utf-8")
-    timeout=15 if command in ("bond_slots_bind","bond_slots_release") else _TIMEOUT
+    timeout=15 if command in ("bond_slots_bind","bond_slots_release","bond_script_bind","bond_script_release") else _TIMEOUT
     deadline = time.monotonic() + timeout
     try:
         with socket.create_connection(_ENDPOINT, timeout=timeout) as sock:
@@ -75,6 +75,8 @@ def _request(command, count=None):
             raise BattleModeUninitialized("BBC 连续出击模式尚未初始化。请确认 BBC 的第一个战斗标签页可用。")
         if command=='bond_slots_bind':
             raise RuntimeError('BBC 未接受本段编成，请核对第一标签页的脚本、从者和设备状态。')
+        if command=='bond_script_bind':
+            raise RuntimeError('BBC 未接受本段脚本。请检查脚本版本、从者名称，并确认 BBC 第一标签页没有正在编辑或运行的任务。')
         raise RuntimeError(f"BBC 未能完成 {command}，请检查 BBC 窗口。")
     return reply
 
@@ -237,6 +239,65 @@ def same_config(current,expected):
 
 def config_id(cfg):
     return hashlib.sha256(json.dumps(cfg,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+def scripts_ready():
+    message='分段切换脚本需要新版 BBC 助战版。请保存脚本，从托盘退出旧 BBC，再由手帐启动。'
+    try:reply=_request('bond_script_status')
+    except RuntimeError as exc:raise RuntimeError(message) from exc
+    if reply.get('version')!=1 or reply.get('capable') is not True:raise RuntimeError(message)
+    if reply.get('idle') is not True:
+        raise RuntimeError('BBC 仍在使用临时脚本或站位，请等待还原后再试。')
+
+
+def _touch_script(stop,token):
+    # Team editing can take several minutes. If the planner exits, the companion
+    # restores its original script after the device has stayed idle long enough.
+    while not stop.wait(35):
+        try:_request('bond_script_touch',dict(token=token))
+        except RuntimeError:pass
+
+
+@contextlib.contextmanager
+def temporary_script(dev,base_cfg,cfg):
+    """Temporarily use one strategy, including support selection and any nested team leases."""
+    import scriptbank
+    if cfg==base_cfg:
+        yield base_cfg
+        return
+    def runtime(data):
+        return {k:v for k,v in data.items() if not scriptbank.action(k)}
+    if runtime(cfg)!=runtime(base_cfg):
+        raise RuntimeError('分段脚本不能更改 BBC 的设备、补给或安全设置。')
+    values={k:v for k,v in cfg.items() if scriptbank.action(k)}
+    scripts_ready()
+    if dev.cancelled():raise RuntimeError('已请求暂停。')
+    if bbc_idle()!=base_cfg:raise RuntimeError('BBC 原脚本已变化，取消分段切换。')
+    token=secrets.token_hex(16)
+    previous=dev.expected
+    bound=False
+    stop_lease=threading.Event()
+    try:
+        _request('bond_script_bind',dict(token=token,expected=config_id(base_cfg),values=values))
+        bound=True
+        if bbc_idle()!=cfg:raise RuntimeError('BBC 临时脚本回读不一致，未启动。')
+        dev.expected=cfg
+        threading.Thread(target=_touch_script,args=(stop_lease,token),daemon=True).start()
+        dev.log('已核对本段 BBC 战斗脚本、站位与助战设置。')
+        if dev.cancelled():raise RuntimeError('已请求暂停。')
+        yield cfg
+    finally:
+        stop_lease.set()
+        dev.expected=previous
+        try:
+            try:_request('bond_script_release',dict(token=token))
+            except RuntimeError:
+                if bound:raise
+                scripts_ready()
+            if bbc_idle()!=base_cfg:raise RuntimeError('配置变化')
+        except RuntimeError as exc:
+            raise RuntimeError('未确认 BBC 原脚本已还原。请核对第一标签页，确认 BBC 空闲后再继续。') from exc
+        if bound:dev.log('BBC 已恢复切换前的脚本。')
 
 
 @contextlib.contextmanager

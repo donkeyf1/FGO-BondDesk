@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 import os,sys,json,secrets,threading,subprocess,ctypes,re,http.client,hashlib,csv
 import deskcfg as cfg
+import diagnostics
 import instance_switch as switch
 import time
 from rotation_host import Jobs
@@ -15,7 +16,7 @@ PATH=switch.ROUTE
 SESSION=cfg.USER/'local.session'
 TYPES={'.png':'image/png','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8',
        '.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.txt':'text/plain; charset=utf-8'}
-STATIC=set('index.html app.js app-update.js catalog.js engine.js data-update.js quest-index.js quest-classes.js quests.js portrait-data.js style.css actions.js rotation.css app.svg desk.css bootstrap.js'.split())
+STATIC=set('index.html app.js app-update.js catalog.js engine.js data-update.js quest-index.js quest-classes.js quests.js portrait-data.js style.css actions.js rotation.css app.svg desk.css bootstrap.js diagnostics.js advanced.js advanced.css bond-ce-names.js rewards.css embers.js embers.css'.split())
 class Gateway(BaseHTTPRequestHandler):
     def log_message(self,*a):pass
     def setup(self):
@@ -54,6 +55,7 @@ class Gateway(BaseHTTPRequestHandler):
             self.headers.get_content_type()!='application/json' or self.headers.get('Transfer-Encoding') or
             not secrets.compare_digest(self.headers.get('X-Plan-Key','').encode(),self.server.token.encode())):
             return self.reply(403,{'error':'请重新打开羁绊手帐。'})
+        op=None
         try:
             length=int(self.headers['Content-Length'])
             require(0<length<=LIMIT,'方案过大，请分批规划。')
@@ -69,10 +71,15 @@ class Gateway(BaseHTTPRequestHandler):
             if not self.server.enter():return self.reply(410,dict(closed=True))
             try:
                 res=self.server.jobs.api(data)
+                diagnostics.result(op,res)
                 if op=='version':res=dict(res,handover=1)
             finally:self.server.leave()
-        except (ValueError,csv.Error,RuntimeError) as exc:return self.reply(400,dict(error=str(exc)[:300]))
-        except Exception:return self.reply(400,dict(error='无法完成操作，请检查数据和设置。'))
+        except (ValueError,csv.Error,RuntimeError) as exc:
+            diagnostics.error(op,exc)
+            return self.reply(400,dict(error=str(exc)[:300]))
+        except Exception as exc:
+            diagnostics.error(op,exc)
+            return self.reply(400,dict(error='无法完成操作，请检查数据和设置。'))
         self.reply(200,res)
 class App(ThreadingHTTPServer):
     allow_reuse_address=False
@@ -166,6 +173,7 @@ def run():
     app=acquire(PORT,SESSION)
     if app is None:return
     with app:
+        diagnostics.cleanup()
         # 等待用户确认期间原手帐可能更新了目录设置。
         cfg.cfg.clear()
         cfg.cfg.update(cfg.load())
@@ -197,15 +205,17 @@ def selfcheck():
     png,frame=grab.get()
     assert grab.preferred=='RAW' and numpy.array_equal(test,frame)
     assert numpy.array_equal(frameio.parse('PNG',png)[1],test)
-    import filters
-    assert len(filters.index())>100 and {'header','emblem','bond','on','off'}<=filters.REF.keys()
+    import filters,gear
+    assert {'header','close','skill','title','done','pot','off','on','tea'}<=gear.REF.keys()
+    assert len(filters.index())>100 and {'header','emblem','emblem_sword','bond','on','off'}<=filters.REF.keys()
     assert 'decide' in lantern.CONTROLS
     import components,emulators,bbc_assist
     assert emulators.serial('localhost:7555')=='127.0.0.1:7555' and components.TAG and bbc_assist.CURRENT
     assert 'export-check' in (cfg.WEB/'index.html').read_text('utf-8')
     assert 'quest' not in navigation.REF
-    assert questguard.normalized('关卡 ９０＋＋')!=questguard.normalized('关卡 90+')
-    assert questguard.normalized('追忆战 α')!=questguard.normalized('追忆战 β')
+    assert {'recoverHeader','apClose','apCancel','apDecide','apRow','apGold','apSilver'}<=navigation.REF.keys()
+    assert questguard.same_marker(((881,211),245),((881,211),247))
+    assert not questguard.same_marker(((881,211),245),((881,310),247))
     try:check_server=App(0)
     except OSError as exc:raise ConnectionError('loopback') from exc
     with check_server as app:
@@ -245,6 +255,7 @@ if __name__=='__main__':
     else:
         try:run()
         except Exception as exc:
+            diagnostics.error('start-up',exc)
             msg=str(exc) if isinstance(exc,RuntimeError) else '启动失败，请先完整解压并检查目录权限。'
             ctypes.windll.user32.MessageBoxW(0,msg,'羁绊手帐',0x10)
 

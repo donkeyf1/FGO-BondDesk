@@ -656,19 +656,6 @@ summary span {
   white-space: nowrap;
 }
 
-.stage-mark {
-  display: block;
-  margin: 9px 0 0 auto;
-  padding: 4px 9px;
-  font-size: 12px;
-}
-
-.stage-mark[aria-pressed="true"] {
-  color: var(--accent-dark);
-  border-color: #137a70;
-  background: #eef8f5;
-}
-
 .stage-entry,
 .stage-card-row {
   display: flex;

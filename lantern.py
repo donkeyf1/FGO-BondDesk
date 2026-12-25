@@ -15,8 +15,9 @@ with np.load(HERE/'lantern.npz',allow_pickle=False) as z:
         name,x,y=key.split('_')
         CONTROLS[name]=(int(x),int(y),z[key])
 
-def read(a,boxes):
+def read(a,boxes,*,details=False):
     cmd=[BASE/'python/python.exe','-B','-X','utf8',HERE/'bond_ocr.py',BASE/'resource/base/model/OCR',json.dumps(boxes)]
+    if details:cmd.append('--details')
     try:
         return json.loads(subprocess.check_output(cmd,input=cv2.imencode('.png',a)[1].tobytes(),
             timeout=22,stderr=subprocess.PIPE,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)))
@@ -66,15 +67,24 @@ def target(a,sid):
     require(hits,'可开放列表没有匹配的目标。请检查可开放状态、七列视图、筛选及排序。')
     return min(hits,key=lambda xy:(xy[1],xy[0]))
 
-def wait(dev,test,seconds=14):
+PAGE_WAIT=45
+
+def wait(dev,test,seconds=PAGE_WAIT,*,label='梦火页面'):
     stop=time.monotonic()+seconds
     while True:
         raw,a,_=dev.snap()
         if test(a):return a
-        require(time.monotonic()<stop,'未识别下一步梦火页面，已暂停。')
+        if time.monotonic()>=stop:
+            hits=[k for k in ('main','menu','strength','title','list','list2','empty','open','popup','success','back')
+                  if grade(a,k)>.88]
+            dev.log(f'梦火等待超时 · {label} · {seconds} 秒，识别标记 '+('、'.join(hits) or '无'))
+            if hits:
+                import diagnostics
+                diagnostics.recognition(a,'lantern','梦火超时')
+            raise RuntimeError(f'等待{label}超过 {seconds} 秒，已暂停，未重复点击。')
         time.sleep(.38)
 
-def press(dev,test,xy,seconds=12):
+def press(dev,test,xy,seconds=PAGE_WAIT):
     a=wait(dev,test,seconds)
     dev.guard()
     _,b,_=dev.snap()
@@ -121,7 +131,7 @@ def check_name(a,feed,values):
             (v.strip()==alias if alternate else normal_name(v)==target) for v,c in retry),
             f'{name}的姓名识别置信度不足，已在点击「开放」前暂停。')
 
-def inspect(a,feed,qp_limit):
+def inspect(a,feed):
     require(ispage(a,'title','select','open','cost'),'未识别完整的梦火开放界面。')
     size=min(164,max(48,len(feed['name'])*9+16))
     alias=CN_DISPLAY_NAMES.get((str(feed.get('id')),feed['name']))
@@ -134,7 +144,7 @@ def inspect(a,feed,qp_limit):
     price,owned=qp(values[4]),qp(values[7])
     require(values[5][0]=='1' and values[5][1]>.93 and values[6][0].isdigit() and values[6][1]>.90
             and int(values[6][0])>0,'未能确认只使用一枚梦火或库存不足。')
-    require(0<price<=qp_limit and owned>=price,'开放所需量子超出本次预算。')
+    require(0<price<=owned,'量子余额不足或费用异常，未使用梦火。')
     if feed['level']==11: require(price==10000000,'开放至 Lv.11 的费用异常。')
     return price,owned
 
@@ -154,23 +164,23 @@ def completed(a,level):
     require(ispage(a,'success','arrows'),'未识别到成功页。')
     levels(read(a,[[675,345,796,410],[675,520,796,585]]),level)
 
-def spend(dev,f,profile,plan,allowance):
+def spend(dev,f,profile,plan):
     sid,level,at=f['id'],f['level'],f['afterRun']
     require(not pd.feed_record(profile,sid,level),'该从者本等级已开放或曾发送过请求。')
     menu=lambda a:ispage(a,'title','empty','back')
     people=lambda a:ispage(a,'title','list','list2')
     press(dev,menu,(180,403))
-    a=wait(dev,people)
+    a=wait(dev,people,label='可开放从者列表')
     point=target(a,sid)
     press(dev,lambda a:people(a) and target(a,sid)==point,point)
     page=lambda a:ispage(a,'title','select','open','cost')
-    chosen=wait(dev,page)
-    price,owned=inspect(chosen,f,allowance)
+    chosen=wait(dev,page,label='开放详情')
+    price,owned=inspect(chosen,f)
     dev.log(f"已核对{f['name']}，上限升至 Lv.{level}，消耗 1 个梦火、{price:,} 量子。")
     press(dev,lambda a:page(a) and same(chosen,a,[(32,155,329,552),(138,619,280,646),(389,223,1061,306),
                 (390,424,555,607),(528,623,892,708)]),(1140,667))
     prompt=lambda a:ispage(a,'popup','question','decide','cancel')
-    b=wait(dev,prompt)
+    b=wait(dev,prompt,label='梦火确认框')
     popup(chosen,b,price,owned)
     dev.guard()
     _,check,_=dev.snap()
@@ -179,7 +189,7 @@ def spend(dev,f,profile,plan,allowance):
     pd.record(profile,sid,level,'sending',plan,at)
     dev.run('shell','input','tap',841,590)
     result=lambda a:ispage(a,'success','arrows')
-    success=wait(dev,result,65)
+    success=wait(dev,result,65,label='开放成功页')
     completed(success,level)
     press(dev,result,(639,661))
     end=wait(dev,menu)
@@ -192,7 +202,7 @@ def route(dev):
     press(dev,lambda a:ispage(a,'main'),(1188,651))
     press(dev,lambda a:ispage(a,'menu','menuClose'),(472,600))
     page=lambda a:ispage(a,'strength','back')
-    a=wait(dev,page,25)
+    a=wait(dev,page,label='强化菜单')
     for _ in range(5):
         if entry(a):break
         dev.guard()
@@ -209,13 +219,13 @@ def to_list(dev,bundle,step,cfg,initial):
     if initial:
         _,a,page=dev.snap()
         if navigation.assist_page(a):
-            press(dev,lambda b:navigation.assist_page(b) and ispage(b,'prev'),(86,42),25)
-            wait(dev,lambda b:ispage(b,'main') and navigation.last_quest(b,bundle['quest']),25)
+            press(dev,lambda b:navigation.assist_page(b) and ispage(b,'prev'),(86,42),PAGE_WAIT)
+            wait(dev,lambda b:ispage(b,'main') and navigation.last_quest(b,bundle['quest']),PAGE_WAIT)
             return
         if page=='confirm':
             press(dev,lambda b:device.classify(b)=='confirm' and ispage(b,'prev'),(85,41))
-            press(dev,lambda b:navigation.assist_page(b) and ispage(b,'prev'),(86,42),25)
-            wait(dev,lambda b:ispage(b,'main') and navigation.last_quest(b,bundle['quest']),25)
+            press(dev,lambda b:navigation.assist_page(b) and ispage(b,'prev'),(86,42),PAGE_WAIT)
+            wait(dev,lambda b:ispage(b,'main') and navigation.last_quest(b,bundle['quest']),PAGE_WAIT)
             return
         if ispage(a,'main') and navigation.last_quest(a,bundle['quest']):return
     navigation.back_to_team(dev,bundle['quest'],step,cfg,stop_at_list=True)
@@ -237,15 +247,15 @@ def handle(dev,bundle,events,session):
     def location(a):
         return ispage(a,'main') and navigation.last_quest(a,bundle['quest'])
     def verify_list(seconds):
-        a=wait(dev,location,seconds)
+        a=wait(dev,location,seconds,label='原关卡列表')
         navigation.checked_card(dev,bundle['quest'],a,location(a),main=lambda b:ispage(b,'main'))
-    verify_list(14)
+    verify_list(PAGE_WAIT)
     route(dev)
     for f in pending:
-        session['budget']-=spend(dev,f,profile,session['plan'],session['budget'])
+        spend(dev,f,profile,session['plan'])
         session['remain']-=1
     press(dev,lambda a:ispage(a,'title','empty','back'),(89,40))
     press(dev,lambda a:ispage(a,'strength','back'),(88,41))
-    verify_list(32)
+    verify_list(PAGE_WAIT)
     dev.log('梦火处理完成，已核对原关卡。')
 

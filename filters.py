@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 import cv2
 import numpy as np
+import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 with np.load(ROOT / 'filters.npz', allow_pickle=False) as z:
@@ -95,11 +96,8 @@ def dialog(a):
 
 
 def offset(a):
-    # The viewport can move independently of the title, buttons and thumb.
-    rare=near(a,587,116,'rare',9)
-    cls=near(a,606,272,'svclass',9)
-    if not aligned(rare,cls) or near(a,1125,113,'top',5,18) is None:return None
-    return cls
+    try:return _sv_state(a)[0]
+    except RuntimeError:return None
 
 
 def at_top(a):
@@ -107,18 +105,7 @@ def at_top(a):
 
 
 def selected(a):
-    shift=offset(a)
-    check(shift is not None,'筛选分组未稳定。')
-    dx,dy=shift
-    result=set()
-    for i,(x,y) in enumerate(CELLS):
-        x+=dx
-        y+=dy
-        sample=a[y-17:y+17,x-72:x-42]
-        light=sample.min(axis=2).mean()
-        check(light>174 or (light<105 and sample[:,:,0].mean()>128), '筛选按钮状态不明确。')
-        if light>174:result.add(i)
-    return result
+    return _sv_state(a)[1]
 
 
 def bond_box(a):
@@ -135,6 +122,49 @@ def bond_box(a):
     return None
 
 
+def _title(a,x,y,key,rx,ry):
+    # 二值字形在非整数倍缩放后会缺笔，灰度响应仅与其它独立锚点同时使用。
+    tpl=REF[key]
+    h,w=tpl.shape
+    patch=cv2.cvtColor(a[y-ry:y+h+ry,x-rx:x+w+rx],cv2.COLOR_BGR2GRAY)
+    _,v,_,(u,j)=cv2.minMaxLoc(cv2.matchTemplate(patch,tpl,cv2.TM_CCOEFF_NORMED))
+    return (u-rx,j-ry) if v>=.78 else None
+
+
+def sv_dialog(a):
+    # 仅从者换队使用。礼装、种火各自的判定不变。
+    return dialog(a) or aligned(_title(a,569,47,'header',5,5),
+        near(a,990,614,'decide',5,19),near(a,129,614,'reset',5,19))
+
+
+def _sv_thumb(a):
+    # 不依赖滑块长度。不同版本筛选项增减会改变滑块高度。
+    rows=np.flatnonzero((a[89:584,1130:1142].min(2)>194).mean(1)>.75)
+    if not 18<=len(rows)<=130 or np.diff(rows).max()>3:return None
+    return int(rows[0])+89
+
+
+def _sv_state(a):
+    rare=_title(a,587,116,'rare',13,23)
+    cls=_title(a,606,272,'svclass',13,23)
+    thumb=_sv_thumb(a)
+    detail=f'稀有度 {rare}，职阶 {cls}，滑块 {thumb}'
+    check(aligned(rare,cls) and thumb is not None and 96<=thumb<=122,
+          '未定位筛选顶部分组，'+detail)
+    dx,dy=cls
+    selected_ids=set()
+    for i,(x,y) in enumerate(CELLS):
+        x+=dx
+        y+=dy
+        # 同时看两侧，排除中央文字、边框、半透明过渡和弹窗遮挡。
+        strips=(a[y-12:y+12,x-74:x-61],a[y-12:y+12,x+61:x+74])
+        if all((s.min(2)>168).mean()>.82 for s in strips):
+            selected_ids.add(i)
+        elif not all(((s[:,:,0].astype('int16')-s[:,:,2]>70)&(s[:,:,0]>125)).mean()>.82 for s in strips):
+            raise RuntimeError(f'筛选按钮 {i+1} 颜色不明确，'+detail)
+    return cls,selected_ids
+
+
 class Menu:
     """只在源列表和筛选弹窗双重确认后操作，右下按钮有独立的防误触核验。"""
     def __init__(self, dev, page):
@@ -149,24 +179,30 @@ class Menu:
         dev.run('shell','input','tap',973,128)
         self.refresh(.39)
 
+    def valid(self,a):
+        return sv_dialog(a) if getattr(self,'kind',None)=='sv' else dialog(a)
+
     def refresh(self, delay):
         time.sleep(delay)
         for _ in range(5):
             _,a,kind = self.dev.peek()
-            if not kind and dialog(a):
+            if not kind and self.valid(a):
                 self.a = a
                 return
             time.sleep(.14)
+        if getattr(self,'kind',None)=='sv':
+            self.dev.log(f'从者筛选窗口未确认，页面 {kind or "未知"}，标题 {_title(a,569,47,"header",5,5)}，'
+                         f'重置 {near(a,129,614,"reset",5,19)}，决定 {near(a,990,614,"decide",5,19)}。')
         raise RuntimeError('未识别筛选设定窗口，已停止。')
 
     def tap(self, point):
-        check(dialog(self.a) and (point[1]<610 or point==(222,635)),
+        check(self.valid(self.a) and (point[1]<610 or point==(222,635)),
               '筛选菜单发生变化。')
         self.dev.run('shell','input','tap',*point)
         self.refresh(.16)
 
     def scroll(self, to_top):
-        check(dialog(self.a), '筛选设定窗口已变化。')
+        check(self.valid(self.a), '筛选设定窗口已变化。')
         self.dev.guard()
         y1,y2 = (139,546) if to_top else (546,139)
         self.dev.run('shell','input','swipe',630,y1,630,y2,236)
@@ -175,54 +211,95 @@ class Menu:
     def apply(self, expected, test):
         self.dev.guard()
         _,a,kind = self.dev.peek()
-        check(not kind and dialog(a) and test(a), '条件或筛选决定按钮变化，未提交。')
+        check(not kind and self.valid(a) and test(a), '条件或筛选决定按钮变化，未提交。')
         self.dev.run('shell','input','tap',1055,636)
         time.sleep(.68)
         page = self.dev.wait((self.kind,),4)
+        if self.kind=='sv':
+            for _ in range(3):
+                if button(page[1],self.kind) is expected:break
+                time.sleep(.18)
+                page=self.dev.wait(('sv',),2)
         check(button(page[1],self.kind) is expected, '游戏未应用预期筛选，请检查筛选状态。')
         return page
 
 
-def stable(menu,expected):
-    for _ in range(4):
-        old=offset(menu.a)
-        menu.refresh(.10)
-        if not aligned(old,offset(menu.a)):continue
+def _settle(menu,expected):
+    previous=None
+    reason='筛选分组仍在移动'
+    for i in range(6):
+        if i:menu.refresh(.15)
         try:
-            if selected(menu.a)==expected:return True
-        except RuntimeError:pass
-    return False
+            shift,state=_sv_state(menu.a)
+        except RuntimeError as e:
+            previous=None
+            reason=str(e)
+            continue
+        if state!=expected:
+            previous=None
+            reason=f'筛选选中项未生效，期望 {sorted(expected)}，实际 {sorted(state)}'
+            continue
+        if previous is not None and aligned(previous,shift):return shift
+        previous=shift
+    raise _Unstable(reason)
 
 
-def no_filter(menu):
-    # Never tap an inferred class button. Reset and confirm only inside the
-    # verified dialog, then independently check the list's inactive indicator.
-    menu.dev.log('分组位置或选中状态不稳定，清除筛选后在完整列表核对卡面。')
-    menu.dev.guard()
-    menu.refresh(.1)
-    menu.tap((222,635))
-    menu.dev.unfiltered=True
-    return menu.apply(False,lambda a: not at_top(a) or not selected(a))
+class _Unstable(RuntimeError):
+    pass
+
+
+def _top(menu):
+    # 只有滚动条确实未到顶时才拖动，防止把标题不匹配当成未滚到顶部。
+    last=None
+    for _ in range(7):
+        pos=_sv_thumb(menu.a)
+        if pos is None or pos<=122:return
+        if last is not None and pos>=last-2:
+            raise _Unstable(f'筛选滑块未向顶部移动，位置 {pos}')
+        last=pos
+        menu.scroll(True)
+    raise _Unstable('筛选列表未能回到顶部')
 
 
 def servants(dev,page,sid,use_stars=True):
     desired,desc=options(sid,use_stars)
-    dev.unfiltered=False
+    check(desired,f'从者 {sid} 缺少可核验的职阶和星级资料，未翻动完整列表。')
     dev.log('从者筛选 · '+desc)
+    dev.sv_group_only=False
     menu=Menu(dev,page)
-    if menu.active:menu.tap((222,635))
-    for _ in range(6):
-        if at_top(menu.a):break
-        menu.scroll(True)
-    applied=set()
-    for i in sorted(desired):
-        if not stable(menu,applied):return no_filter(menu)
-        x,y=CELLS[i]
-        dx,dy=offset(menu.a)
-        menu.tap((x+dx,y+dy))
-        applied.add(i)
-    if not stable(menu,desired):return no_filter(menu)
-    return menu.apply(bool(desired),lambda a: at_top(a) and selected(a)==desired)
+    for attempt in range(2):
+        if menu.active or attempt:
+            dev.guard()
+            menu.refresh(.12)
+            menu.tap((222,635))
+        try:
+            _top(menu)
+            applied=set()
+            shift=_settle(menu,applied)
+            # 先缩至目标职阶，再增加星级。绝不在未知状态或全列表提交。
+            for i in sorted(desired,key=lambda n:n<5):
+                x,y=CELLS[i]
+                dx,dy=shift
+                menu.tap((x+dx,y+dy))
+                applied.add(i)
+                shift=_settle(menu,applied)
+        except _Unstable as exc:
+            if not attempt:
+                dev.log(f'从者筛选未稳定，{exc}。重置后重试一次。')
+                continue
+            # 星级按键两次未响应时，须重新确认画面只选中了目标职阶。
+            group,group_desc=options(sid,False)
+            if group and group<desired:
+                try:_settle(menu,group)
+                except _Unstable:pass
+                else:
+                    dev.sv_group_only=True
+                    dev.log('星级未生效，已复核仅选中目标职阶 · '+group_desc+'。')
+                    return menu.apply(True,lambda a:_sv_state(a)[1]==group)
+            raise RuntimeError(f'从者筛选复核失败，{exc}。未进入全列表。请保留筛选页并导出诊断日志。') from exc
+        result=menu.apply(True,lambda a:_sv_state(a)[1]==desired)
+        dev.log(f'已确认筛选生效 · {desc}，分组偏移 {shift}。')
+        return result
 
 
 def equips(dev,page):

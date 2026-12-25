@@ -6,7 +6,9 @@ import json
 import time
 import cv2
 import filters
+import gear
 import lineup
+import batchcfg
 import transfer
 import components
 import cevision as ce
@@ -72,6 +74,24 @@ def _names(root):
     return ans
 
 
+PLACEHOLDERS={'其它'+s+'星' for s in '一二三四五'}
+
+
+def keep_cards(current,slots):
+    """星级占位没有可供搜索的卡名。仅保留该栏已有且无冲突的卡片。"""
+    if not slots:return current
+    for key,value in list(current.items()):
+        n,k=key
+        wanted=slots[n-1].get(k)
+        if k!='ce' or wanted not in PLACEHOLDERS:continue
+        require(bool(value) and not isinstance(value,Conflict),
+                f'第 {n} 位「{wanted}」仅指定星级，请先手动装备所需的通常礼装并排除冲突。')
+        require(not any(value in (s.get('ce'),s.get('grand')) for s in slots),
+                f'第 {n} 位要保留的原礼装也是其他栏的目标，请先调整占位礼装。')
+        current[key]=wanted
+    return current
+
+
 def targets(step, config):
     """保留助战与固定从者，轮换位沿用规划中的相对顺序。"""
     require(config.get('server') == 'CH', '仅支持 BBC 国服配置。')
@@ -85,7 +105,6 @@ def targets(step, config):
         slots[index]=dict(slots[index],ce='',grand='',form='',condition='')
     require(all(s['id'] for i, s in enumerate(slots) if i != index),
             '暂不支持空缺的自有从者位置。')
-    require(not step.get('tea'), '本段指定了茶壶，请先核对出击道具。')
     for n,s in enumerate(slots,1):
         require(step.get('_forms_ok') is True or paladin.supported(s) and not s.get('condition'),
                 f"本段第 {n} 位 {s['name']} 有形象要求「{s.get('condition') or s.get('form')}」，请手动核实。")
@@ -125,11 +144,15 @@ def targets(step, config):
     for i in range(6):
         if result[i] is None:
             result[i] = pool.pop(0)
+    if step.get('_front_bonus'):
+        require({s['id'] for s in step['slots'][:3]}=={s['id'] for s in result[:3]},
+                '本次按前排加成计算，BBC 脚本会改变前后排成员。请在编成中锁定与脚本相同的前排后重新计算。')
     known = {n + MLB for n, _, _ in ce._gallery(ce.PLANNER, 119)}
     owned = []
     for i, s in enumerate(result):
         for k in ('ce', 'grand'):
             value = s[k]
+            if k=='ce' and value in PLACEHOLDERS and i!=index:continue
             if value:
                 require(value in known, f'第 {i+1} 位礼装「{value}」缺少满破标记或识别模板。')
                 if i != index:
@@ -147,30 +170,44 @@ def sync_names(step,config,slots=None):
 
 
 def validate_range(bundle,cfg,first,last):
-    frozen=None
+    frozen={}
+    cache={}
     sync=False
+    preview=[]
     for row in bundle['steps']:
         if row['end']<first or row['start']>last:continue
-        step=dict(row,_own_only=bundle['_own_only'],_forms_ok=True,_fixed=bundle.get('_fixed'))
         try:
-            slots,locked,support=targets(step,cfg)
-            if frozen is None:frozen=locked
+            active=batchcfg.active(bundle,row,cfg,cache)
+            step=dict(row,_own_only=bundle['_own_only'],_forms_ok=True,**batchcfg.options(bundle,row,active))
+            slots,locked,support=targets(step,active)
+            binding=bundle.get('_bindings',{}).get(row['start'])
+            prev=frozen.setdefault(binding,locked)
             for i,sid in locked.items():
-                require(frozen[i]==sid,f'第 {i+1} 位为固定站位，但规划中的从者发生变化，请锁定同一从者或取消固定。')
-            sync=sync or bool(sync_names(step,cfg,slots))
+                require(prev.get(i)==sid,f'第 {i+1} 位为固定站位，但规划中的从者发生变化，请锁定同一从者或取消固定。')
+            if prev is locked:
+                preview.append(dict(formation=binding[0] if binding else None,name=binding[1] if binding else '',
+                                  locked=sorted(i+1 for i in locked),support=support,master=active.get('master_equip'),
+                                  masterName=gear.resources(active.get('master_equip'))[0] if bundle.get('_auto_master') else ''))
+            sync=bool(sync_names(step,active,slots)) or sync
         except (ValueError,RuntimeError) as e:
             raise RuntimeError(f"第 {row['start']} 局编成不兼容。{e}") from None
-    require(frozen is not None,'本次范围没有编成。')
-    return sorted(i+1 for i in frozen),sync
+    require(preview,'本次范围没有编成。')
+    require(bundle.get('_auto_master') or len({item['master'] for item in preview})<=1,'所选脚本需要不同的御主礼装，请开启按 BBC 脚本切换御主服，或分段执行。')
+    require(len({item['support'] for item in preview})<=1,'所选脚本的助战站位不一致。请在 BBC 统一助战位置和对应技能顺序，或分段执行。')
+    bundle['_preview']=preview
+    return preview[0]['locked'],sync
 
 
-def _resolve(slots, locked, support, ids, *,custom=False):
+def _resolve(slots, locked, support, ids, *,custom=False,switch=False):
     """保持所有固定槽位。无法直接替换时只对允许轮换的位置重排。"""
     for i, sid in locked.items():
-        require(ids[i] == sid, f'游戏内第 {i+1} 位与 BBC 当前固定角色不符，已停止。')
+        require((switch and i!=support-1) or ids[i] == sid, f'游戏内第 {i+1} 位与 BBC 当前固定角色不符，已停止。')
     mutable = [i for i in range(6) if i not in locked]
     planned = [s['id'] for s in slots]
     planned[support - 1] = ids[support - 1]
+    # 已绑定脚本时，允许更换与目标主力不符的自有从者，但不可重排脚本所需位置。
+    if switch and replacements(ids,planned,[i for i in range(6) if i!=support-1],support) is not None:
+        return planned
     # 普通的先出后进顺序优先。只在纯位置互换导致死循环时调整轮换位顺序。
     if replacements(ids, planned, mutable, support) is None:
         original_front=set(planned[:3])
@@ -216,18 +253,26 @@ def _crowns(a):
     return result
 
 
-def _card(a, n, *,own=False):
+def _card(a, n, *,own=False,reward=False):
     x = ce._SLOTS[n-1]
     art=a[435:520, x:x+188]
+    if reward and ce.reward_placeholder(art):return ''
     info=ce._inspect_card(art,n)
     return owned_value(info) if own else read_card(info)
 
 
+def _bond_emblem(a,x):
+    # 蓝色圆章与橙色剑徽都表示中间的牵绊栏。剑徽镂空处随礼装底图变化，
+    # 只比较两种不同底图下都不变的像素，避免用橙色卡面或技能图标作依据。
+    if cv2.matchTemplate(a[441:465,x+7:x+29],filters.REF['emblem'],cv2.TM_CCOEFF_NORMED)[0,0]>.90:
+        return True
+    sword=filters.REF['emblem_sword']
+    mask=sword.any(axis=2)
+    return bool(cv2.absdiff(a[440:469,x+4:x+34],sword)[mask].mean()<16)
+
+
 def _bond_phase(a, crowns):
-    # 牵绊礼装的左上角徽章独立于助战的配装和画面上的技能行。
-    tpl=filters.REF['emblem']
-    return any(cv2.matchTemplate(a[441:465,x+7:x+29],tpl,cv2.TM_CCOEFF_NORMED)[0,0]>.90
-               for x in (ce._SLOTS[n-1] for n in crowns))
+    return any(_bond_emblem(a,ce._SLOTS[n-1]) for n in crowns)
 
 
 def _phase_groups(frames, crowns):
@@ -265,8 +310,9 @@ def _read_phases(frames, crowns, support, expected):
     helper={}
     for role in ('ce','grand'):
         _,(_,a,_)=groups[role]
-        helper[role]=_card(a,support) if expected is not None else ''
-        cards={(n,role if n in crowns else 'ce'):_card(a,n,own=True) for n in range(1,7)
+        reward=role=='grand'
+        helper[role]=_card(a,support,reward=reward and support in crowns) if expected is not None else ''
+        cards={(n,role if n in crowns else 'ce'):_card(a,n,own=True,reward=reward and n in crowns) for n in range(1,7)
                if n!=support and (n in crowns or role=='ce')}
         if helper[role] is None or None in cards.values():
             return None
@@ -282,6 +328,27 @@ def _read_phases(frames, crowns, support, expected):
     return result
 
 
+def dialog_cards(dev,frame,ids,slots,crowns):
+    """确认页的轮播不完整时，逐个打开自有冠位三栏，只点取消返回。"""
+    require(dev.own_only and frame[2]=='confirm' and dev.inspect_dialogs,'当前模式不能打开礼装栏。')
+    support=dev.support
+    require(roster(frame[1],support,True)==ids,'从者已变化，未打开礼装弹窗。')
+    result={}
+    for n in sorted(crowns-{support}):
+        dev.log(f'第 {n} 位改用三栏弹窗核对通常与报酬提升礼装。')
+        dialog=dev.act(frame,(CENTERS[n-1],475),('dialog',),delay=.85)
+        pair=ce.inspect_grand(dialog[0])
+        require(pair['dialog'],f'第 {n} 位未确认三栏礼装弹窗，未作选择。')
+        for k in ('ce','grand'):
+            result[n,k]=dialog_value(pair,dialog[1],k)
+        frame=dev.act(dialog,(439,561),('confirm',),delay=.95)
+        require(roster(frame[1],support,True)==ids and _crowns(frame[1])==crowns,
+                f'第 {n} 位核实后阵容或冠位发生变化。')
+    for n in range(1,7):
+        if n!=support and n not in crowns:result[n,'ce']=_card(frame[1],n,own=True)
+    return frame,keep_cards(result,slots),crowns
+
+
 def read_cards(dev, initial, ids, slots):
     support=dev.support
     own_only=getattr(dev,'own_only',False)
@@ -290,7 +357,9 @@ def read_cards(dev, initial, ids, slots):
     checked=crowns-{support} if own_only else crowns
     require(own_only or not expected['grand'] or support in crowns, '规划指定了冠位助战，实际未识别到冠位标记。')
     history=[]
-    deadline=time.monotonic()+25
+    fallback=own_only and initial[2]=='confirm' and getattr(dev,'inspect_dialogs',False) is True
+    deadline=time.monotonic()+(10 if fallback else 25)
+    samples=markers=attempts=0
     frame=initial
     last_attempt=0
     while True:
@@ -311,22 +380,32 @@ def read_cards(dev, initial, ids, slots):
             history.append(now)
         else:
             marked=_bond_phase(a,checked)
+            samples+=1
+            markers+=int(marked)
             history.append((now,frame,marked))
             history=[p for p in history[-34:] if now-p[0]<13.5]
             snap=None
             if now-last_attempt>1.2 and len(_phase_groups(history,checked))==2:
                 last_attempt=now
+                attempts+=1
                 snap=_read_phases(history,checked,support,expected)
         if snap is not None:
             require(ids==roster(a,support,own_only),'礼装核验时从者发生变化。')
             if frame[0] is None:
                 frame=(cv2.imencode('.png',a,[cv2.IMWRITE_PNG_COMPRESSION,1])[1].tobytes(),a,page)
-            return frame,snap,crowns
+            return frame,keep_cards(snap,slots),crowns
         if now>=deadline or (not checked and len(history)>=3):
             break
         time.sleep(.055 if checked else .24)
     if checked:
-        raise RuntimeError('未能稳定识别冠位轮显、牵绊徽章或满破标记。请检查遮挡、礼装和游戏帧率。')
+        dev.log(f'冠位轮显核验 · 位置 {sorted(checked)}，采样 {samples} 帧，牵绊徽章 {markers} 帧，完整轮显核验 {attempts} 次。')
+        if fallback:
+            return dialog_cards(dev,frame,ids,slots,crowns)
+        if not markers:
+            raise RuntimeError('未识别到冠位牵绊徽章。请检查牵绊礼装栏，保留队伍确认页以便排查。')
+        if not attempts:
+            raise RuntimeError('已看到牵绊徽章，未采到稳定的通常和报酬礼装画面。请检查游戏是否正常轮显。')
+        raise RuntimeError('已识别冠位轮显，未能核实助战礼装或满破标记。请检查助战配装。')
     if own_only:
         raise RuntimeError('未能确认自有礼装，请检查卡面与满破状态。')
     raise RuntimeError('未能确认助战礼装及自有满破礼装。请检查所选助战和卡面。')
@@ -380,7 +459,7 @@ def read_editor(dev, frame, ids, prior=None, previous_ids=None, *, slots=None):
             current[n,'ce']=Conflict(v)
             if n not in crowns or not isinstance(v,Conflict):
                 dev.log(f'第 {n} 位通常礼装有感叹号，保存前将重新检查。')
-    return frame, current, crowns
+    return frame, keep_cards(current,slots), crowns
 
 
 def sequence(current, target):
@@ -458,6 +537,13 @@ def remove_original(dev,page,crowned):
     raw,a,kind=page
     require(kind in ('ce','reward') and ce._list_page(a),'未打开指定的礼装列表。')
     hit=ce.remove_button(a)
+    if hit is None and filters.button(a,kind) is True:
+        dev.log('原礼装可能被筛选隐藏，清除礼装筛选后重新查找「卸除」。')
+        menu=filters.Menu(dev,page)
+        require(menu.active,'礼装筛选已改变，停止卸除。')
+        menu.tap((222,635))
+        page=menu.apply(False,filters.dialog)
+        hit=ce.remove_button(page[1])
     require(hit is not None,'无法唯一确认当前礼装的「卸除」按钮。请检查筛选或遮挡，未点击其他卡片。')
     point=(hit['x'],hit['y']+65)
     changed=dev.act(page,point,(kind,),card=('', 'remove'))
@@ -541,10 +627,10 @@ def transfer_selection(dev,page,before,after,crowned,moving):
     if h:
         page=dev.act(page,(h['x'],h['y']),('transfer',kind),card=(after,'transfer'),delay=1.12)
         if page[2]=='transfer':
-            if transfer.matches(page[1],moving):
+            if transfer.matches(page[1],moving,dev.log):
                 page=dev.act(page,(839,563),(kind,),delay=1)
                 return confirm_selection(dev,page,h,after,crowned),True
-            dev.log('转移双方未核实，取消此次转移。')
+            dev.log('未能确认直接转移，点「否」返回。核对原编队后将尝试卸下再装。')
             page=dev.act(page,(439,563),(kind,),delay=1)
     check_preview(page,before)
     returned=dev.act(page,(87,40),('dialog',*HOME) if crowned else HOME,delay=1)
@@ -609,18 +695,28 @@ def prepare(step, config, log, cancelled, apply=True):
     require(not cancelled(), '已停止。')
     slots, locked, support = targets(step, config)
     dev = Device(log, cancelled)
+    dev.inspect_dialogs=apply
     dev.support = support
     dev.own_only = step.get('_own_only') is True
-    dev.mutable = tuple(i+1 for i in range(6) if i not in locked)
-    dev.expected = deepcopy(config)
+    switch=step.get('_switch') is True
+    dev.mutable = tuple(i+1 for i in range(6) if i+1!=support and (switch or i not in locked))
+    dev.expected = deepcopy(step.get("_guard_cfg",config))
     dev.guard()
     initial = dev.wait(('confirm',), 3)
     ids = roster(initial[1], support,dev.own_only)
-    target = _resolve(slots, locked, support, ids,custom=step.get("_fixed") is not None)
+    target = _resolve(slots, locked, support, ids,custom=switch or step.get("_fixed") is not None,switch=switch)
     changes = replacements(ids, target, [n-1 for n in dev.mutable], support)
     require(changes is not None, '队内从者需要手动调整位置。')
-    log(f'已核实自有固定从者，保留第 {support} 位助战，正在核对自有礼装。' if dev.own_only
-        else f'已核实 BBC 固定从者及第 {support} 位助战，正在核对礼装。')
+    log(f'已核对本段固定位置，保留第 {support} 位助战，正在核对自有礼装。' if dev.own_only
+        else f'已核对 BBC 固定位置及第 {support} 位助战，正在核对礼装。')
+    def check_grand(seen,actual):
+        for n,s in enumerate(slots,1):
+            if n==support or actual[n-1]!=target[n-1]:continue
+            require(not s['grand'] or n in seen,
+                    f"第 {n} 位「{s['name']}」计划有报酬提升礼装，但游戏未识别到冠位框。请核对该从者的冠位资格和关卡限制。")
+    if any(s['grand'] for s in slots if s['id']):check_grand(_crowns(initial[1]),ids)
+    for n,s in enumerate(slots,1):
+        if s['ce'] in PLACEHOLDERS:log(f"第 {n} 位「{s['ce']}」仅保留原礼装，请自行核对卡名和星级。")
     frame, current, crowns = read_cards(dev, initial, ids, slots)
     desired = desired_cards(slots, support, crowns)
     for slot, sid in changes:
@@ -651,6 +747,7 @@ def prepare(step, config, log, cancelled, apply=True):
         if changes:
             # 冠位资格随从者切换。替换前的礼装快照不能用于下一个人。
             frame, current, crowns = read_editor(dev, frame, target, current, ids, slots=slots)
+            check_grand(crowns,target)
             desired = desired_cards(slots, support, crowns)
         frame = equip_plan(dev,frame,current,desired,target,crowns,slots)
         frame, before_save, _ = read_editor(dev, frame, target, slots=slots)

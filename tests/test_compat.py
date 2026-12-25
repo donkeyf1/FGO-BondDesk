@@ -92,7 +92,8 @@ class Filter(TestCase):
             h,w=a.shape[:2]
             img[y:y+h,x:x+w]=a if a.ndim==3 else a[:,:,None]
         for i,(x,y) in enumerate(f.CELLS):
-            img[y-17+dy:y+17+dy,x-72+dx:x-42+dx]=[220,230,250] if i in active else [155,70,50]
+            for start in (-74,61):
+                img[y-17+dy:y+17+dy,x+start+dx:x+start+13+dx]=[220,230,250] if i in active else [155,70,50]
         return img
 
     def test_jitter(self):
@@ -117,10 +118,48 @@ class Filter(TestCase):
         menu.active=False
         menu.a=np.zeros((720,1280,3),np.uint8)
         with patch.object(f,'Menu',return_value=menu),patch.object(f,'options',return_value=({1,5},'test')):
-            f.servants(Mock(),None,'id')
+            with self.assertRaisesRegex(RuntimeError,'未进入全列表'):f.servants(Mock(),None,'id')
         menu.tap.assert_called_once_with((222,635))
-        self.assertFalse(menu.apply.call_args.args[0])
-        self.assertTrue(menu.dev.unfiltered)
+        menu.apply.assert_not_called()
+        menu.scroll.assert_not_called()
+
+    def test_shifted_grid_and_short_thumb(self):
+        for dx,dy in [(8,15),(-6,-13)]:
+            a=self.frame(dx,dy,{1,10})
+            a[143:170,1120:1155]=0
+            self.assertEqual(f._sv_state(a),((dx,dy),{1,10}))
+            x,y=f.CELLS[10]
+            a[y+dy-12:y+dy+12,x+dx+61:x+dx+74]=0
+            with self.assertRaisesRegex(RuntimeError,'颜色'):f._sv_state(a)
+
+    def test_class_only_after_star_failed_twice(self):
+        dev=Mock()
+        menu=Mock(active=False)
+        menu.a=self.frame(0,0,set())
+        def tap(pt):
+            menu.a=self.frame(0,0,set() if pt==(222,635) else {14})
+        menu.tap.side_effect=tap
+        menu.apply.side_effect=lambda active,check:active and check(menu.a)
+        with patch.object(f,'Menu',return_value=menu):
+            self.assertTrue(f.servants(dev,None,'1100300'))
+        self.assertIs(dev.sv_group_only,True)
+        self.assertEqual([c.args[0] for c in menu.tap.call_args_list],
+                         [(1015,440),(265,203),(222,635),(1015,440),(265,203)])
+        menu.apply.assert_called_once()
+
+    def test_transient_failure_retries_then_applies_target(self):
+        dev=Mock()
+        menu=Mock(active=False)
+        menu.a=self.frame(0,0,set())
+        menu.a[265:314,586:713]=0
+        def tap(pt):
+            menu.a=self.frame(0,0,{(222,635):set(),(1015,440):{14},(265,203):{0,14}}[pt])
+        menu.tap.side_effect=tap
+        menu.apply.side_effect=lambda active,check:active and check(menu.a)
+        with patch.object(f,'Menu',return_value=menu):
+            self.assertTrue(f.servants(dev,None,'1100300'))
+        menu.scroll.assert_not_called()
+        self.assertEqual(f.selected(menu.a),{0,14})
 
     def test_do_not_commit_if_dialog_was_lost(self):
         m=object.__new__(f.Menu)

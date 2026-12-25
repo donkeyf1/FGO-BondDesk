@@ -14,7 +14,7 @@ class Reader:
         self.chars=['']+(folder/'keys.txt').read_text('utf8').splitlines()+[' ']
         assert self.model.get_outputs()[0].shape[-1]==len(self.chars)
 
-    def recognize(self,roi):
+    def recognize(self,roi,details=False):
         h,w=roi.shape[:2]
         rw=int(w*48/h+.5)
         frame=np.zeros((1,3,48,max(64,32*((rw+31)//32))),np.float32)
@@ -22,10 +22,14 @@ class Reader:
         pred=self.model.run(None,{self.model.get_inputs()[0].name:frame})[0][0]
         seq=pred.argmax(1)
         ids=[i for i,x in enumerate(seq) if x and (i==0 or seq[i-1]!=x)]
-        return ''.join(self.chars[seq[i]] for i in ids).strip(), round(min([float(pred[i,seq[i]]) for i in ids] or [0]),3)
+        text=''.join(self.chars[seq[i]] for i in ids)
+        scores=[float(pred[i,seq[i]]) for i in ids]
+        if details:
+            return text,[round(s,3) for s in scores]
+        return text.strip(),round(min(scores or [0]),3)
 
 if __name__=='__main__':
     reader=Reader(Path(sys.argv[1]))
     img=cv2.imdecode(np.frombuffer(sys.stdin.buffer.read(),np.uint8),1)
-    print(json.dumps([reader.recognize(img[y:b,x:r]) for x,y,r,b in json.loads(sys.argv[2])]))
+    print(json.dumps([reader.recognize(img[y:b,x:r],details="--details" in sys.argv[3:]) for x,y,r,b in json.loads(sys.argv[2])]))
 

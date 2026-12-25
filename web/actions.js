@@ -112,17 +112,30 @@ function stageGoals(plan,base){
 }
 
 // 在局部闭包中运行。每次从计算时的基准点数推算，重连和重读不重复计入。
-function projectedAccount(before,plan,intervals,opened,lookup,scores={},cuts=[]) {
+function projectedAccount(before,plan,intervals,opened,lookup,scores={},cuts=[],multiplier=1) {
   const milestones=new Map(cuts.map(c=>[c.end,c.targets]));
   const people=new Map(before.map(p=>[p.id,{...p}]));
-  const allow=new Map();
-  for(const f of opened)allow.set(f.id,Math.max(f.level,allow.get(f.id)??0));
-  for(const [id,level] of allow){
-    const who=people.get(id);
-    if(who)who.maxRank=Math.max(who.maxRank,level);
-  }
   let first=1,covered=0,read=0,checked=0,total=0;
-  const aligned=new Set(),measured=new Set();
+  const aligned=new Set(),measured=new Set(),confirmedTen=new Set(),earned=[];
+  // Do not let a later opening grant earlier runs points above their old cap.
+  const byEnd=new Map();
+  for(const receipt of opened){
+    const n=receipt.afterRun;
+    if(!byEnd.has(n))byEnd.set(n,[]);
+    byEnd.get(n).push(receipt);
+  }
+  function openAt(n){
+    for(const {id,level} of byEnd.get(n)??[]){
+      const p=people.get(id), minimum=lookup(id)?.growth?.[level-2];
+      if(!p||!Number.isSafeInteger(minimum)||level<11||level>15||level<=p.maxRank)continue;
+      if(level===11&&n>0&&covered&&p.points>=minimum)confirmedTen.add(id);
+      p.points=Math.max(p.points,minimum);
+      p.rank=Math.max(p.rank,level-1);
+      p.maxRank=level;
+      aligned.delete(id);
+    }
+  }
+  openAt(0);
   const observed=Object.keys(scores).map(Number).filter(n=>Number.isSafeInteger(n)&&
     intervals.some(([a,b])=>a<=n&&n<=b)).sort((a,b)=>a-b);
   let cursor=0;
@@ -132,12 +145,14 @@ function projectedAccount(before,plan,intervals,opened,lookup,scores={},cuts=[])
     let runs=0;
     for(const [a,z] of intervals)runs+=Math.max(0,Math.min(last,z)-Math.max(first,a)+1);
     first=last+1;
-    if(!runs)continue;
+    if(!runs){openAt(last);continue;}
     covered+=runs;
-    if(stage.tea)throw new Error('茶壶段的羁绊需重新同步。');
+    // rotationRaw omits the tea bonus. A settlement reading already includes it.
+    const factor=stage.tea && (multiplier===2||multiplier===3)?multiplier:1;
     const each=new Map(stage.rotationRaw??[]);
-    // 游戏依自有从者的出场顺序显示结算。仅移动助战时，自有列的顺序不变。
+    // watch.launch uses stagegoals.columns to normalize each result to planner order.
     const ids=(stage.members??[]).filter((id,i)=>i!==stage.supportIndex&&id!=null);
+    const initial=ids.map(id=>people.get(id)).filter(Boolean).map(p=>({...p}));
     const columns=ids.length===5 && new Set(ids).size===5;
     const entries=[];
     while(cursor<observed.length&&observed[cursor]<=last){
@@ -145,7 +160,7 @@ function projectedAccount(before,plan,intervals,opened,lookup,scores={},cuts=[])
       if(n>=start&&columns&&Array.isArray(scores[n])&&scores[n].length===5)entries.push(n);
     }
     for(const id of new Set([...each.keys(),...ids])){
-      const perRun=each.get(id)??0;
+      const perRun=(each.get(id)??0)*factor;
       const p=people.get(id);
       const caps=lookup(id)?.growth;
       if(!p || !caps || !Number.isSafeInteger(perRun)||perRun<0)continue;
@@ -187,10 +202,45 @@ function projectedAccount(before,plan,intervals,opened,lookup,scores={},cuts=[])
       const p=people.get(id), max=lookup(id)?.growth?.[level-1];
       if(!p||!ids.includes(id)||!Number.isSafeInteger(max)||level>p.maxRank)continue;
       p.points=max;p.rank=level;measured.add(id);aligned.delete(id);
+      if(level===10)confirmedTen.add(id);
     }
+    for(const prior of initial){
+      const p=people.get(prior.id);
+      if(p.rank>prior.rank)earned.push({prior,end:p.points,rank:p.rank});
+    }
+    openAt(last);
   }
-  return {people,covered,read,checked,total,measured};
+  return {people,covered,read,checked,total,measured,confirmedTen,earned};
 }
+
+// A fresh calculation on each changed history keeps resumed runs and refreshes idempotent.
+function liveRewards(rec,history,receipts,lookup,quartzFor){
+  const plan=rec.plan;
+  const allowed=new Set((plan.feeds??[]).map(f=>[f.id,f.level,f.afterRun].join('/')));
+  const opened=new Map();
+  for(const f of receipts){
+    const key=[f.id,f.level,f.afterRun].join('/');
+    if(rec.key&&f.plan===rec.key&&f.state==='done'&&allowed.has(key))opened.set(key,f);
+  }
+  const state=projectedAccount(rec.base,plan,history.intervals??[],[...opened.values()],lookup,
+    history.scores,history.cuts,rec.config?.multiplier);
+  const expected=new Set();
+  for(const row of plan.steps){
+    for(const event of row.milestones??[])if(event.levels.includes(10))expected.add(event.id);
+  }
+  const ten=new Set();
+  let quartz=0;
+  const sources=new Map();
+  for(const {prior,end,rank} of state.earned){
+    if(prior.rank<10&&rank>=10)ten.add(prior.id);
+    const stones=quartzFor(lookup(prior.id),prior,end);
+    if(!stones)continue;
+    quartz+=stones;
+    sources.set(prior.id,(sources.get(prior.id)??0)+stones);
+  }
+  return {...state,ten:[...ten],plannedTen:expected.size,quartz,sources,opened:[...opened.values()]};
+}
+
 function stageIndex(plan,next){
   let sum=0;
   return plan.steps.findIndex(row=>(sum+=row.runs)>=next);
@@ -603,7 +653,7 @@ function connectData(){
     refreshRange();
   };
   ui('desk-forget').onclick=async()=>{
-    if(job.busy||processing||worker||choosing||!confirm('清除本机缓存的账号、编队设置和所有关卡的计算结果，并关闭自动同步？登录文件、先前周回记录和用于避免重复消耗的记录会保留。'))return;
+    if(job.busy||processing||worker||choosing||!confirm('清除本机缓存的账号、编队设置、自动使用偏好和所有关卡的计算结果，并关闭自动同步？登录文件、先前周回记录和用于避免重复消耗的记录会保留。'))return;
     try{
       setAuto(false);
       resultLoadToken++;
@@ -615,6 +665,7 @@ function connectData(){
       for(const key of Object.keys(localStorage))if(/^bond-fixed-[a-f0-9]{24}$/.test(key))localStorage.removeItem(key);
       localStorage.removeItem('bond-rotation-own');
       localStorage.removeItem('bond-rotation-end-on-cap');
+      for(const key of Object.keys(localStorage))if(key.startsWith(automationPrefix))localStorage.removeItem(key);
       location.reload();
     }catch(e){text('desk-error','清除失败，请先关闭其他窗口再试。');}
   };
@@ -641,12 +692,72 @@ function connectData(){
 }
 
 
+const snapshots=new WeakMap();
+function rewardState(rec,s){
+  const history=s.history??{};
+  const receipts=s.receipts??(rec.profile&&paper?.profile===rec.profile?paper.verified:[])??[];
+  const tick=JSON.stringify([rec.key,history.intervals,history.modified,Object.keys(history.scores??{}).length,
+    history.cuts,receipts.map(f=>[f.plan,f.id,f.level,f.state,f.afterRun])]);
+  const prev=snapshots.get(rec);
+  if(prev?.tick===tick)return prev;
+  const state=liveRewards(rec,history,receipts,personInfo.get.bind(personInfo),engine.bondQuartz);
+  const snapshot={tick,state,receipts};
+  snapshots.set(rec,snapshot);
+  return snapshot;
+}
+
+function drawRewards(v,s){
+  const panel=ui('rot-rewards');
+  if(!panel)return;
+  const rec=v.rec, plan=rec.plan;
+  if(!s.history||!rec.base?.length||!rec.key){panel.hidden=true;return;}
+  const {tick,state}=rewardState(rec,s);
+  if(v.rewardTick===tick&&!panel.hidden)return;
+  v.rewardTick=tick;
+  const row=element('div','','reward-counts');
+  for(const [label,value,target] of [
+    ['已结算',state.covered,plan.runs],['羁绊礼装',state.ten.length,state.plannedTen],
+    ['羁绊圣晶石',state.quartz,plan.quartz],['已用梦火',state.opened.length,plan.feeds?.length??0]
+  ]){
+    const metric=element('div','','reward-metric');
+    metric.append(element('span',label),element('strong',fmt(value)),
+      element('span',' / '+(Number.isSafeInteger(target)?fmt(target):'—')));
+    row.append(metric);
+  }
+  const heading=element('div','','reward-heading');
+  heading.append(element('strong','本方案收益'),element('span','当前累计 / 全程预计'));
+  const names=state.ten.map(id=>{
+    const card=globalThis.BOND_CE_NAMES?.[id];
+    return personName(id)+(card?'《'+card+'》':'')+(state.confirmedTen.has(id)?'（已核实满绊）':'');
+  });
+  const items=[heading,row];
+  if(names.length){
+    const list=element('p','','reward-cards');
+    list.append(element('b','新增 10 绊礼装　'),document.createTextNode(names.join('、')));
+    items.push(list);
+  }
+  const note='局数按已核实结算统计，梦火仅计本方案已核实的自动使用。礼装和圣晶石按羁绊等级推算，以游戏实际发放为准。';
+  items.push(element('p',note,'note'));
+  if(state.covered){
+    const details=element('details');
+    details.open=!!panel.querySelector('details')?.open;
+    details.append(element('summary','查看收益明细'));
+    if(state.sources.size)details.append(element('p','羁绊圣晶石　'+[...state.sources].map(([id,n])=>personName(id)+' +'+fmt(n)).join('、')));
+    if(state.opened.length)details.append(element('p','梦火　'+state.opened.map(f=>personName(f.id)+' Lv.'+f.level).join('、')));
+    const count='已读取 '+fmt(state.read)+' / '+fmt(state.total)+' 人次羁绊加点，按 NEXT 校准 '+fmt(state.checked)+' 人次。';
+    const estimate='未读到的部分按方案推算。实际道具消耗或加成与方案不一致时，请在下次登录后同步校准。';
+    details.append(element('p',count+(state.read<state.total?estimate:''),'note'));
+    items.push(details);
+  }
+  panel.replaceChildren(...items);
+  panel.hidden=false;
+}
+
 function syncProgress(rec,s){
   if(!rec||!rec.profile||!rec.base||!account?.rotation||!s.history?.intervals?.length)return;
   const m=account.rotation;
   if(m.profile!==rec.profile||m.stamp!==rec.stamp||m.updated>s.history.modified)return;
-  const scores=s.history.scores??{};
-  const tick=JSON.stringify([rec.key,s.history.intervals,paper?.verified?.length??0,s.saved?.state,Object.keys(scores).length,s.history.cuts?.length??0]);
+  const {tick,state,receipts}=rewardState(rec,s);
   if(tick===lastSave||m.applied===tick){
     if(view?.key===rec.key&&m.estimate){
       text('rot-estimate',m.scoreNote||'已根据结算记录推算羁绊，实际点数以下次登录数据为准。');
@@ -654,8 +765,7 @@ function syncProgress(rec,s){
     }
     return;
   }
-  const f=(paper?.profile===rec.profile?paper.verified:[])??[];
-  const {people,covered,read,checked,total,measured}=projectedAccount(rec.base,rec.plan,s.history.intervals,f,personInfo.get.bind(personInfo),scores,s.history.cuts);
+  const {people,covered,read,checked,total,measured}=state;
   for(const p of account.servants){
     const q=people.get(p.id);
     if(!q)continue;
@@ -666,7 +776,7 @@ function syncProgress(rec,s){
   m.scoreNote=read?'已核实 '+fmt(covered)+' 局 · 读取羁绊加点 '+fmt(read)+' / '+fmt(total)+' 人次，按 NEXT 校准 '+fmt(checked)+' 人次。'+
     (total>read?'未读到的部分按方案估算。':'')+'下次登录数据可校准账号。':'';
   m.estimate=true;m.updated=s.history.modified;m.applied=tick;m.fromKey=rec.key;
-  applyVerified(f);
+  applyVerified(receipts);
   lastSave=tick;
   updateAccount();renderAccount();
   text('rot-estimate',m.scoreNote||'已根据 '+fmt(covered)+' 局结算记录推算羁绊，实际点数以下次登录数据为准。');
@@ -697,6 +807,77 @@ function accountOk(r){
   return !account.rotation&&r.identity===signature(account);
 }
 const slotNos=[1,2,3,4,5,6];
+let scriptPlan='',scriptToken=0,scriptBusy=false,scriptFiles=[],bindings=new Map();
+function rememberScripts(){
+  if(!view?.key||view.key!==scriptPlan)return;
+  try{localStorage.setItem('bond-scripts-'+scriptPlan,JSON.stringify([...bindings.values()]));}catch{}
+  text('rot-script-count',bindings.size?' · 已绑定 '+bindings.size+' 套':' · 当前标签页');
+}
+function drawScripts(){
+  const list=ui('rot-script-list');
+  list.replaceChildren();
+  const groups=new Map();
+  for(const step of view.rec.plan.steps){
+    const n=(step.formationIndex??0)+1;
+    groups.set(n,(groups.get(n)||0)+step.runs);
+  }
+  for(const [n,count] of [...groups].sort((a,b)=>a[0]-b[0])){
+    const row=document.createElement('label'),select=document.createElement('select');
+    row.textContent='编队 '+n+' · '+fmt(count)+' 局';
+    select.add(new Option('沿用第一标签页',''));
+    const prior=bindings.get(n);
+    for(const item of scriptFiles)select.add(new Option(item.name,item.name));
+    const match=scriptFiles.find(x=>x.name===prior?.name&&x.digest===prior?.digest);
+    if(prior&&!match){
+      const opt=new Option('已变化或缺失，请重选 · '+prior.name,'!',true,true);
+      opt.disabled=true;select.add(opt);
+    }
+    select.value=prior?(match?match.name:'!'):'';
+    select.onchange=()=>{
+      const file=scriptFiles.find(x=>x.name===select.value);
+      if(file)bindings.set(n,{formation:n,name:file.name,digest:file.digest});
+      else bindings.delete(n);
+      rememberScripts();
+    };
+    select.disabled=job.busy||processing;
+    row.append(select);list.append(row);
+  }
+  rememberScripts();
+}
+async function loadScripts(){
+  const token=++scriptToken;
+  scriptBusy=true;
+  text('rot-script-note','读取本机脚本…');
+  try{
+    const files=await call('script-catalog');
+    if(token!==scriptToken)return;
+    scriptFiles=files.scripts;
+    text('rot-script-note',scriptFiles.length?'按实际编队切换，使用当前设备和补给。会按脚本调整自有主力，结束后恢复 BBC。请核对助战站位和关卡。':'没有找到国服 JSON。请在设置中选择 BBC 目录，在 BBC 中保存脚本后刷新。');
+  }catch(e){if(token===scriptToken)text('rot-script-note',e.message);}
+  finally{
+    if(token===scriptToken){
+      scriptBusy=false;
+      if(view?.key===scriptPlan)drawScripts();
+      refreshRange();
+    }
+  }
+}
+function updateScripts(key,blocked){
+  if(key!==scriptPlan){
+    scriptPlan=key;scriptToken++;scriptBusy=false;scriptFiles=[];bindings=new Map();
+    ui('rot-script-list').replaceChildren();
+    if(key){
+      try{for(const item of JSON.parse(localStorage.getItem('bond-scripts-'+key)||'[]'))bindings.set(item.formation,item);}catch{}
+      rememberScripts();
+      loadScripts();
+    }
+  }
+  ui('rot-script-refresh').disabled=blocked||!key||scriptBusy;
+  for(const el of ui('rot-script-list').querySelectorAll('select'))el.disabled=blocked||scriptBusy;
+  ui('rot-auto-slots').disabled=blocked||ui('rot-custom').checked;
+  ui('rot-items').disabled=blocked;
+  globalThis.emberUI?.block(blocked);
+}
 let slotPlan='',slotReading=false;
 const slotBox=n=>ui('rot-fix-'+n);
 function selectedSlots(){
@@ -713,12 +894,13 @@ function updateSlots(blocked){
     for(const n of slotNos)slotBox(n).checked=valid?saved.includes(n):n<=3;
     text('rot-slot-readout','');
   }
+  updateScripts(key,blocked);
   const fixed=selectedSlots();
   ui('rot-custom').disabled=blocked||!key||slotReading;
   ui('rot-slot-panel').hidden=fixed===null;
   for(const n of slotNos)slotBox(n).disabled=blocked||slotReading;
   ui('rot-read-slots').disabled=blocked||slotReading;
-  text('rot-slot-desc',fixed===null?'默认固定前排和 BBC 已指定的替补。':
+  text('rot-slot-desc',fixed===null?(ui('rot-auto-slots').checked?'自动保留脚本引用的站位。':'固定前排和 BBC 已指定的替补。'):
     '勾选的位置固定从者，其余按方案轮换。助战始终保留，实际站位以 BBC 为准。');
 }
 function rememberSlots(){
@@ -742,8 +924,45 @@ async function readScriptSlots(){
   }catch(e){if(key===slotPlan)text('rot-slot-readout',e.message);}
   finally{slotReading=false;refreshRange();}
 }
+// 长期偏好与本次实际能否执行分开。只保存开关及种火范围，不保存启动票据。
+const automationPrefix='bond-automation-v1-';
+const temporaryAutomation=new WeakMap();
+let automationDirty=false;
+function automationKey(rec){
+  return !accountDemo&&/^[a-f0-9]{24}$/.test(rec.profile||'')?automationPrefix+rec.profile:'';
+}
+function restoreAutomation(rec){
+  const key=automationKey(rec);
+  let saved;
+  try{
+    saved=key?JSON.parse(localStorage.getItem(key)):temporaryAutomation.get(account);
+  }catch{}
+  ui('rot-master').checked=saved?.master!==false;
+  ui('rot-auto').checked=saved?.feed===true;
+  ui('rot-items').checked=saved?.items===true;
+  globalThis.emberUI?.restore(saved?.embers);
+  automationDirty=false;
+  text('rot-remember',key?
+    '出击道具、自动喂梦火和满仓处理按账号保存在此浏览器。切换方案或重启后仍生效，手动关闭即可停用。':
+    '未绑定可识别账号，自动使用设置仅在当前页面保留。');
+}
+function rememberAutomation(){
+  if(!view||job.busy||processing)return;
+  const key=automationKey(view.rec);
+  const settings={master:ui('rot-master').checked,items:ui('rot-items').checked,feed:ui('rot-auto').checked,embers:globalThis.emberUI?.options()};
+  if(key){
+    try{localStorage.setItem(key,JSON.stringify(settings));}
+    catch{
+      // 即便配额耗尽也先移除旧授权，防止重启后重新打开已手动关闭的开关。
+      try{localStorage.removeItem(key);}catch{}
+      text('rot-remember','浏览器未能保存设置。重启后请再次核对道具、梦火和种火选项。');
+    }
+  }else if(account)temporaryAutomation.set(account,settings);
+  refreshRange();
+}
 function refreshRange(){
   if(!view)return;
+  if(automationDirty&&!processing&&!job.busy)restoreAutomation(view.rec);
   const a=number('rot-first'), z=number('rot-last'), r=view.rec, plan=r.plan;
   const finished=view.saved?.next>plan.runs&&!view.saved?.pending;
   const ok=!finished&&Number.isSafeInteger(a)&&Number.isSafeInteger(z)&&a>0&&a<=z&&z<=plan.runs;
@@ -759,17 +978,18 @@ function refreshRange(){
   text('rot-due',first?(first.afterRun?'第 '+fmt(first.afterRun)+' 局后':'首局前')+' · '+
     events.filter(f=>f.afterRun===first.afterRun).map(f=>personName(f.id)+(f.level?' Lv.'+f.level:'')).join('、'):'本次范围无需梦火');
   const auto=ui('rot-auto');
-  const can=desk?.ocr&&!!r.profile&&paper?.profile===r.profile&&accountOk(r)&&!!first;
-  if(!can&&!job.busy)auto.checked=false;
-  auto.disabled=!can||job.busy||processing;
-  show('rot-budget',auto.checked);
-  text('rot-feed-note',
-    auto.checked?'本次涉及 '+events.length+' 个梦火。预算不足、姓名或等级不符都将暂停。':
-    '需要梦火时暂停提醒。连续出击和补给由 BBC 负责。');
+  const can=!!(desk?.ocr&&r.profile&&paper?.profile===r.profile&&accountOk(r)&&first&&ok);
+  view.canFeed=can;
+  auto.disabled=job.busy||processing||(!can&&!auto.checked);
+  show('rot-budget',auto.checked&&can);
+  text('rot-feed-note',!auto.checked?'需要梦火时暂停提醒。段内由 BBC 补给，换段回关沿用 BBC 选择的苹果。':
+    !first?'已保留自动喂梦火设置，当前范围没有待开放目标，不会消耗梦火。':
+    !can?'已保留勾选。当前无法自动喂梦火，需要时会暂停，请核对账号、范围和文字识别组件。':
+    '本次涉及 '+events.length+' 个梦火。达到数量上限、余额不足、姓名或等级不符都将暂停。');
   const blocked=job.busy||processing||slotReading;
   updateSlots(blocked);
   ui('rot-edit-cap').disabled=blocked||!!worker;
-  for(const id of ['first','last','device','limit','qp','segment','own','keep'])ui('rot-'+id).disabled=blocked;
+  for(const id of ['first','last','device','limit','segment','own','master','keep'])ui('rot-'+id).disabled=blocked;
   const targets=view.goals.find(g=>g.end===plan.steps.slice(0,n+1).reduce((s,x)=>s+x.runs,0))?.targets;
   const who=targets?.map(([id,level])=>personName(id)+' Lv.'+level).join('、');
   text('rot-keep-note',ui('rot-keep').checked?
@@ -801,51 +1021,9 @@ function refreshRange(){
   if(!view.err&&!job.busy&&!accountOk(r))report(accountDemo?'示例账号只能预览。请同步实际登录数据再计算。':'账号进度已更新，请重新计算。',true);
 }
 
-function ambiguousQuest(q){
-  if(!q?.id||typeof libraryOrder==='undefined')return true;
-  const key=v=>String(v??'').normalize('NFKC').toLowerCase().replace(/[\s·・，、。!！「」『』【】]/g,'');
-  const n=key(q.name);
-  return !n||libraryOrder.some(other=>other.id!==q.id&&key(other.name)===n);
-}
 function questLine(q){
   return [q.name,q.phase?'进度 '+q.phase:'',q.ap!=null?q.ap+' AP':'',q.id?'ID '+q.id:''].filter(Boolean).join(' · ');
 }
-let reviewDialog=null,reviewKey='';
-function reviewCard(s){
-  if(!s.review||!s.busy){
-    if(reviewDialog){reviewDialog.close();reviewDialog.remove();reviewDialog=null;reviewKey='';}
-    return;
-  }
-  const request=s.review;
-  if(reviewKey===request.ticket)return;
-  reviewDialog?.remove();
-  const dlg=element('dialog','','rotation-box route-dialog');
-  reviewDialog=dlg;reviewKey=request.ticket;
-  const picture=document.createElement('img');
-  picture.src='data:image/jpeg;base64,'+request.picture;
-  picture.alt='游戏内带有上次执行标记的关卡卡片';
-  const buttons=element('div','','actions');
-  const no=element('button','停止，手动核对','rotation-stop');
-  const yes=element('button','是本关，继续周回','button primary');
-  const info=element('p','请检查名称、难度和消耗。确认后仅在本次任务中记住这张卡片，10 分钟未确认会自动停止。','note');
-  no.type=yes.type='button';
-  function stop(){no.disabled=yes.disabled=true;pause().finally(()=>{no.disabled=yes.disabled=false;});}
-  no.onclick=stop;
-  dlg.oncancel=e=>{e.preventDefault();stop();};
-  yes.onclick=async()=>{
-    yes.disabled=true;
-    try{await call('confirm-card',{job:s.job,ticket:request.ticket,approve:true});}
-    catch(e){info.textContent=e.message;yes.disabled=false;}
-  };
-  buttons.append(no,yes);
-  dlg.append(element('h3','核对回关目标'),element('p',questLine(request)),picture,
-    element('strong',request.reason),info,buttons);
-  document.body.append(dlg);
-  dlg.showModal();
-  no.focus();
-}
-
-
 function banner(){
   const busy=!!job.busy;
   const title=busy?job.title:last?.config?.quest?.name;
@@ -853,7 +1031,7 @@ function banner(){
   const isLast=same&&last?.key&&last.key===view?.key;
   show('rot-current',busy||(!same&&(!!last||!connected)));
   ui('rot-current').classList.toggle('working',busy);
-  text('rot-global',!connected?'未连接':job.review?'等待核对':busy?'周回中':last?'上次周回':'周回助手');
+  text('rot-global',!connected?'未连接':busy?'周回中':last?'上次周回':'周回助手');
   text('rot-title',title??(connected?'计算完成后，可直接从结果页启动周回。':'等待本机助手'));
   show('rot-stop',busy&&connected);
   show('rot-resume',last&&!isLast);
@@ -884,14 +1062,15 @@ function applyState(v,s,initial=false){
     const end=saved.last>=next?saved.last:plan.runs;
     ui('rot-first').value=Math.min(next,plan.runs);
     ui('rot-last').value=end;
-    if(saved.next)stageNow(r,next);
+    stageNow(r,next);
   }
   ui('rot-meter').max=plan.runs;
   const skipped=(s.history?.cuts??[]).reduce((n,c)=>n+c.end-c.after,0);
   ui('rot-meter').value=progress+skipped;
+  drawRewards(v,s);
   text('rot-count',skipped?'实刷 '+fmt(progress)+' 局 · 提前达标省 '+fmt(skipped)+' 局 · 计划 '+fmt(plan.runs)+' 局':
     '进度 '+fmt(progress)+' / '+fmt(plan.runs)+' 局');
-  text('rot-state',live&&s.review?'等待核对':live?'执行中':pending?'待核实':complete?'已完成':saved.state==='paused'?'已暂停':saved.next?'有存档':'待启动');
+  text('rot-state',live?'执行中':pending?'待核实':complete?'已完成':saved.state==='paused'?'已暂停':saved.next?'有存档':'待启动');
   ui('rot-state').className='rotation-tag'+(!live&&pending?' warn':'');
   if(ours&&s.logs?.length){
     const msg=s.logs.join('\n');
@@ -908,7 +1087,7 @@ async function register(v){
   try{
     const r=v.rec;
     if(!v.bundle)v.bundle=rotationBundle();
-    const s=await call('register',{bundle:v.bundle,stageGoals:v.goals,ambiguous:ambiguousQuest(v.bundle.quest),manual:!!r.manual,session:r.session,profile:r.profile||'',stamp:r.stamp});
+    const s=await call('register',{bundle:v.bundle,stageGoals:v.goals,manual:!!r.manual,session:r.session,profile:r.profile||'',stamp:r.stamp});
     if(view!==v)return;
     if(r.key&&r.key!==s.key)throw new Error('本地资料与已保存方案不匹配，请重新计算。');
     v.key=r.key=s.key;
@@ -937,10 +1116,9 @@ function render(plan,mark,cards,slot){
   if(rotationCache)rotationCache[slot]=r.session;
   warning='';
   const v=view={rec:r,mark,cards,goals:stageGoals(plan,r.base),err:'',key:'',sending:false};
-  ui('rot-alias').value=Number(r.config.quest.id)===4000842&&r.config.quest.ap===40&&
-    r.config.quest.name.replace(/\s/g,'')==='类星体·创世纪追忆战α'?'类星体·创世记 追忆战α':'';
   show('rot-estimate',false);
-  ui('rot-auto').checked=false;
+  show('rot-rewards',false);
+  restoreAutomation(r);
   ui('rot-first').max=ui('rot-last').max=plan.runs;
   ui('rot-first').value=1;
   ui('rot-last').value=plan.runs;
@@ -976,7 +1154,6 @@ function restore(r){
   rotationCache=null;
   restoredPreview=false;
   resultFingerprint='';
-  stageMarks={};
   result=r.plan;
   resultConfig=r.config;
   showingFewer=false;
@@ -1017,13 +1194,34 @@ function confirmRotation(data,summary,mode){
     document.body.append(dlg);dlg.showModal();cancel.focus();
   });
 }
+function equipmentNotes(plan,first,last){
+  const people=new Map((account?.servants??[]).map(p=>[p.id,p]));
+  const captured=[...people.values()].some(p=>p.grand===true);
+  const missing=new Set(),kept=new Set();
+  let end=0;
+  for(const part of plan.steps){
+    if(end>=last)break;
+    end+=part.runs;
+    if(end<first)continue;
+    part.members.forEach((sid,i)=>{
+      if(sid==null||i===part.supportIndex)return;
+      const [normal,reward]=part.cards[i];
+      if(captured&&reward&&people.get(sid)?.grand===false)missing.add(personName(sid));
+      if(normal?.other||/^其它[一二三四五]星$/.test(normal?.name??''))kept.add(i+1);
+    });
+  }
+  const notes=[];
+  if(missing.size)notes.push('登录数据未标记为冠位的从者有 '+[...missing].join('、')+'。请核对实际冠位，缺少报酬提升栏将暂停。');
+  if(kept.size)notes.push('「其它星级」只计算 COST，保留对应位置的原礼装，请自行核对卡名和星级。');
+  return notes;
+}
 async function proceed(mode){
   const v=view;
   if(!v?.key||v.stale||job.busy||processing||visiblePlan()!==v.rec.plan||!accountOk(v.rec))return;
   processing=true;warning='';refreshRange();report('正在核对本次范围…');
   try{
-    const r=v.rec,first=number('rot-first'),lastRun=number('rot-last'),autoFeed=ui('rot-auto').checked;
-    const limit=number('rot-limit'),budget=number('rot-qp')*10000;
+    const r=v.rec,first=number('rot-first'),lastRun=number('rot-last'),autoFeed=mode==='auto'&&v.canFeed===true&&ui('rot-auto').checked;
+    const limit=number('rot-limit');
     if(mode==='auto'){
       report('正在连接 BBC，未打开时会自动启动助战版…');
       text('rot-run','正在连接 BBC…');
@@ -1042,17 +1240,30 @@ async function proceed(mode){
     const serial=ui('rot-device').value.trim();
     const ownOnly=ui('rot-own').checked;
     const fixedSlots=selectedSlots();
+    if(scriptBusy||scriptPlan!==v.key)throw new Error('正在核对脚本，请稍后重试。');
+    const scripts=[...bindings.values()];
+    if(scripts.some(row=>!scriptFiles.some(x=>x.name===row.name&&x.digest===row.digest)))throw new Error('绑定的脚本发生变化或已移走，请在「按编队切换 BBC 脚本」里重新选择。');
+    const autoSlots=fixedSlots===null&&ui('rot-auto-slots').checked;
+    const allowItems=mode==='auto'&&ui('rot-items').checked;
+    const embers=mode==='auto'?globalThis.emberUI?.options():undefined;
+    if(embers&&['sell','both'].includes(embers.mode)&&!embers.authorized)throw new Error('请勾选允许自动变还种火，或将满仓处理改为暂停任务。');
     const endOnCap=mode==='auto'&&ui('rot-keep').checked;
-      const alias=ui('rot-alias').value.trim();
-      const request={key:v.key,mode,first,last:lastRun,autoFeed,limit,budget,serial,ownOnly,endOnCap,alias,fixedSlots};
+      const request={key:v.key,mode,first,last:lastRun,autoFeed,limit,serial,ownOnly,endOnCap,fixedSlots,autoSlots,autoMaster:ui('rot-master').checked,allowItems,scripts,embers,frontBonus:r.config?.frontBonus===true};
       let data=await call('prepare',request,25000);
       const prepared=Date.now();
     if(data.ownOnly!==ownOnly||data.endOnCap!==endOnCap||JSON.stringify(data.fixedSlots??null)!==JSON.stringify(fixedSlots))throw new Error('手帐版本或周回设置有变，请退出旧版手帐后重新打开。');
     const count=lastRun-first+1;
     if(mode!=='check'){
-      const msg=[data.title+'  ·  模拟器 '+serial];
-      if(data.alias)msg.push('本次回关核对「'+data.alias+'」及 '+data.ap+' AP。');
-      if(fixedSlots!==null){
+      const msg=[data.title+'  ·  模拟器 '+serial,...equipmentNotes(r.plan,first,mode==='auto'?lastRun:first)];
+      if(mode==='auto')msg.push('回关时自动进入游戏标记为「上次执行」的关卡，运行中请勿切换关卡。');
+      if(data.bindings?.length){
+        for(const cfg of data.bindings){
+          const free=slotNos.filter(n=>!cfg.locked.includes(n));
+          msg.push((cfg.name?'编队 '+cfg.formation+' · '+cfg.name:'当前脚本')+(cfg.masterName?'，御主服 '+cfg.masterName:'')+'，助战位 '+cfg.support+'，固定 '+cfg.locked.join('、')+(free.length?'，轮换 '+free.join('、'):'')+'。');
+        }
+        if(scripts.length)msg.push('手帐会按所选脚本更换主力和助战设置。请确认关卡和助战位置与脚本一致。');
+        msg.push('运行期间请勿修改 BBC 或另存脚本，结束后将还原临时配置。');
+      }else if(fixedSlots!==null){
         const free=slotNos.filter(n=>!data.locked.includes(n));
         msg.push('固定第 '+data.locked.join('、')+' 位（含第 '+data.supportSlot+' 位助战）。'+(free.length?'轮换第 '+free.join('、')+' 位。':'无轮换位。'));
         if(mode==='auto')msg.push('需要时会临时同步 BBC 的从者，完成后还原。运行期间请勿编辑或另存脚本。');
@@ -1067,9 +1278,11 @@ async function proceed(mode){
           if(!confirm(q)){report('未启动，保留原进度。');return;}
         }
         msg.push('第 '+first+' 至 '+lastRun+' 局，最多 '+count+' 局'+(data.ap?'，最多 '+fmt(count*data.ap)+' AP。':'。'));
-        msg.push('由 BBC 按段连续出击并按其设置补给。助手不限定苹果总数。请核对脚本、助战与补给设置，关闭出击道具。');
+        msg.push('BBC 负责段内补给。换段回关 AP 不足时，手帐会按 BBC 选定的苹果自动补给，不使用圣晶石。不限苹果总数，请核对脚本、助战与补给设置。');
+        if(embers)msg.push(globalThis.emberUI.describe());
+        msg.push(allowItems?'允许使用出击道具。手帐按方案开关茶壶，其他道具沿用游戏开关。请核对库存与授权。':'出击道具未授权。若开关开启且未确认库存为零，将暂停。');
         if(data.auto){
-          msg.push('允许自动使用最多 '+limit+' 个梦火，合计不超过 '+fmt(budget)+' 量子。');
+          msg.push('允许自动使用最多 '+limit+' 个梦火，按游戏实际费用扣除量子。');
           msg.push(data.events.slice(0,16).map(f=>(f.afterRun?'第 '+f.afterRun+' 局后':'首局前')+' · '+f.name+' → Lv.'+f.level).join('\n'));
           if(data.events.length>16)msg.push('共 '+data.events.length+' 项，完整安排见结果页。');
         }else msg.push('需要梦火时暂停。');
@@ -1085,11 +1298,13 @@ async function proceed(mode){
         data=fresh;
       }
     }
+    if(automationDirty)throw new Error('另一个窗口已更新自动使用设置，请核对后重新启动。');
     if(v!==view||v.stale||worker||!accountOk(r)||JSON.stringify(fixedSlots)!==JSON.stringify(selectedSlots()))throw new Error('方案或固定站位发生了变化，请重新核对。');
     if(mode==='auto'){
       await archive(true,r);
       last=r;
     }
+    if(automationDirty)throw new Error('自动使用设置已更新，未启动。');
     if(mode==='auto')localStorage.setItem('bond-rotation-device',serial);
       job=await call('run',{ticket:data.ticket,ack:!!data.ack,formsConfirmed:mode!=='check'});
     processing=false;
@@ -1115,15 +1330,11 @@ async function poll(){
     const s=await call('state',{key});
     if(processing||v!==view)return;
     job=s;
-    reviewCard(s);
     connected=true;
     const ended=prev.busy&&!s.busy;
     if(ended||!before)paperTimer=0;
-    if(ended){
-      warning='';
-      if(prev.mode!=='check'||prev.active!==v?.key||s.active!==prev.active)ui('rot-auto').checked=false;
-    }
-    if(s.busy||ended)document.title=s.review?'核对关卡 · '+s.title:s.busy?'周回中 · '+s.title:s.failed?'周回暂停 · 请核对':'羁绊手帐 · 周回已结束';
+    if(ended)warning='';
+    if(s.busy||ended)document.title=s.busy?'周回中 · '+s.title:s.failed?'周回暂停 · 请核对':'羁绊手帐 · 周回已结束';
     if(v?.key&&(!s.known||!before))v.key='';
     if(v&&!v.key&&!v.err&&visiblePlan()===v.rec.plan&&!ui('result').hidden)await register(v);
     if(v?.key&&key===v.key)applyState(v,s);
@@ -1147,7 +1358,6 @@ async function poll(){
       paperMsg(offline,true);
       if(job.busy){
         document.title='连接中断 · 请核对存档';
-        reviewCard({});
         text('rot-state','状态未知');
         ui('rot-state').className='rotation-tag warn';
         text('rot-count','离线，进度待核对');
@@ -1181,21 +1391,24 @@ async function init(){
     refreshRange();
   };
   ui('rot-locate').onclick=()=>{
-    const rec=view.rec, next=view.saved?.next??number('rot-first');
+    if(!view)return;
+    const rec=view.rec, next=view.saved?.next??1;
     const idx=stageIndex(rec.plan,Math.min(next,rec.plan.runs));
     if(idx>=0){
-      if(next<=rec.plan.runs)view.mark(idx);
       const d=view.cards[idx].detail;
       d.open=true;
       d.scrollIntoView({block:'center'});
     }
   };
-  ui('rot-auto').onchange=refreshRange;
+  ui('rot-auto').onchange=ui('rot-items').onchange=ui('rot-master').onchange=rememberAutomation;
+  if(globalThis.emberUI)globalThis.emberUI.onchange=rememberAutomation;
   ui('rot-keep').onchange=()=>{
     try{localStorage.setItem('bond-rotation-end-on-cap',ui('rot-keep').checked?'on':'off');}catch{}
     refreshRange();
   };
   ui('rot-custom').onchange=rememberSlots;
+  ui('rot-script-refresh').onclick=loadScripts;
+  ui('rot-auto-slots').onchange=refreshRange;
   ui('rot-read-slots').onclick=readScriptSlots;
   for(const n of slotNos)slotBox(n).onchange=rememberSlots;
   ui('rot-own').onchange=()=>{
@@ -1213,6 +1426,10 @@ async function init(){
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
   window.addEventListener('focus',()=>poll());
   window.addEventListener('storage',e=>{
+    if(view&&(e.key===null||e.key===automationKey(view.rec))){
+      automationDirty=true;
+      refreshRange();
+    }
     if(e.key!==cacheKey||!e.newValue||job.busy||worker)return;
     try{
       const saved=JSON.parse(e.newValue).account;
@@ -1226,6 +1443,7 @@ async function init(){
     }catch{}
   });
   await poll();
+
   if(last?.key&&last.key===job.active&&job.busy&&!view)restore(last);
   setInterval(()=>{if(!processing)poll();},1500);
 }

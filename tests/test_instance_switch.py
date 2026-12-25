@@ -84,7 +84,7 @@ class Switching(unittest.TestCase):
 
     def test_block_each_background_activity(self):
         peer=self.peer()
-        for k in ('launching','picking','pause_dialogs','review','busy'):
+        for k in ('launching','picking','pause_dialogs','busy'):
             with patch.object(self.app.jobs,k,True):
                 self.assertTrue(peer.busy())
                 with self.assertRaises(RuntimeError):peer.close()

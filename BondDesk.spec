@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
 p=Path(SPECPATH)
-media=[(str(p/name),'.') for name in ('controls.npz','filters.npz','grand_empty.npy','lantern.npz','nav.npz','bond_ocr.py')]
+media=[(str(p/name),'.') for name in ('gear.npz','controls.npz','filters.npz','grand_empty.npy','lantern.npz','embers.npz','ember_filter.npz','nav.npz','bond_ocr.py')]
 media.append((str(p/'web'),'web'))
 a=Analysis([str(p/'desktop.py')],pathex=[str(p)],binaries=[],datas=media,
    hiddenimports=['tkinter.filedialog','lantern','cv2','numpy'],hookspath=[],hooksconfig={},

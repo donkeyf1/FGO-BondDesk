@@ -19,7 +19,14 @@
   <script defer src="quests.js"></script>
   <link rel="stylesheet" href="rotation.css">
   <link rel="stylesheet" href="desk.css">
+  <link rel="stylesheet" href="rewards.css">
+  <link rel="stylesheet" href="advanced.css">
+  <link rel="stylesheet" href="embers.css">
+  <script defer src="embers.js"></script>
+  <script defer src="advanced.js"></script>
+  <script defer src="bond-ce-names.js"></script>
   <script defer src="actions.js"></script>
+  <script defer src="diagnostics.js"></script>
 </head>
 <body>
   <header class="masthead">
@@ -65,7 +72,7 @@
 </section>
 <dialog class="desk-dialog" id="desk-about" aria-labelledby="desk-about-title">
   <div class="desk-dialog-head"><h2 id="desk-about-title">关于羁绊手帐</h2><button type="button" class="desk-close" id="about-close" aria-label="关闭关于">×</button></div>
-  <p class="note">FGO Bond Desk · Windows x64 · 1.0.0-beta.28</p>
+  <p class="note">FGO Bond Desk · Windows x64 · 1.0.0</p>
   <div class="desk-safety">
     <strong>桌面版开发与维护 · <span id="author-name">donkey</span></strong>
     <p><a id="author-video" href="https://www.bilibili.com/video/BV1ZCStznEpG/" target="_blank" rel="noopener noreferrer">在 B 站观看使用教程 ↗</a></p>
@@ -108,14 +115,20 @@
     <button type="button" id="launch-bbc">启动 BBC 助战版</button>
   </div>
   <div class="desk-safety"><strong id="desk-health"></strong>
-    <p>请把国服 FGO 切到前台后检查连接。手帐会实测截图，画面仅在本机内存中处理。自动周回使用 BBC 第一标签页的脚本和补给设置。自动喂梦火默认关闭。</p>
+    <p>请把国服 FGO 切到前台后检查连接。手帐会实测截图，画面仅在本机内存中处理。自动周回使用 BBC 第一标签页的脚本和补给设置。出击道具、自动喂梦火和种火变还首次默认关闭，开启后按账号保存。</p>
     <div class="desk-actions"><button type="button" id="check-link">检查连接</button><button type="button" class="desk-link" id="export-check">导出脱敏诊断</button></div>
     <p id="link-message" role="status"></p>
     <pre id="link-report" hidden></pre>
   </div>
+  <div class="desk-safety" id="desk-diagnostics"><strong>运行日志与报错</strong>
+    <p class="note">本机保留近 7 天的脱敏日志。截图默认关闭，可能含玩家信息。</p>
+    <label class="check"><input type="checkbox" id="diag-capture" disabled> 报错时保留最近的游戏画面</label>
+    <div class="desk-actions"><button type="button" id="diag-export" disabled>导出报错 ZIP</button><label class="check"><input type="checkbox" id="diag-attach" disabled> 本次附上最近一张报错截图</label></div>
+    <p id="diag-status" role="status"></p>
+  </div>
   <p class="note" id="desk-error" role="status"></p>
   <div class="desk-dialog-head"><button type="button" id="desk-forget" class="desk-link">清除本机账号缓存</button><button type="button" class="primary" id="desk-save">完成</button></div>
-  <p class="desk-foot">羁绊手帐 · Windows 预览版 1.0.0-beta.28 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
+  <p class="desk-foot">羁绊手帐 · Windows 正式版 1.0.0 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
 </dialog>
 <dialog class="desk-dialog" id="desk-picker" aria-labelledby="pick-title">
   <div class="desk-dialog-head"><h2 id="pick-title">选择历史数据</h2><button type="button" id="pick-close" class="desk-close" aria-label="关闭">×</button></div>
@@ -283,6 +296,10 @@
 
         </div>
       </div>
+      <details id="adv-panel" class="advanced">
+        <summary>进阶规划 <span class="note" id="adv-caption">未启用</span></summary>
+        <div id="adv-settings"></div>
+      </details>
       <div class="run-bar">
         <button type="submit" class="button primary" id="run" disabled>计算轮换</button>
         <button type="button" id="cancel" hidden>停止</button>
@@ -294,10 +311,12 @@
     <p id="error" class="error" role="alert" hidden></p>
     </div>
     <section class="results" id="result" hidden aria-labelledby="results-title">
+      <p class="note" id="adv-result" hidden></p>
       <div class="section-top results-heading">
         <h2 id="results-title">轮换方案</h2>
         <div class="actions result-export-actions">
           <label class="check result-avatar-toggle"><input type="checkbox" id="show-result-avatars" checked>显示头像</label>
+          <button type="button" id="adv-edit">调整方案</button>
           <button type="button" id="export">导出 CSV</button>
           <button type="button" id="export-screenshot">导出截图</button>
           <button type="button" id="clear-result">清除结果</button>
@@ -333,6 +352,16 @@
     <div class="rotation-row"><strong>编队核对</strong><label class="check"><input type="checkbox" id="rot-own" aria-describedby="rot-own-note" checked>仅核对自有编队</label></div>
     <p class="note" id="rot-own-note">跳过助战从者和礼装核对。请自行确认助战适合 BBC 脚本。</p>
     <p class="note">换队时优先直接转移已装备的自有礼装。不能确认转移对象或发生冲突时，按方案卸下重装。保留助战和牵绊礼装。</p>
+    <details id="rot-scripts">
+      <summary>按编队切换 BBC 脚本<span id="rot-script-count" class="note"></span></summary>
+      <div class="rotation-row"><p class="note">读取已选 BBC 目录下的 settings。编队可重复使用同一份脚本。</p>
+      <button id="rot-script-refresh" type="button">刷新脚本</button></div>
+      <div id="rot-script-list"></div><p class="note" id="rot-script-note" role="status"></p>
+    </details>
+    <div class="rotation-row"><strong>御主装备</strong><label class="check"><input type="checkbox" id="rot-master" checked>按 BBC 脚本切换御主服</label></div>
+    <p class="note">周回和只换队时生效。只读检查不会切换御主服。未持有目标服装时暂停。</p>
+    <div class="rotation-row"><strong>前排补位</strong><label class="check"><input type="checkbox" id="rot-auto-slots" checked>按脚本自动补齐前排</label></div>
+    <p class="note">支持 1 拖 5、2 拖 4。保留助战和脚本依赖的从者，其余按方案补位。需满编 5 名自有从者。自定义站位优先。</p>
     <div class="rotation-row"><strong>固定站位</strong><label class="check"><input type="checkbox" id="rot-custom" aria-controls="rot-slot-panel">自定义固定站位</label></div>
     <p class="note" id="rot-slot-desc">默认固定前排和 BBC 已指定的替补。</p>
     <div id="rot-slot-panel" hidden>
@@ -349,16 +378,16 @@
       </div>
       <p class="note" id="rot-slot-readout" role="status"></p>
     </div>
-    <details><summary>游戏内关卡别名（可选）</summary>
-      <label>游戏中显示的完整关卡名<input id="rot-alias" type="text" maxlength="90" placeholder="仅在游戏译名不同时填写，含难度"></label>
-      <p class="note">仅用于核对回关卡片。名称、难度和 AP 都一致才会继续。请勿用别名指定其他关卡。</p>
-    </details>
+    <p class="note">换段时自动进入游戏标记为「上次执行」的关卡，不再核对关卡名、难度或 AP。请勿在周回期间切换关卡。</p>
+    <p class="note" id="rot-remember"></p>
+    <div class="rotation-row"><strong>出击道具</strong><label class="check"><input type="checkbox" id="rot-items" autocomplete="off">允许自动使用出击道具</label></div>
+    <p class="note">开启后，按每段规划开关茶壶，库存不足时暂停。其他道具沿用游戏开关。未授权时，须关闭开关或确认库存为零。</p>
+    <div id="rot-embers"></div>
     <div class="rotation-row"><strong>提前满绊</strong><label class="check"><input type="checkbox" id="rot-keep" checked aria-describedby="rot-keep-note">目标满绊后提前结束本段</label></div>
     <p id="rot-keep-note" class="note">目标全部满绊即收段。范围内自动换队，遇到梦火按下方设置处理。</p>
-    <div class="rotation-row"><strong id="rot-due">梦火安排</strong><label class="check"><input type="checkbox" id="rot-auto">自动喂梦火并继续</label></div>
+    <div class="rotation-row"><strong id="rot-due">梦火安排</strong><label class="check"><input type="checkbox" id="rot-auto" autocomplete="off">自动喂梦火并继续</label></div>
     <div id="rot-budget" class="rotation-budget" hidden>
-      <label>本次最多使用（个）<input type="number" id="rot-limit" min="1" step="1" value="1"></label>
-      <label>量子总上限（万）<input type="number" id="rot-qp" min="1" step="1" value="1000"></label>
+      <label>本次最多使用（个）<input type="number" id="rot-limit" min="1" max="9999" step="1" value="1"></label>
     </div>
     <p class="note" id="rot-feed-note">需要梦火时暂停提醒。连续出击和补给由 BBC 负责。</p>
   </div>
@@ -374,6 +403,7 @@
   </div>
   <p id="rot-status" class="rotation-status" role="status">正在连接本机助手…</p>
   <p id="rot-estimate" class="note" hidden></p>
+  <div id="rot-rewards" hidden></div>
   <details id="rot-logbox"><summary>运行日志</summary><pre id="rot-log" class="rotation-log">本次尚未执行任务。</pre></details>
 </section>
 
@@ -382,7 +412,7 @@
       <div class="result-rewards">
         <div class="reward-totals">
           <p>总计喂梦火数量（刷满数量）：<strong id="result-lantern-total"></strong></p>
-          <p>总计获得圣晶石数量：<strong id="result-quartz-total"></strong></p>
+          <p>全方案预计羁绊圣晶石：<strong id="result-quartz-total"></strong></p>
         </div>
         <p>喂梦火从者：<span id="result-lantern-servants"></span></p>
       </div>

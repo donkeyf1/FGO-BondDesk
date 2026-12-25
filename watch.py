@@ -1,6 +1,7 @@
 """按战斗、结算的先后顺序记账。BBC 运行期间仅读取画面与运行状态。"""
 import time
 import bridge
+import overflow
 import resultvision as rv
 from device import require
 
@@ -95,6 +96,13 @@ def stop_owned(log):
         log(f'BBC 停止指令返回异常，{exc}')
     raise RuntimeError('未能确认 BBC 已停止！请立即查看 BBC 并手动停止。')
 
+def _overflow_clear(tracker,settings,mismatch):
+    # The counter may veto a handoff, but can never prove a victory itself.
+    return (not tracker.fighting and not tracker.hits and not tracker.candidate
+            and tracker.late_loot is None and mismatch is None
+            and settings.get('battle_type_index')==0
+            and str(settings.get('run_times'))==str(tracker.limit-tracker.won))
+
 def launch(dev,n,log,commit,cancelled,record=None,score_base=None,keep_full=False,prior=None,
            detector=None,order=None):
     """只启动一次。未知启动结果时不重复发送。"""
@@ -119,6 +127,8 @@ def launch(dev,n,log,commit,cancelled,record=None,score_base=None,keep_full=Fals
         grace=None
         mismatch=None
         completed_at=None
+        overflow_retry=0
+        ap_since=None
         next_deadline=start+480
         while True:
             require(not cancelled(),'已请求暂停。')
@@ -136,12 +146,37 @@ def launch(dev,n,log,commit,cancelled,record=None,score_base=None,keep_full=Fals
             k=d['kind']
             if record:record(raw,d,s)
             now=time.monotonic()
+            if k=='ap':
+                if ap_since is None:ap_since=now
+                if armed and not active and tracker.won<n:
+                    raise RuntimeError(f'行动力回复时 BBC 已停止，本批已核实 {tracker.won}/{n} 局。请检查苹果库存和 BBC 补给设置。')
+                require(now-ap_since<25,'BBC 在行动力回复窗口连续停留 25 秒，请核对所选苹果、库存和补给设置。')
+            else:
+                ap_since=None
             if k=='support_lost':
                 settings=s.get('battle_settings') or {}
                 clear=(not tracker.fighting and mismatch is None and tracker.won<n
                        and str(settings.get('run_times'))==str(n-tracker.won)
                        and settings.get('battle_type_index')==0)
                 raise SupportLost(clear)
+            # Never run inventory OCR on battles or verified results. Unknown
+            # frames first pass a cheap blue-panel and button geometry filter.
+            if armed and k in ('unknown','disconnect') and now>=overflow_retry and overflow._buttons(a):
+                overflow_retry=now+3
+                if overflow.detect(a):
+                    require(_overflow_clear(tracker,s.get('battle_settings') or {},mismatch),
+                            '检测到从者满仓，但无法核实实际结算次数，请手动核对进度。')
+                    if active:
+                        require(owned,'无法确认 BBC 运行归属，请手动核对。')
+                        owned=False
+                        stop_owned(log)
+                    require(not bridge.state()['device_running'],'检测到从者满仓，但 BBC 未确认停止。')
+                    require(not cancelled(),'已请求暂停。')
+                    require(overflow.detect(dev.snap()[1]),'满仓提示已变化，请核实 BBC 停止位置与实际进度。')
+                    require(not bridge.state()['device_running'] and not cancelled(),'BBC 状态已变化或已请求暂停。')
+                    log(f'已核实从者满仓，BBC 已停止，本批结算 {tracker.won}/{n} 局。')
+                    if tracker.won==n:return tracker
+                    raise overflow.Full(tracker.won)
             if detector and k in ('battle','repeat','loot','friend'):
                 detector.hits=0
                 cap_seen=settled_victory=False

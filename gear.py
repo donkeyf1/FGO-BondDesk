@@ -1,0 +1,230 @@
+"""国服确认页。御主服以本地 BBC 的 SN 和男女图标为准，道具只操作茶壶。"""
+import json
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+import deskcfg
+from device import require
+
+with np.load(Path(__file__).with_name('gear.npz'),allow_pickle=False) as archive:
+    REF=dict(archive)
+
+
+def match(a,x,y,key,limit=13):
+    t=REF[key]
+    crop=a[y:y+t.shape[0],x:x+t.shape[1]]
+    return crop.shape==t.shape and cv2.absdiff(crop,t).mean()<limit
+
+
+def selector(a):
+    return match(a,1044,3,'header',22) and match(a,78,18,'close') and match(a,562,324,'skill',18)
+
+
+def panel(a):
+    return match(a,485,102,'title',18) and match(a,575,540,'done')
+
+
+def resources(sn):
+    root=deskcfg.path('bbc')
+    try:
+        meta=json.loads((root/'master_info.json').read_text(encoding='utf-8-sig'))
+        names=[n for n,v in meta.items() if type(sn) is int and v.get('SN')==sn and Path(n).name==n]
+        require(len(names)==1,f'未识别 BBC 御主服编号 {sn}，请核对脚本或关闭自动切换。')
+        name=names[0]
+        icons=[cv2.imdecode(np.fromfile(root/'assets'/'masterequip'/f'{name}_{i}.png',np.uint8),-1)
+               for i in (0,1)]
+        require(all(t is not None and t.ndim==3 and t.shape[2]==4 and (t[:,:,3]>200).sum()>300
+                    for t in icons),'BBC 御主服图标损坏，请检查资源。')
+        return name,icons
+    except (OSError,ValueError,AttributeError,cv2.error) as e:
+        raise RuntimeError('无法读取当前 BBC 的御主服资料，请检查资源或关闭自动切换。') from e
+
+
+def score(area,icons,scale):
+    best=(999,None)
+    for t in icons:
+        h,w=t.shape[:2]
+        for offset in ((0,) if scale==1 else (0,-1,1,-2,2)):
+            height=round(h*scale)+offset
+            width=round(w*height/h)
+            if height>area.shape[0] or width>area.shape[1]:continue
+            tmp=t if scale==1 else cv2.resize(t,(width,height),interpolation=cv2.INTER_AREA)
+            if scale==.5: # 缩略栏未选中的服装半亮，下方有等级文字
+                tmp=tmp[:int(height*.74)].copy()
+                tmp[:,:,:3]//=2
+            mask=(tmp[:,:,3]>200).astype(np.uint8)
+            count=int(mask.sum())
+            if count<100:continue
+            dist=cv2.matchTemplate(area,tmp[:,:,:3],cv2.TM_SQDIFF,mask=mask)
+            low,_,(x,_),_=cv2.minMaxLoc(dist)
+            rms=(max(0,low)/(count*3))**.5
+            if rms<best[0]:best=rms,x+width//2
+    return best
+
+
+def preview(a,icons):
+    return score(a[156:317,585:758],icons,1)[0]
+
+
+def equipped(a,icons):
+    return score(a[647:712,20:93],icons,.37)[0]
+
+
+def on_team(frame):
+    return frame[2]=='confirm' and not panel(frame[1]) and not selector(frame[1])
+
+
+def tap(dev,point,valid,delay=.55):
+    dev.guard()
+    require(valid(dev.peek()) and not dev.cancelled(),'操作前页面或开关变化，已停止。')
+    dev.run('shell','input','tap',*point)
+    time.sleep(delay)
+
+
+def wait_selector(dev,*,previous=None,icons=None,seconds=10):
+    """打开、滚动或选中后只重取截图，不重复点击。"""
+    deadline=time.monotonic()+seconds
+    last=None
+    samples=0
+    while True:
+        require(not dev.cancelled(),'已请求暂停。')
+        a=dev.peek()[1]
+        samples+=1
+        if selector(a):
+            strip=a[614:666,552:1210]
+            moved=previous is None or cv2.absdiff(strip,previous).mean()>3
+            ready=icons is None or preview(a,icons)<24
+            if moved and ready and last is not None and cv2.absdiff(last,strip).mean()<3:
+                if samples>3:dev.log(f'御主装备页已稳定，共核对 {samples} 帧。')
+                return a
+            last=strip.copy() if moved and ready else None
+        else:
+            last=None
+        if time.monotonic()>=deadline:
+            reason='目标御主服预览' if icons is not None else ('服装列表滚动' if previous is not None else '御主装备页')
+            if selector(a):
+                import diagnostics
+                diagnostics.recognition(a,'master','御主服核验超时')
+            raise RuntimeError(f'{reason}超过 {seconds} 秒未稳定，已检查 {samples} 帧，未重复点击。')
+        time.sleep(.16)
+
+
+def master(dev,cfg):
+    name,icons=resources(cfg.get('master_equip'))
+    cur=dev.wait(('confirm',))
+    require(on_team(cur),'请先关闭出击道具窗口，返回队伍确认页。')
+    if equipped(cur[1],icons)<20:
+        dev.log('已核对御主服 · '+name)
+        return
+    dev.log('正在核对并切换御主服 · '+name)
+    tap(dev,(115,677),on_team,.8)
+    choose_master(dev,name,icons)
+
+
+def choose_master(dev,name,icons):
+    a=wait_selector(dev)
+    start=None
+    for i in range(34):
+        if preview(a,icons)<24:break
+        strip=a[614:666,552:1210]
+        if start is None:start=strip.copy()
+        elif i>1 and cv2.absdiff(strip,start).mean()<3:break
+        distance,center=score(a[605:681,540:1226],icons,.5)
+        if distance<13:
+            x=540+center
+            if 552<=x<=1211:
+                tap(dev,(x,649),lambda f:selector(f[1]) and
+                    cv2.absdiff(strip,f[1][614:666,552:1210]).mean()<4)
+                a=wait_selector(dev,icons=icons)
+                break
+        # 右箭头只滚动一格，不更改预览。仅在已核实的装备页允许点击该坐标。
+        tap(dev,(1233,650),lambda f:selector(f[1]) and cv2.absdiff(strip,f[1][614:666,552:1210]).mean()<4,.35)
+        a=wait_selector(dev,previous=strip)
+    require(selector(a) and preview(a,icons)<24,'没有核实目标御主服「'+name+'」，保留预览，请检查是否持有。')
+    tap(dev,(90,40),lambda f:selector(f[1]) and preview(f[1],icons)<24,1.2)
+    final=dev.wait(('confirm',),10)
+    require(on_team(final) and equipped(final[1],icons)<26,'切换后无法核实御主服「'+name+'」，未启动 BBC。')
+    dev.log('御主服已核对 · '+name)
+
+
+def tea_switch(a):
+    """定位道具设置中唯一的茶壶，不依赖道具个数或次序。"""
+    if not panel(a):return None
+    m=cv2.matchTemplate(a[278:497,285:990],REF['pot'],cv2.TM_CCOEFF_NORMED)
+    _,s,_,(x,y)=cv2.minMaxLoc(m)
+    if s<.93:return None
+    m[max(0,y-12):y+13,max(0,x-19):x+20]=0
+    if m.max()>.90:return None
+    x+=285+127
+    y+=278+28
+    for state,key in ((False,'off'),(True,'on')):
+        if match(a,x-22,y-22,key,18):return (x,y),state
+    return None
+
+
+def tea_state(a):
+    import navigation
+    if not match(a,760,650,'tea',10):return None
+    button=a[657:701,862:906]
+    if cv2.absdiff(button,navigation.REF['off']).mean()<8:return False
+    if (button[:,:,2].astype('int16')-button[:,:,0]>80).mean()>.23:return True
+    return None
+
+
+def tea_frame(dev):
+    deadline=time.monotonic()+8
+    last=None
+    while time.monotonic()<deadline:
+        frame=dev.peek()
+        require(on_team(frame),'出击道具核验时离开队伍确认页，未点击。')
+        a=frame[1]
+        state=tea_state(a)
+        if state is not None and state is last:return a,state
+        last=state
+        time.sleep(.14)
+    return None,None
+
+
+def stock(a,runs,empty):
+    require(not empty(a),'本段需要茶壶，当前持有 0 个，未启动 BBC。')
+    import lantern
+    reads=lantern.read(a,[(808,676,853,696),(810,675,853,697)])
+    nums=[int(t) for t,c in reads if t.isdecimal() and len(t)<=3 and c>=.87]
+    require(nums and len(set(nums))==1,'无法核实茶壶库存，请检查游戏持有数。')
+    require(nums[0]>=runs,f'本段需要 {runs} 个茶壶，当前持有 {nums[0]} 个，未启动 BBC。')
+    return nums[0]
+
+
+def set_tea(dev,want,runs,empty):
+    a,state=tea_frame(dev)
+    if state is None:
+        require(not want,'本段需要茶壶，但未找到可用的茶壶开关。')
+        dev.log('未看到茶壶开关，保留其他出击道具设置。')
+        return
+    if want:dev.log(f'本段预计使用 {runs} 个茶壶，已核对库存 {stock(a,runs,empty)} 个。')
+    if state!=want:_switch_tea(dev,state,want)
+    dev.log('茶壶已核对 · '+('开' if want else '关')+'，其他道具沿用游戏设置。')
+
+
+def _switch_tea(dev,state,want):
+    # 单一道具直接切换，多种道具弹出菜单。动画期间不对轮播区重发点击。
+    # BBC 空闲检查和库存 OCR 可能跨过一轮图标，先重取稳定的茶壶帧。
+    dev.guard()
+    _,live=tea_frame(dev)
+    require(live is state and not dev.cancelled(),'茶壶状态已改变，未点击。')
+    dev.run('shell','input','tap',884,679)
+    time.sleep(.85)
+    frame=dev.snap()
+    if panel(frame[1]):
+        loc=tea_switch(frame[1])
+        require(loc is not None and loc[1]==state,'未核实独立茶壶开关，未调整其他道具。')
+        point=loc[0]
+        tap(dev,point,lambda f:tea_switch(f[1])==loc)
+        tap(dev,(640,564),lambda f:tea_switch(f[1])==(point,want),.84)
+    else:
+        require(on_team(frame),'未识别出击道具设置页，不重复操作。')
+    _,after=tea_frame(dev)
+    require(after is want,'未核实茶壶开关切换结果，不重复点击。')

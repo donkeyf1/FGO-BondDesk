@@ -47,6 +47,12 @@ function createBondEngine() {
     return total;
   }
 
+  // Use the exact same reward thresholds in the live panel and the planner.
+  function bondQuartz(person, before, end) {
+    if (!person?.growth || !valid(before?.points) || !valid(end) || end <= before.points) return 0;
+    return quartzEarned({quartzRewards: quartzRewards(person, before.rank, before.points)}, before.points, end);
+  }
+
   function planQuartz(ctx, remaining) {
     return ctx.people.reduce((total, person, i) => total +
       quartzEarned(person, person.points, person.points + gained(ctx, remaining, i)), 0);
@@ -287,6 +293,59 @@ function createBondEngine() {
     return [...groups.values()];
   }
 
+  function advancedConfig(catalog, account, config) {
+    const input=config.advanced;
+    if(!input || input.enabled===false)return {...config,advanced:null};
+    const mode=config.mode==='runs';
+    const goal=mode?(input.goal??'normal'):'normal';
+    const switching=mode?(input.switching??'normal'):'normal';
+    const ratio=input.ratio??50, keep=input.keep??100, minEarners=mode?(input.minEarners??0):0;
+    if(!['normal','ten','nine','fifteen','quartz','bond'].includes(goal)||
+       !['normal','fewer','lazy'].includes(switching)||![30,50,100].includes(ratio)||
+       ![75,80,85,90,100].includes(keep)||!valid(minEarners)||minEarners>5){
+      throw new Error('进阶规划参数无效，请检查目标、比例和最低有效人数。');
+    }
+    const policy=new Map(), required=new Map();
+    const manual=new Map((config.manualLanterns??[]).map(f=>[f.id,{...f}]));
+    const excluded=new Set(config.excludedServants);
+    const locked=new Set((config.formations??[config.slots]).flatMap(slots=>
+      slots.filter(s=>!s.support&&s.servant).map(s=>s.servant)));
+    const notes=[];
+    for(const [key,value] of Object.entries(input.policy??{})){
+      const id=Number(key), rule=value?.mode??'auto', level=value?.level||15;
+      if(!valid(id)||!id||!['auto','prefer','must','never','exclude'].includes(rule)||
+         !valid(level)||level<10||level>15)throw new Error('从者进阶规则无效，请重新选择。');
+      if(rule==='auto'&&level===15)continue;
+      const base=catalog.servants.find(p=>p.id===id), row=account.servants.find(p=>p.id===id);
+      const name=base?.name??'从者 '+id;
+      if(rule==='exclude'){
+        if(locked.has(id))throw new Error(name+' 同时锁定并禁止登场，请先解除站位锁定。');
+        excluded.add(id);
+      }
+      const limit=['never','exclude'].includes(rule)?10:level;
+      policy.set(id,{rule,limit});
+      const selection=manual.get(id);
+      if(selection&&selection.maxLevel>limit){
+        if(limit<=10||limit<=(row?.maxRank??10))manual.delete(id);
+        else selection.maxLevel=limit;
+        notes.push(name+' 的手动梦火已按进阶上限调整');
+      }
+      if(rule!=='must')continue;
+      if(!base||!row||!valid(threshold(base,level)))throw new Error(name+' 缺少账号或羁绊等级数据，无法核实必达目标。');
+      if(row.rank>=level||row.points>=threshold(base,level))continue;
+      if(excluded.has(id)&&!locked.has(id))throw new Error(name+' 已被排除，无法满足必达目标，请先解除排除。');
+      required.set(id,level);
+      if(level>row.maxRank){
+        if(row.maxRank<10)throw new Error(name+' 尚未开放至 10 绊，不能安排梦火。');
+        manual.set(id,{id,maxLevel:level,mustFinish:true});
+      }
+    }
+    return {...config,excludedServants:[...excluded],manualLanterns:[...manual.values()],
+      lanternCatchUpIds:(config.lanternCatchUpIds??[]).filter(id=>policy.get(id)?.rule!=='exclude'),
+      optimizeQuartz:goal==='quartz'||goal==='normal'&&config.optimizeQuartz,
+      advanced:{policy,required,goal,switching,ratio,keep,minEarners,notes}};
+  }
+
   function prepare(catalog, account, config) {
     const optimizeQuartz = config.mode === 'runs' && Boolean(config.optimizeQuartz);
     const {level, mode, maxCost, apBudget, runLimit, teaCount, multiplier} = config;
@@ -395,6 +454,9 @@ function createBondEngine() {
       const bond15Gap = row.rank >= 15 ? 0 : valid(bond15) ? Math.max(0, bond15 - row.points) : Infinity;
       const allowFixed15 = fixed15Ids.has(row.id);
       let normalCap = config.finishLanterns && lantern ? unlocked : Math.min(goal ?? 0, unlocked ?? 0);
+      if(config.advanced && ['ten','nine','fifteen'].includes(config.advanced.goal) && valid(unlocked)) {
+        normalCap=Math.max(normalCap,Math.min(threshold(base,15)??0,unlocked));
+      }
       if (locked && !allowFixed15 && config.level < 15 && bond15Gap > 0 && normalCap >= bond15) {
         normalCap = threshold(base, 14);
       }
@@ -448,6 +510,10 @@ function createBondEngine() {
       template.fixedCost = fixedCost;
     }
     const eligible = people.map((_, i) => templates.some((template) => template.eligible[i]));
+    for(const [id,level] of config.advanced?.required??[]){
+      const i=personById.get(id);
+      if(!eligible[i])throw new Error(catalogPeople.get(id).name+' 无法达到 Lv.'+level+'，请检查关卡限制、固定位置和 COST。');
+    }
     const initial = people.map((p, i) => eligible[i] ? p.room : 0);
     const targets = people.map((p, i) => eligible[i] ? p.gap : 0);
     const memory = Object.hasOwn(memoryLimits, config.memoryMode) ? memoryLimits[config.memoryMode] : memoryLimits.normal;
@@ -735,10 +801,14 @@ function createBondEngine() {
     const cheapest = (a, b) => a.person.cost - b.person.cost;
     const largestGap = (a, b) => scoreRoom[b.i] - scoreRoom[a.i];
     const priorities = ctx.config.mode === 'all' && !fillOnly ? ['cost', 'gap', 'earning'] : ['cost', 'gap'];
+    if((ctx.advancedGap||ctx.minEarners)&&!fillOnly)priorities.push('advanced');
     if (quartz.size) priorities.push('quartz');
     const preferExpensive = ctx.teamFocus === 'expensive';
     for (const costBias of [0, 0.012, 0.045, 0.1, 0.25]) for (const priority of priorities) {
       const order = [...pool].sort((a, b) =>
+        (priority==='advanced'?(Number(scoreRoom[b.i]>0)-Number(scoreRoom[a.i]>0)||
+          (ctx.advancedGap?.[a.i]||Infinity)-(ctx.advancedGap?.[b.i]||Infinity)||
+          Number(ctx.stepRoom[b.i]>0)-Number(ctx.stepRoom[a.i]>0)||cheapest(a,b)):0)||
         (priority === 'earning' ? Number(remaining[b.i] > 0) - Number(remaining[a.i] > 0) : 0) ||
         (priority === 'quartz' ? quartz.get(b.i) / (1 + costBias * b.person.cost) -
           quartz.get(a.i) / (1 + costBias * a.person.cost) : 0) ||
@@ -803,11 +873,21 @@ function createBondEngine() {
     const extra = fillOnly ? 0 : credits(candidate.members, candidate.raw, remaining, multiplier);
     const earning = ctx.config.mode === 'all' && !fillOnly
       ? candidate.members.filter((member, pos) => member != null && remaining[member] > 0 && candidate.raw[pos] > 0).length : 0;
-    return {quartz, score, earning, extra, rawSum: activeRaw(ctx, candidate.members, candidate.raw, remaining, fillOnly)};
+    let earns=0, toward=0;
+    if(!fillOnly&&(ctx.minEarners||ctx.advancedGap)){
+      candidate.members.forEach((i,pos)=>{
+        if(i==null||candidate.raw[pos]<=0||!ctx.stepRoom[i])return;
+        earns++;
+        const gap=ctx.advancedGap?.[i];
+        if(gap&&scoreRoom[i])toward+=Math.min(1,Math.min(scoreRoom[i],candidate.raw[pos]*multiplier)/gap);
+      });
+    }
+    return {enough:score>0?Math.min(earns,ctx.minEarners||0):0,toward,
+      quartz, score, earning, extra, rawSum: activeRaw(ctx, candidate.members, candidate.raw, remaining, fillOnly)};
   }
 
   function metricsDiff(a, b) {
-    return a.quartz - b.quartz || a.score - b.score || a.earning - b.earning || a.extra - b.extra || a.rawSum - b.rawSum;
+    return a.enough-b.enough||a.toward-b.toward||a.quartz - b.quartz || a.score - b.score || a.earning - b.earning || a.extra - b.extra || a.rawSum - b.rawSum;
   }
 
   function fastSwapDraft(local, current, replacements, remaining) {
@@ -1359,6 +1439,20 @@ function createBondEngine() {
     return concreteTeam(ctx, members, profiles, gear, state, cards);
   }
 
+  // A row has fixed rates and no unlock within it. Its last run therefore has
+  // the fewest earners. A gain ending exactly on the previous run is excluded.
+  function enoughEarners(row, minimum, multiplier) {
+    if (!minimum || !row.runs) return true;
+    const rates = new Map(row.rotationRaw);
+    const previous = (row.runs - 1) * (row.tea ? multiplier : 1);
+    let count = 0;
+    for (const [id, gain] of row.gains) {
+      const raw = rates.get(id);
+      if (raw > 0 && gain > previous * raw && ++count >= minimum) return true;
+    }
+    return false;
+  }
+
   function addScheduledRuns(ctx, state, entry, deadline, caps, milestones) {
     let left = entry.runs;
     let added = 0;
@@ -1388,7 +1482,9 @@ function createBondEngine() {
       if (!caps) batch = Math.min(batch, useful);
       if (!batch) break;
       const played = play(ctx, team, state.remaining, multiplier, batch, caps ? room : state.remaining);
-      state.steps.push(rowFor(ctx, team, played, state.remaining, batch, useTea, Boolean(caps)));
+      const row = rowFor(ctx, team, played, state.remaining, batch, useTea, Boolean(caps));
+      if (!enoughEarners(row, ctx.config.advanced?.minEarners, ctx.config.multiplier)) return -1;
+      state.steps.push(row);
       state.remaining = played.next;
       state.lastTeam = entry.team;
       state.runs += batch;
@@ -2424,8 +2520,12 @@ function createBondEngine() {
   function lanternAllocation(ctx, selected, budget, strategy) {
     const countMode = ctx.config.mode === 'lanterns';
     const prioritizeBond15 = Boolean(ctx.autoLanternPace);
-    const maxAdditional = ctx.people.map((p, i) => ctx.eligible[i] && p.maxRank >= 10 && p.maxRank < 15 && valid(threshold(p, 15))
-      ? 15 - p.maxRank : 0);
+    const policies=ctx.config.advanced?.policy;
+    const maxAdditional = ctx.people.map((p, i) => {
+      const limit=policies?.get(p.id)?.limit??15;
+      return ctx.eligible[i] && p.maxRank >= 10 && p.maxRank < limit && valid(threshold(p, limit))
+        ? limit - p.maxRank : 0;
+    });
     const manual = maxAdditional.map(() => 0);
     const personalCaps = maxAdditional.map(() => null);
     const manualGoals = maxAdditional.map(() => 0);
@@ -2446,8 +2546,13 @@ function createBondEngine() {
       if (preference.mustFinish) manualGoals[i] = Math.max(0, threshold(person, level) - person.points);
     }
     for (const [i, person] of ctx.people.entries()) {
+      const target=ctx.config.advanced?.required.get(person.id);
+      if(target){
+        manualGoals[i]=threshold(person,target)-person.points;
+        normalRooms[i]=Math.max(normalRooms[i],threshold(person,Math.min(target,person.maxRank))-person.points);
+      }
       if (personalCaps[i] != null || !person.allowFixed15 || !maxAdditional[i]) continue;
-      personalCaps[i] = 15;
+      personalCaps[i] = person.maxRank+maxAdditional[i];
       manual[i] = maxAdditional[i];
     }
     const automatic = manual.map(() => 0);
@@ -2457,10 +2562,11 @@ function createBondEngine() {
       let highestRank = prioritizeBond15 ? -1 : 0;
       let lowest = Infinity;
       for (const [i, person] of ctx.people.entries()) {
+        const preferred=policies?.get(person.id)?.rule==='prefer';
         if (personalCaps[i] != null || strategy.skip === i) continue;
         const assigned = manual[i] + automatic[i];
         if (assigned >= maxAdditional[i]) continue;
-        const rank = prioritizeBond15 ? person.rank : 0;
+        const rank = (preferred?20:0)+(prioritizeBond15 ? person.rank : 0);
         if (rank < highestRank) continue;
         const limit = threshold(person, person.maxRank + assigned);
         const distance = Math.max(0, limit - person.points);
@@ -2530,6 +2636,11 @@ function createBondEngine() {
 
   function runLanternPlan(ctx, progress, deadline, block = 0, focus, keep = 0.93, pool = []) {
     const all = ctx.config.mode === 'all';
+    const adv=ctx.config.advanced;
+    const minEarners=adv?.minEarners??0;
+    const firstLevel=adv?.goal==='nine'?9:adv?.goal==='ten'?10:0;
+    const boundary=firstLevel?Math.ceil(ctx.maxRuns*adv.ratio/100):0;
+    let stoppedForEarners=false;
     const hasGoals = all || Boolean(ctx.rotationGoals || ctx.countGoals);
     const remaining = [...ctx.initial];
     const ranks = ctx.people.map((p) => p.maxRank);
@@ -2562,7 +2673,12 @@ function createBondEngine() {
       let multiplier = useTea ? ctx.config.multiplier : 1;
       const autoEligible = ctx.countGoals ? available : null;
       const orderedIndex = ctx.orderedEnds?.findIndex((end) => runs < end);
-      const teamCtx = {...ctx, autoEligible, teamFocus: focus, orderedIndex, stepRoom: available};
+      const goalLevel=runs<boundary?firstLevel:(firstLevel||adv?.goal==='fifteen'?15:0);
+      const advancedGap=goalLevel?ctx.people.map((person,i)=>{
+        const gap=threshold(person,goalLevel)-person.points-gained(ctx,remaining,i);
+        return gap>0&&gap<=remaining[i]&&available[i]?gap:0;
+      }):null;
+      const teamCtx = {...ctx, autoEligible, teamFocus: focus, orderedIndex, stepRoom: available,minEarners,advancedGap};
       const teamMultiplier = multiplier * Math.min(block || 1, ctx.maxRuns - runs, useTea ? tea : Infinity);
       let selected;
       if (ctx.catchUpGoals.size) {
@@ -2582,7 +2698,8 @@ function createBondEngine() {
           if (Date.now() >= deadline) break;
           const candidate = scoreTeam(ctx, team, remaining);
           const quality = teamMetrics(teamCtx, candidate, remaining, scoreRoom, teamMultiplier, false);
-          if (quality.score > 0 && (!metrics || (quality.quartz - metrics.quartz || quality.score - metrics.score) > 0)) {
+          if (quality.score > 0 && (!metrics || (advancedGap||minEarners ? metricsDiff(quality,metrics) :
+              quality.quartz - metrics.quartz || quality.score - metrics.score) > 0)) {
             selected = candidate;
             metrics = quality;
           }
@@ -2590,7 +2707,8 @@ function createBondEngine() {
       }
       const previousStillEligible = !autoEligible || previous?.members.every((i, pos) =>
         i == null || autoEligible[i] || ctx.templates[previous.formationIndex].slots[pos].servant);
-      if (block && previous && selected && previousStillEligible) {
+      if (block && previous && selected && previousStillEligible && (!minEarners||
+          previous.members.filter((i,pos)=>i!=null&&available[i]&&previous.raw[pos]>0).length>=minEarners)) {
         const current = scoreTeam(ctx, previous, remaining);
         if (canKeepTeam(ctx, current, selected, remaining, teamMultiplier, scoreRoom, keep)) selected = current;
       }
@@ -2600,11 +2718,26 @@ function createBondEngine() {
         useTea = false;
         multiplier = 1;
       }
+      // Stop before queuing a single feed for a run that would violate the floor.
+      // Repeats end at the first active cap below, so the test covers every run in this row.
+      const mustNow=!hasGoals&&mustProgress.some(Boolean);
+      let extraFeeds=0;
+      if(minEarners){
+        const earning=selected.members.filter((i,pos)=>i!=null&&selected.raw[pos]>0&&available[i]>0);
+        if(earning.length<minEarners){
+          stoppedForEarners=true;
+          break;
+        }
+        if(mustNow)extraFeeds=Math.max(0,minEarners-earning.filter(i=>!canFeed[i]||mustProgress[i]).length);
+      }
       for (const [position, i] of selected.members.entries()) {
         if (i == null || !canFeed[i] || !selected.raw[position]) continue;
         const p = ctx.people[i];
         const manual = ranks[i] < p.maxRank + ctx.manual[i];
-        if (!hasGoals && mustProgress.some(Boolean) && !mustProgress[i]) continue;
+        if (mustNow && !mustProgress[i]) {
+          if(!extraFeeds)continue;
+          extraFeeds--;
+        }
         const feed = {afterRun: runs, id: p.id, level: ++ranks[i], source: manual ? 'manual' : 'auto'};
         feeds.push(feed);
         feeding.set(i, feed);
@@ -2613,11 +2746,13 @@ function createBondEngine() {
       const slices = selected.members.flatMap((i, j) => i != null && selected.raw[j] && active[i] ? [{i, raw: selected.raw[j]}] : []);
       if (!slices.length) { stalled = true; break; }
       let repeats = Math.min(ctx.maxRuns - runs, useTea ? tea : Infinity, block || Infinity);
+      if(runs<boundary)repeats=Math.min(repeats,boundary-runs);
       if (ctx.orderedEnds) repeats = Math.min(repeats, ctx.orderedEnds[orderedIndex] - runs);
       for (const {i, raw} of slices) {
         const perRun = raw * multiplier;
         const nextThreshold = Math.min(active[i], needs[i] || active[i]);
         repeats = Math.min(repeats, Math.max(1, Math.ceil(nextThreshold / perRun)));
+        if(advancedGap?.[i])repeats=Math.min(repeats,Math.ceil(advancedGap[i]/perRun));
         repeats = Math.min(repeats, runsToQuartz(ctx, i, remaining, active[i], perRun));
         const until15 = ctx.people[i].bond15Gap - gained(ctx, remaining, i);
         if (until15 > 0 && until15 <= active[i]) repeats = Math.min(repeats, Math.ceil(until15 / perRun));
@@ -2642,6 +2777,7 @@ function createBondEngine() {
       if (steps.length % 8 === 0) progress?.({runs, total, segments: steps.length});
     }
     return {steps, runs, total, remaining, stalled, segmentLimitReached, feeds, ranks,
+      ...(stoppedForEarners?{stoppedForEarners}:{}),
       lanternPlan: summarizeLanternPlan(ctx, remaining, feeds, feeds.length - feeding.size, goals)};
   }
 
@@ -2663,7 +2799,34 @@ function createBondEngine() {
       complete: filled >= (target ?? 0) && !unmet.length && (!ctx.config.mustFinishAuto || autoSpent === sum(ctx.automatic) + ctx.unused)};
   }
 
+  function advancedRankCount(ctx, result, level) {
+    return ctx.people.filter((person, i)=>{
+      const mark=threshold(person,level);
+      return mark>person.points&&mark<=person.points+gained(ctx,result.remaining,i);
+    }).length;
+  }
+
+  function advancedScore(ctx,result) {
+    const level={ten:10,nine:9,fifteen:15}[ctx.config.advanced.goal];
+    if(level)return advancedRankCount(ctx,result,level);
+    return ctx.optimizeQuartz?planQuartz(ctx,result.remaining):result.total;
+  }
+
+  function advancedMissing(ctx,result) {
+    const missing=[];
+    for(const [id,level] of ctx.config.advanced?.required??[]){
+      const i=ctx.personById.get(id), p=ctx.people[i];
+      const gap=threshold(p,level)-p.points-gained(ctx,result.remaining,i);
+      if(gap>0)missing.push({id,name:p.name,gap,level});
+    }
+    return missing;
+  }
+
   function chooseLanternPlan(ctx, selected, budget, progress) {
+    const adv=ctx.config.advanced;
+    const fewer=adv&&adv.switching!=='normal'&&!ctx.orderedEnds;
+    const options=[];
+    const goalLevel={ten:10,nine:9,fifteen:15}[adv?.goal];
     const countMode = ctx.config.mode === 'lanterns';
     if (budget > 0 && ctx.config.autoLanternStrategy === 'bond15') {
       const groups = ctx.templates.map((template) => template.supportIndex >= 0
@@ -2681,6 +2844,10 @@ function createBondEngine() {
     const allocations = new Map();
     const deadline = Date.now() + 12000;
     function compare(a, b) {
+      if(adv?.required.size){
+        const must=sum(advancedMissing(b.ctx,b).map(x=>x.gap))-sum(advancedMissing(a.ctx,a).map(x=>x.gap));
+        if(must)return must;
+      }
       if (a.lanternPlan.complete !== b.lanternPlan.complete) return Number(a.lanternPlan.complete) - Number(b.lanternPlan.complete);
       const missing = (choice) => sum(choice.lanternPlan.unmet.map(({gap}) => gap));
       if (!a.lanternPlan.complete) {
@@ -2695,6 +2862,16 @@ function createBondEngine() {
         const rest = (choice) => sum(ctx.targets.map((goal, i) => Math.max(0, goal - gained(choice.ctx, choice.remaining, i))));
         const gap = rest(b) - rest(a);
         if (gap || !rest(a)) return gap || b.runs - a.runs || planCost(a) - planCost(b);
+      }
+      if(goalLevel){
+        const diff=advancedRankCount(a.ctx,a,goalLevel)-advancedRankCount(b.ctx,b,goalLevel)||
+          advancedRankCount(a.ctx,a,15)-advancedRankCount(b.ctx,b,15);
+        if(diff)return diff;
+      }
+      if(adv?.policy.size){
+        const preferred=r=>r.feeds.filter(f=>f.source==='auto'&&adv.policy.get(f.id)?.rule==='prefer').length;
+        const diff=preferred(a)-preferred(b);
+        if(diff)return diff;
       }
       const quartz = ctx.optimizeQuartz ? planQuartz(a.ctx, a.remaining) - planQuartz(b.ctx, b.remaining) : 0;
       return quartz || a.total - b.total || b.runs - a.runs || planCost(a) - planCost(b);
@@ -2714,6 +2891,9 @@ function createBondEngine() {
     function tryPlan(allocation, report, stop, block, focus, keep, pool) {
       const candidate = {...runLanternPlan(allocation, report, stop, block, focus, keep, pool), ctx: allocation};
       if (!best || compare(candidate, best) > 0) best = candidate;
+      if(fewer&&!candidate.stalled&&candidate.lanternPlan.complete&&!advancedMissing(allocation,candidate).length){
+        options.push({candidate,switches:countSwitches(candidate.steps),value:advancedScore(allocation,candidate)});
+      }
       return candidate;
     }
     for (const strategy of strategies) {
@@ -2786,6 +2966,15 @@ function createBondEngine() {
         tryPlan(best.ctx, report, Math.min(stop, Date.now() + 1600), block, undefined, 1, pool);
       }
     }
+    if(fewer&&adv.switching==='lazy'&&Date.now()<stop){
+      tryPlan(best.ctx,report,stop,160,undefined,adv.keep/100);
+    }
+    if(fewer&&best.lanternPlan.complete){
+      const floor=adv.floor=advancedScore(best.ctx,best)*adv.keep/100;
+      const eligible=options.filter(o=>o.value>=floor&&o.candidate.runs===best.runs);
+      eligible.sort((a,b)=>a.switches-b.switches||compare(b.candidate,a.candidate));
+      if(eligible.length&&eligible[0].switches<countSwitches(best.steps))best=eligible[0].candidate;
+    }
     const {ctx: allocated, ...result} = best;
     return {allocated, result};
   }
@@ -2819,6 +3008,7 @@ function createBondEngine() {
   }
 
   function plan(catalog, account, config, progress) {
+    if(config.advanced)config=advancedConfig(catalog,account,config);
     if (config.switchExtraRuns != null && !valid(config.switchExtraRuns)) {
       throw new Error('允许增加的局数须为非负整数。');
     }
@@ -2843,7 +3033,9 @@ function createBondEngine() {
       ctx.orderedEnds = counts.map(n => end += n);
       ctx.maxRuns = end;
     }
-    const lanternMode = !!ctx.orderedEnds || countMode || autoLanterns > 0 || manualLanterns.length > 0 || ctx.catchUpGoals.size > 0 || ctx.people.some((p) =>
+    const advanced=config.advanced;
+    const lanternMode = !!(advanced&&(advanced.required.size||advanced.minEarners||
+      ['nine','ten','fifteen'].includes(advanced.goal))) || !!ctx.orderedEnds || countMode || autoLanterns > 0 || manualLanterns.length > 0 || ctx.catchUpGoals.size > 0 || ctx.people.some((p) =>
       p.allowFixed15 && p.maxRank >= 10 && p.maxRank < 15 && valid(threshold(p, 15)));
     const bounds = lanternMode ? {} : objectiveBounds(ctx);
     const all = config.mode === 'all';
@@ -2888,6 +3080,25 @@ function createBondEngine() {
         }
       }
     }
+    if(advanced){
+      const missed=advancedMissing(ctx,result);
+      if(missed.length){
+        const details=missed.map(({name,level,gap})=>name+' 至 Lv.'+level+' 还差 '+gap+' 点').join('、');
+        throw new Error('未能满足必达目标，'+details+'。请检查局数、AP、编队限制和最低有效人数。');
+      }
+      if(advanced.minEarners&&!result.runs){
+        throw new Error('没有找到满足至少 '+advanced.minEarners+' 名自有从者获得有效羁绊的编队，请检查最低人数、站位和剩余上限。');
+      }
+      const notes=[...advanced.notes];
+      if(advanced.required.size)notes.push('已满足 '+advanced.required.size+' 位必达目标，所需梦火列入手动预算，实际使用须另行确认');
+      if(advanced.minEarners){
+        notes.push('每局至少 '+advanced.minEarners+' 人获得有效羁绊'+(result.runs<ctx.maxRuns?'，本次安排 '+result.runs+' 局':''));
+      }
+      if(['nine','ten'].includes(advanced.goal))notes.push('前 '+advanced.ratio+'% 局数优先冲 '+(advanced.goal==='ten'?10:9)+' 绊，其余优先冲 15 绊');
+      if(advanced.goal==='fifteen')notes.push('优先冲 15 绊');
+      if(advanced.switching!=='normal'&&!ctx.orderedEnds)notes.push('少换队候选至少保留常规候选主目标收益的 '+advanced.keep+'%');
+      advanced.note=notes.length?notes.join('。')+'。':'已按进阶规则规划。';
+    }
     if (ctx.quest.bond > 0 && !ctx.quest.noBattle && !result.steps.length) {
       const emptyGains = {next: result.remaining, gains: []};
       const fill = referenceTeam(ctx, result.remaining);
@@ -2907,13 +3118,21 @@ function createBondEngine() {
         eligible: ctx.eligible.filter(Boolean).length, shortfalls, lanterns: ctx.people.filter((p) => p.lantern).length,
         proven: Boolean((exactResult && !exactResult.noGoalWithinBudget || reachedBound(chosen)) && !ctx.unsupported.length && !ctx.missingThresholds.length),
         noGoalWithinBudget: Boolean(exactResult?.noGoalWithinBudget && !ctx.unsupported.length && !ctx.missingThresholds.length),
+        ...(advanced?{advancedNote:advanced.note}:{}),
         unsupported: ctx.unsupported, missingThresholds: ctx.missingThresholds, bounds};
+    }
+    function respectsAdvanced(candidate){
+      if(!advanced||!candidate)return true;
+      if(advancedMissing(ctx,candidate).length)return false;
+      if(advanced.floor!=null&&advancedScore(ctx,candidate)<advanced.floor)return false;
+      if(advanced.minEarners&&candidate.steps.some(row=>!enoughEarners(row,advanced.minEarners,config.multiplier)))return false;
+      return true;
     }
     function finishWithGrouping(chosen, exactResult, limit) {
       const finished = finish(chosen, exactResult, limit);
       if (config.forceGrouping) {
         const {status, candidate, losses} = forceGroupFormations(ctx, chosen);
-        const grouped = candidate && finish(candidate, null, limit);
+        const grouped = candidate && respectsAdvanced(candidate) ? finish(candidate, null, limit) : null;
         if (grouped) grouped.proven = false;
         finished.forceGrouping = {status, grouped, losses};
       }
@@ -2923,20 +3142,38 @@ function createBondEngine() {
       if (result.runs !== ctx.maxRuns) throw new Error('无法排满指定局数，请检查各队可获得羁绊的从者、梦火上限与 COST。');
       return finish(result, null, ctx.maxRuns);
     }
-    result.steps = groupRepeatedFormations(ctx, {...result, steps: alignFormations(ctx, result.steps)});
+    const aligned = {...result, steps: alignFormations(ctx, result.steps)};
+    const preserveOrder=advanced?.minEarners||['ten','nine'].includes(advanced?.goal);
+    result.steps = preserveOrder ? aligned.steps : groupRepeatedFormations(ctx, aligned);
+    // Keep the original (including exact) search as the reference for non-lantern plans.
+    if(advanced&&advanced.switching!=='normal'&&!lanternMode){
+      advanced.floor=advancedScore(ctx,result)*advanced.keep/100;
+      const deadline=Date.now()+2000;
+      const blocks=advanced.switching==='lazy'?[160,60,15,6]:[10,30,5];
+      for(const block of blocks){
+        if(!countSwitches(result.steps)||Date.now()>=deadline)break;
+        const candidate=greedy(ctx,null,{block,keep:advanced.keep/100,deadline});
+        if(!candidate||candidate.runs!==result.runs||!respectsAdvanced(candidate))continue;
+        candidate.steps=alignFormations(ctx,candidate.steps);
+        if(countSwitches(candidate.steps)<countSwitches(result.steps)){
+          result=candidate;
+          checked=null;
+        }
+      }
+    }
     const output = finishWithGrouping(result, checked);
     if (config.switchExtraRuns != null) {
       const search = lanternMode ? lanternSwitchSearch(ctx, result, config.switchExtraRuns, progress)
         : fewerSwitches(ctx, result, config.switchExtraRuns, progress);
       const alternative = search.alternative;
-      if (alternative) alternative.steps = groupRepeatedFormations(ctx, alternative);
-      output.switchSearch = {...search, alternative: alternative ? finishWithGrouping(alternative, null, search.ceiling) : null};
+      if (alternative&&!preserveOrder) alternative.steps = groupRepeatedFormations(ctx, alternative);
+      output.switchSearch = {...search, alternative: alternative&&respectsAdvanced(alternative) ? finishWithGrouping(alternative, null, search.ceiling) : null};
     }
     return output;
   }
 
   return {readCapture, readCaptureText, plan, groupCEs, canDeploy, manualFormChoices, unlockedForms, costumeReleasedInCn, isSelectableCE,
-    ceEffectsForQuest, otherCEs, servantRarity};
+    ceEffectsForQuest, otherCEs, servantRarity, bondQuartz};
 }
 
 if (typeof module !== 'undefined') module.exports = createBondEngine;

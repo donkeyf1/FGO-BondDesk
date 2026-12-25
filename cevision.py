@@ -388,6 +388,26 @@ class ExistingCard:
         return hits[0] if len(hits)==1 else None
 
 
+@lru_cache(maxsize=1)
+def _grand_blank_ref():
+    return np.load(Path(__file__).with_name('grand_empty.npy'),allow_pickle=False)
+
+
+def reward_placeholder(card):
+    # 确认页的空报酬栏透出从者立绘，不能按弹窗整块像素或通常礼装空栏识别。
+    # 只在已判明是冠位报酬轮显时调用。字样左右两半、中央菱形和亮度同时核验。
+    if card is None or card.shape!=(85,188,3) or _warning(card) or _star(card):return False
+    thumb=cv2.resize(card,(94,42),interpolation=cv2.INTER_AREA)
+    actual=cv2.cvtColor(thumb,cv2.COLOR_BGR2GRAY)
+    ref=cv2.cvtColor(_grand_blank_ref(),cv2.COLOR_BGR2GRAY)
+    if actual.mean()>=130 or actual[14:29,13:80].std()<30:return False
+    # 文字和菱形上下两端分开判断，避免轮显过渡时文字尚在、下张卡面已经出现。
+    for roi,cutoff in ((np.s_[14:29,13:46],.91),(np.s_[14:29,47:80],.91),
+                       (np.s_[4:39,34:60],.91),(np.s_[5:15,36:58],.60),(np.s_[28:39,36:58],.60)):
+        if cv2.matchTemplate(actual[roi],ref[roi],_NCC)[0,0]<cutoff:return False
+    return True
+
+
 def _inspect_card(card, slot):
     result = dict(slot=slot, recognized=False, empty=False, name="", id="",
                   score=0., margin=0., mlb=None)
@@ -436,7 +456,7 @@ def inspect_grand(data: bytes) -> dict:
     grand = _inspect_card(frame[268:353, 796:984] if dialog else None, 3)
     if dialog and not grand['recognized'] and not grand.get('conflict'):
         # 冠位的空栏中央还有“报酬提升礼装”字样，不能使用通常栏空位阈值。
-        ref=np.load(Path(__file__).with_name('grand_empty.npy'),allow_pickle=False)
+        ref=_grand_blank_ref()
         actual=cv2.resize(frame[268:353,796:984],(94,42),interpolation=cv2.INTER_AREA)
         score=float(cv2.matchTemplate(actual,ref,_NCC)[0,0])
         if score>.94 and cv2.absdiff(actual,ref).mean()<8:
