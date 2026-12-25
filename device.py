@@ -205,11 +205,13 @@ class Device:
         _,old,page=frame
         _,a,now=self.peek()
         require(page and page==now, '页面发生了变化，已中止。')
-        if now in HOME:
+        if now=='arrange':
+            require(save and not drag and where==(1159,668),'调位页只能核验后保存。')
+        if now in HOME or now=='arrange':
             a=self.stable_home(old,a,now)
         x,y=where
         if save:
-            require(now=='edit' and (x,y)==(1159,668) and not matches(a,'confirm'),
+            require(now in ('edit','arrange') and (x,y)==(1159,668) and not matches(a,'confirm'),
                     '无法确认编制页的「决定」，未点击。')
             require(cv2.absdiff(a[648:699,1101:1237],old[648:699,1101:1237]).mean()<3,
                     '保存按钮变化，未点击。')
@@ -231,7 +233,7 @@ class Device:
                 require(hit and abs(hit[0]-x)<=2 and abs(hit[1]-y)<=2,'目标从者位置变化，未点击。')
             elif not drag:
                 require(where==(87,40),'未核对待选从者。')
-        elif now not in HOME:
+        elif now not in HOME and now!='arrange':
             roi=np.s_[185:620,230:1040]
             require((cv2.absdiff(a[roi],old[roi]).max(axis=2)>40).mean()<.036,
                     '卡面或列表仍在移动，请等画面稳定再操作。')
@@ -252,6 +254,36 @@ class Device:
             self.run('shell','input','tap',x,y)
         time.sleep(delay)
         return self.wait(expect)
+
+    def reorder(self,frame,ids,swaps):
+        """仅在配置变更页拖动自有卡面。先验完整序列，逐步核实后只保存一次。"""
+        require(frame[2]=='confirm' and self.support in range(1,7) and swaps
+                and all(type(n) is int and n in range(1,7) and n in self.mutable and n!=self.support
+                        for pair in swaps for n in pair)
+                and all(i!=j for i,j in swaps),'调位涉及助战或受保护的站位，未操作。')
+        expected=list(ids)
+        def check(f):
+            require(roster(f[1],self.support,self.own_only)==expected,
+                    '调位时队伍与预期不符，已停止。请核对配置和助战位置。')
+        check(frame)
+        page=self.act(frame,(222,675),('arrange',),delay=.85)
+        for src,dst in swaps:
+            check(page)
+            self.guard()
+            _,a,now=self.peek()
+            require(now=='arrange','已离开配置变更页，未拖动。')
+            a=self.stable_home(page[1],a,now)
+            check((None,a,now))
+            self.log(f'自动调位 · 第 {src} 位 ↔ 第 {dst} 位。')
+            self.run('shell','input','swipe',CENTERS[src-1],284,CENTERS[dst-1],284,670)
+            expected[src-1],expected[dst-1]=expected[dst-1],expected[src-1]
+            time.sleep(.9)
+            page=self.wait(('arrange',))
+        check(page)
+        final=self.act(page,(1159,668),('confirm',),save=True,delay=1.65)
+        check(final)
+        self.log('调位后已核对六个站位，重新读取随从者移动的礼装。')
+        return final,expected
 
     def servant(self,frame,slot,sid):
         require(frame[2] in HOME and type(slot) is int and slot in self.mutable and slot in range(1,7)

@@ -149,7 +149,7 @@ def detect_frame(frame: np.ndarray) -> dict:
             or abs(frame.shape[1] / frame.shape[0] - 16/9) > .025):
         return _reply("unknown", "需要完整的 16∶9 横屏画面")
     from apguard import panel
-    if panel(frame) in ('list','confirm'):
+    if panel(frame) in ('list','confirm','amount'):
         return _reply("ap","出现行动力回复窗口",1.)
     try:
         templates = _templates(MAA)

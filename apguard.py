@@ -15,6 +15,9 @@ def panel(a):
     def hit(key,x,y):
         t=REF[key]
         return search(a,(x-4,y-4,x+t.shape[1]+4,y+t.shape[0]+4),t)[0]>.9
+    if hit('apAmountHeader',499,48):
+        if hit('apAmountCancel',379,557) and hit('apAmountDecide',778,557):return 'amount'
+        return 'header'
     if not hit('recoverHeader',535,37):return ''
     if hit('apCancel',380,537) and hit('apDecide',780,537):return 'confirm'
     if hit('apClose',572,591):return 'list'
@@ -93,10 +96,19 @@ def _stock_changed(before,after):
     return (cv2.absdiff(crop,after[y:y+h,x:x+w])>70).sum()>35
 
 
+def _single(a,apple):
+    from navigation import REF,search
+    return (_icon(a,137)==apple and search(a,(734,349,796,392),REF['apOne'])[0]>.93
+            and any(search(a,(398,276,448,326),REF['apMin_'+k])[0]>.9 for k in ('copper','silver')))
+
+
 def _same(a,b,kind):
     if panel(b)!=kind:return False
     # 确认框来自本次选中的果实，复查标题及两个按钮即可，不比较 AP 数字或正文。
     if kind=='confirm':return True
+    if kind=='amount':
+        apple=_icon(a,137)
+        return apple in FRUIT and _single(a,apple) and _single(b,apple)
     diff=cv2.absdiff(a[112:568,300:973],b[112:568,300:973])
     return diff.mean()<4 and (diff.max(axis=2)>40).mean()<.004
 
@@ -143,9 +155,12 @@ def replenish(dev,a,cost,previous=None):
         time.sleep(.35)
         require(not dev.cancelled(),'已请求暂停。')
         b=dev.snap()[1]
-        if panel(b)=='confirm':break
+        kind=panel(b)
+        if kind in ('confirm','amount'):break
     else:raise RuntimeError('未出现补给确认框，可能库存不足，不重复选择。'+STOP)
-    _press(dev,b,apple,'confirm','tap',840,564)
+    if kind=='amount':
+        require(_single(b,apple),'果实种类或使用数量未核实为指定果实 1 个，未确认。'+STOP)
+    _press(dev,b,apple,kind,'tap',840,582 if kind=='amount' else 564)
     dev.log(f'已按 BBC 设置点击「决定」使用{FRUIT[apple]}，等待游戏返回，不重复确认。')
     time.sleep(1.4)
     return Submitted(apple,1 if previous is None else previous.count+1,stock)

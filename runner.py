@@ -198,45 +198,37 @@ def validate_range(bundle,cfg,first,last):
     return preview[0]['locked'],sync
 
 
-def _resolve(slots, locked, support, ids, *,custom=False,switch=False):
-    """保持所有固定槽位。无法直接替换时只对允许轮换的位置重排。"""
-    for i, sid in locked.items():
-        require((switch and i!=support-1) or ids[i] == sid, f'游戏内第 {i+1} 位与 BBC 当前固定角色不符，已停止。')
-    mutable = [i for i in range(6) if i not in locked]
-    planned = [s['id'] for s in slots]
-    planned[support - 1] = ids[support - 1]
-    # 已绑定脚本时，允许更换与目标主力不符的自有从者，但不可重排脚本所需位置。
-    if switch and replacements(ids,planned,[i for i in range(6) if i!=support-1],support) is not None:
-        return planned
-    # 普通的先出后进顺序优先。只在纯位置互换导致死循环时调整轮换位顺序。
-    if replacements(ids, planned, mutable, support) is None:
-        original_front=set(planned[:3])
-        remaining = [slots[i] for i in mutable]
-        for i in mutable:
-            s = next((s for s in remaining if s['id'] == ids[i]), None)
-            slots[i] = s
-            if s:
-                remaining.remove(s)
-        for i in mutable:
-            slots[i] = slots[i] or remaining.pop(0)
-            planned[i] = slots[i]['id']
-        require(not custom or original_front==set(planned[:3]),
-                '需要将队内已有从者在前后排互换。请先手动调位再继续，避免改变前排羁绊。')
+def _resolve(slots, locked, support, ids, *,switch=False):
+    """保持规划及脚本的站位，不在后台重排前后排或礼装。"""
+    for i,sid in locked.items():
+        require((switch and i!=support-1) or ids[i]==sid,
+                f'游戏内第 {i+1} 位与 BBC 当前固定角色不符，已停止。')
+    planned=[s['id'] for s in slots]
+    planned[support-1]=ids[support-1]
     return planned
 
 
-def replacements(current, target, mutable, support):
-    cur = current[:]
-    order = []
-    while cur != target:
-        occupied = cur[:support-1] + cur[support:]
-        i = next((i for i in sorted(mutable, reverse=True)
-                  if cur[i] != target[i] and target[i] not in occupied), None)
-        if i is None:
-            return None
-        order.append((i + 1, target[i]))
-        cur[i] = target[i]
-    return order
+def position_plan(ids,target,mutable,support):
+    """先把队内已有从者归位（含循环交换），再从列表换入缺少的从者。站位从 1 开始。"""
+    free=sorted(set(mutable))
+    require(len(ids)==len(target)==6 and support in range(1,7) and support not in free
+            and all(n in range(1,7) for n in free)
+            and all(ids[i]==target[i] for i in range(6) if i+1 not in free),
+            '调位会改变助战或受保护的站位，未操作。')
+    for row in (ids,target):
+        own=row[:support-1]+row[support:]
+        require(all(own) and len(set(own))==5,'调位需要五位可唯一核实的自有从者。')
+    cur=list(ids)
+    swaps=[]
+    for dst in free:
+        sid=target[dst-1]
+        if cur[dst-1]==sid:continue
+        src=next((n for n in free if cur[n-1]==sid),None)
+        if src is None:continue
+        swaps.append((src,dst))
+        cur[src-1],cur[dst-1]=cur[dst-1],cur[src-1]
+    changes=[(n,target[n-1]) for n in reversed(free) if cur[n-1]!=target[n-1]]
+    return swaps,changes
 
 
 def _crowns(a):
@@ -704,9 +696,14 @@ def prepare(step, config, log, cancelled, apply=True):
     dev.guard()
     initial = dev.wait(('confirm',), 3)
     ids = roster(initial[1], support,dev.own_only)
-    target = _resolve(slots, locked, support, ids,custom=switch or step.get("_fixed") is not None,switch=switch)
-    changes = replacements(ids, target, [n-1 for n in dev.mutable], support)
-    require(changes is not None, '队内从者需要手动调整位置。')
+    target = _resolve(slots, locked, support, ids,switch=switch)
+    swaps,changes=position_plan(ids,target,dev.mutable,support)
+    for i,(src,dst) in enumerate(swaps,1):
+        log(f'调位计划 {i}/{len(swaps)} · 将「{slots[dst-1]["name"]}」从第 {src} 位调到第 {dst} 位。')
+    if apply:
+        for _,sid in changes:faces(sid)
+        if swaps:
+            initial,ids=dev.reorder(initial,ids,swaps)
     log(f'已核对本段固定位置，保留第 {support} 位助战，正在核对自有礼装。' if dev.own_only
         else f'已核对 BBC 固定位置及第 {support} 位助战，正在核对礼装。')
     def check_grand(seen,actual):
@@ -727,15 +724,13 @@ def prepare(step, config, log, cancelled, apply=True):
     same = ids == target and current == desired and not any(isinstance(v,Conflict) for v in current.values())
     if same:require_clear(current)
     if ids==target and not step.get('_forms_ok'):paladin.verify(frame[1],slots,ce.MAA)
-    changed = False
+    changed = bool(apply and swaps)
     require(not cancelled(), '已停止。')
     if not apply:
         for key,value in current.items():
             if isinstance(value,Conflict):log(f'{label(key)}存在冲突。只读检查未卸除，换队时将先卸下再补装。')
             if value is REMOVE:log(f'{label(key)}无法核验。只读检查未卸除，换队时将先卸下再按方案补装。')
     if apply and not same:
-        for slot, sid in changes:
-            faces(sid)
         # 固定位置不可能在换人后凭空获得冠位资格，提前拦截。
         require(all(not s['grand'] or n in crowns or ids[n-1] != target[n-1]
                     for n, s in enumerate(slots, 1)),

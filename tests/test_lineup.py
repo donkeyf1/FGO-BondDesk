@@ -131,8 +131,10 @@ class Teams(TestCase):
 
     def test_never_silently_swap_rows(self):
         slots,locked,s=runner.targets(row(1),cfg())
-        with self.assertRaisesRegex(RuntimeError,'前后排'):
-            runner._resolve(slots,locked,s,['@support','2','4','3','5','6'],custom=True)
+        ids=['@support','2','4','3','5','6']
+        target=runner._resolve(slots,locked,s,ids)
+        self.assertEqual(target,['@support','2','3','4','5','6'])
+        self.assertEqual(runner.position_plan(ids,target,[3,4,5,6],s),([(4,3)],[]))
 
     def test_temporary_restores_on_error(self):
         prev=cfg()
@@ -271,3 +273,74 @@ class Teams(TestCase):
         self.assertEqual(history,[(['@support','2','3','4','5','6'],[6,5,4,3]),(['@support','2','7','8','9','10'],[6,5,4,3])])
         self.assertEqual(active,initial)
         self.assertEqual(engine.resume_info(b)['state'],'done')
+
+class Reorder(TestCase):
+    def test_every_permutation_and_partial_replacements(self):
+        from itertools import permutations
+        for support in range(1,7):
+            ids=list('abcde')
+            ids.insert(support-1,'a') # 助战与自有从者同名
+            free=[i for i in range(1,7) if i!=support]
+            for own in permutations('abcdef',5):
+                target=list(own)
+                target.insert(support-1,'a')
+                swaps,changes=runner.position_plan(ids,target,free,support)
+                cur=ids[:]
+                for src,dst in swaps:
+                    self.assertIn(src,free)
+                    self.assertIn(dst,free)
+                    cur[src-1],cur[dst-1]=cur[dst-1],cur[src-1]
+                for dst,sid in changes:
+                    self.assertIn(dst,free)
+                    self.assertNotIn(sid,[cur[i-1] for i in free])
+                    cur[dst-1]=sid
+                self.assertEqual(cur,target)
+                self.assertEqual(len(changes),int('f' in target))
+
+    def test_guard_positions(self):
+        ids=list('abcdef')
+        for free in ([2,3,4,6],[1,2,3,4,5,6]):
+            with self.assertRaises(RuntimeError):runner.position_plan(ids,list('aecdbf'),free,1)
+        d=device.Device(Mock(),lambda:False)
+        d.support=1
+        d.mutable=(2,3,4,6)
+        d.act=Mock()
+        for swaps in ([(1,3)],[(2,4),(5,6)],[(3,3)]):
+            with self.assertRaises(RuntimeError):d.reorder((None,None,'confirm'),ids,swaps)
+        d.act.assert_not_called()
+
+    def test_wrong_drag_not_saved(self):
+        d=device.Device(Mock(),lambda:False)
+        d.support=1
+        d.mutable=(2,3,4,5,6)
+        ids=list('abcdef')
+        frame=(None,None,'arrange')
+        d.guard=d.run=Mock()
+        d.peek=d.wait=d.act=Mock(return_value=frame)
+        d.stable_home=Mock()
+        with patch('device.roster',return_value=ids),patch('device.time.sleep'),self.assertRaisesRegex(RuntimeError,'不符'):
+            d.reorder((None,None,'confirm'),ids,[(5,2)])
+        self.assertFalse(any(c.kwargs.get('save') for c in d.act.call_args_list))
+
+    def test_switch_cycle_rechecks_moved_cards_and_readonly_never_drags(self):
+        before=['@support','2','3','4','5','6']
+        after=['@support','5','3','2','4','6']
+        step=row(8,(0,5,3,2,4,6))
+        step['_switch']=True
+        slots=step['slots']
+        cards={(n,'ce'):'' for n in range(2,7)}
+        for apply in (False,True):
+            d=Mock()
+            d.wait.return_value=(None,'before','confirm')
+            d.reorder.return_value=((None,'after','confirm'),after)
+            with patch.object(runner,'Device',return_value=d),patch.object(runner,'roster',return_value=before), \
+                 patch.object(runner,'targets',return_value=(slots,{0:'@support',1:'5'},1)), \
+                 patch.object(runner,'read_cards',side_effect=lambda dev,frame,ids,s:(frame,cards,set())) as read:
+                result=runner.prepare(step,cfg(),Mock(),lambda:False,apply)
+                self.assertEqual(result['changed'],apply)
+                self.assertEqual(result['same'],apply)
+                self.assertEqual(read.call_args.args[2],after if apply else before)
+                self.assertEqual(read.call_args.args[1][1],'after' if apply else 'before')
+                if apply:d.reorder.assert_called_once_with(d.wait.return_value,before,[(5,2),(5,4)])
+                else:d.reorder.assert_not_called()
+                d.servant.assert_not_called()

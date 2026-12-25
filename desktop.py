@@ -195,7 +195,7 @@ def selfcheck():
         info=cfg.status(scan=False)
         assert not info['comm'] and not info['ocr'] and not any(x['ok'] for x in info['items'].values())
     assert all((cfg.WEB/f).is_file() for f in STATIC)
-    assert len(cevision._gallery(cfg.WEB,119))>1 and len(device.anchors())>=5
+    assert len(cevision._gallery(cfg.WEB,119))>1 and {'confirm','edit','sv','ce','reward','dialog','arrange'}<=device.anchors().keys()
     # 安装包也要验证无截图时的恢复路径，使用合成像素，不执行 adb。
     import frameio,struct
     test=numpy.full((720,1280,3),[11,33,88],dtype=numpy.uint8)
@@ -213,7 +213,8 @@ def selfcheck():
     assert emulators.serial('localhost:7555')=='127.0.0.1:7555' and components.TAG and bbc_assist.CURRENT
     assert 'export-check' in (cfg.WEB/'index.html').read_text('utf-8')
     assert 'quest' not in navigation.REF
-    assert {'recoverHeader','apClose','apCancel','apDecide','apRow','apGold','apSilver'}<=navigation.REF.keys()
+    assert {'recoverHeader','apClose','apCancel','apDecide','apRow','apGold','apSilver',
+            'apAmountHeader','apAmountCancel','apAmountDecide','apOne','apMin_copper','apMin_silver'}<=navigation.REF.keys()
     assert questguard.same_marker(((881,211),245),((881,211),247))
     assert not questguard.same_marker(((881,211),245),((881,310),247))
     try:check_server=App(0)

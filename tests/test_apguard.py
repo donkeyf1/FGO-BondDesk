@@ -212,3 +212,35 @@ class Refill(TestCase):
         with patch.object(ap,'_icon',return_value='silver'),self.assertRaisesRegex(RuntimeError,'重复'):
             ap._find(self.a,'silver')
         self.dev.run.assert_not_called()
+
+    def test_quantity_dialog(self):
+        import cv2
+        def popup(k):
+            a=np.zeros_like(self.a)
+            for key,x,y in [('apAmountHeader',499,48),('apAmountCancel',379,557),
+                            ('apAmountDecide',778,557),('apOne',739,354),('apMin_copper',402,280)]:
+                t=nav.REF[key]
+                a[y:y+len(t),x:x+len(t[0])]=t
+            t=cv2.resize(nav.REF['fruit_'+k],None,fx=3,fy=3)
+            a[112:112+len(t),318:318+len(t[0])]=t
+            return a
+        for k in ('blue','silver','copper'):
+            self.dev.refill_apple=k
+            self.settings.return_value={'apple_type':k}
+            good=popup(k)
+            self.assertEqual(nav.rv.detect_frame(good)['kind'],'ap')
+            moved=good.copy()
+            moved[275:325,400:445]=0
+            changed=good.copy()
+            changed[350:390,735:795]=0
+            with patch.object(ap,'_find',return_value=294):
+                for first,last in [(popup('stone'),good),(good,moved),(good,changed),(good,popup('gold'))]:
+                    self.dev.run.reset_mock()
+                    self.frames(self.a,first,last)
+                    with self.assertRaises(RuntimeError):ap.replenish(self.dev,self.a,40)
+                    self.dev.run.assert_called_once_with('shell','input','tap',610,322)
+                self.dev.run.reset_mock()
+                self.frames(self.a,good,good)
+                self.assertEqual(ap.replenish(self.dev,self.a,40).count,1)
+                self.assertEqual(self.dev.run.call_args_list,[
+                    call('shell','input','tap',610,322),call('shell','input','tap',840,582)])

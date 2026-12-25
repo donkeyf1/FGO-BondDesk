@@ -72,7 +72,7 @@
 </section>
 <dialog class="desk-dialog" id="desk-about" aria-labelledby="desk-about-title">
   <div class="desk-dialog-head"><h2 id="desk-about-title">关于羁绊手帐</h2><button type="button" class="desk-close" id="about-close" aria-label="关闭关于">×</button></div>
-  <p class="note">FGO Bond Desk · Windows x64 · 1.0.0</p>
+  <p class="note">FGO Bond Desk · Windows x64 · 1.0.1</p>
   <div class="desk-safety">
     <strong>桌面版开发与维护 · <span id="author-name">donkey</span></strong>
     <p><a id="author-video" href="https://www.bilibili.com/video/BV1ZCStznEpG/" target="_blank" rel="noopener noreferrer">在 B 站观看使用教程 ↗</a></p>
@@ -128,7 +128,7 @@
   </div>
   <p class="note" id="desk-error" role="status"></p>
   <div class="desk-dialog-head"><button type="button" id="desk-forget" class="desk-link">清除本机账号缓存</button><button type="button" class="primary" id="desk-save">完成</button></div>
-  <p class="desk-foot">羁绊手帐 · Windows 正式版 1.0.0 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
+  <p class="desk-foot">羁绊手帐 · Windows 正式版 1.0.1 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
 </dialog>
 <dialog class="desk-dialog" id="desk-picker" aria-labelledby="pick-title">
   <div class="desk-dialog-head"><h2 id="pick-title">选择历史数据</h2><button type="button" id="pick-close" class="desk-close" aria-label="关闭">×</button></div>
@@ -351,7 +351,7 @@
   <div class="rotation-sub">
     <div class="rotation-row"><strong>编队核对</strong><label class="check"><input type="checkbox" id="rot-own" aria-describedby="rot-own-note" checked>仅核对自有编队</label></div>
     <p class="note" id="rot-own-note">跳过助战从者和礼装核对。请自行确认助战适合 BBC 脚本。</p>
-    <p class="note">换队时优先直接转移已装备的自有礼装。不能确认转移对象或发生冲突时，按方案卸下重装。保留助战和牵绊礼装。</p>
+    <p class="note">换队时先自动调整队内站位，再换入缺少的从者。核对站位后优先直接转移礼装，转移失败时按方案卸下重装。保留助战和牵绊礼装。</p>
     <details id="rot-scripts">
       <summary>按编队切换 BBC 脚本<span id="rot-script-count" class="note"></span></summary>
       <div class="rotation-row"><p class="note">读取已选 BBC 目录下的 settings。编队可重复使用同一份脚本。</p>
