@@ -63,7 +63,7 @@ def similar(img, name, limit=12):
 def button(a, kind):
     for active, name in ((True,'on'),(False,'off')):
         key = name if kind=='sv' else 'ce'+name
-        if similar(region(a,921,106,key), key, 16):
+        if near(a,921,106,key,3,16) is not None:
             return active
     return None
 
@@ -72,30 +72,52 @@ def glyph(a):
     return cv2.threshold(cv2.cvtColor(a, cv2.COLOR_BGR2GRAY),163,255,cv2.THRESH_BINARY)[1]
 
 
-def text_at(a, x, y, name):
-    piece = glyph(region(a,x,y,name))
-    return cv2.matchTemplate(piece,REF[name],cv2.TM_CCOEFF_NORMED)[0,0]>.91
+def near(a,x,y,name,radius=3,limit=None):
+    tpl=REF[name]
+    h,w=tpl.shape[:2]
+    cut=a[y-radius:y+h+radius,x-radius:x+w+radius]
+    if cut.shape[:2]!=(h+radius*2,w+radius*2):return None
+    patch=glyph(cut) if limit is None else cut
+    _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(patch,tpl,cv2.TM_CCOEFF_NORMED))
+    if score<(.90 if limit is None else .89):return None
+    if limit is not None and cv2.absdiff(patch[v:v+h,u:u+w],tpl).mean()>=limit:return None
+    return u-radius,v-radius
+
+
+def aligned(*points):
+    if any(p is None for p in points):return False
+    return all(max(axis)-min(axis)<=2 for axis in zip(*points))
 
 
 def dialog(a):
-    return (text_at(a,569,47,'header') and similar(region(a,990,614,'decide'),'decide')
-            and similar(region(a,129,614,'reset'),'reset'))
+    return aligned(near(a,569,47,'header'),near(a,990,614,'decide',3,13),
+                   near(a,129,614,'reset',3,13))
+
+
+def offset(a):
+    # The viewport can move independently of the title, buttons and thumb.
+    rare=near(a,587,116,'rare',9)
+    cls=near(a,606,272,'svclass',9)
+    if not aligned(rare,cls) or near(a,1125,113,'top',5,18) is None:return None
+    return cls
 
 
 def at_top(a):
-    return (text_at(a,587,116,'rare') and text_at(a,606,272,'svclass')
-            and similar(region(a,1125,113,'top'),'top',18))
+    return offset(a) is not None
 
 
 def selected(a):
-    check(at_top(a), '未识别稀有度和职阶分组，已停在筛选设定。')
-    result = set()
+    shift=offset(a)
+    check(shift is not None,'筛选分组未稳定。')
+    dx,dy=shift
+    result=set()
     for i,(x,y) in enumerate(CELLS):
-        sample = a[y-17:y+17,x-72:x-42]
-        light = sample.min(axis=2).mean()
+        x+=dx
+        y+=dy
+        sample=a[y-17:y+17,x-72:x-42]
+        light=sample.min(axis=2).mean()
         check(light>174 or (light<105 and sample[:,:,0].mean()>128), '筛选按钮状态不明确。')
-        if light>174:
-            result.add(i)
+        if light>174:result.add(i)
     return result
 
 
@@ -161,23 +183,46 @@ class Menu:
         return page
 
 
-def servants(dev, page, sid, use_stars=True):
-    desired, desc = options(sid,use_stars)
+def stable(menu,expected):
+    for _ in range(4):
+        old=offset(menu.a)
+        menu.refresh(.10)
+        if not aligned(old,offset(menu.a)):continue
+        try:
+            if selected(menu.a)==expected:return True
+        except RuntimeError:pass
+    return False
+
+
+def no_filter(menu):
+    # Never tap an inferred class button. Reset and confirm only inside the
+    # verified dialog, then independently check the list's inactive indicator.
+    menu.dev.log('分组位置或选中状态不稳定，清除筛选后在完整列表核对卡面。')
+    menu.dev.guard()
+    menu.refresh(.1)
+    menu.tap((222,635))
+    menu.dev.unfiltered=True
+    return menu.apply(False,lambda a: not at_top(a) or not selected(a))
+
+
+def servants(dev,page,sid,use_stars=True):
+    desired,desc=options(sid,use_stars)
+    dev.unfiltered=False
     dev.log('从者筛选 · '+desc)
-    menu = Menu(dev,page)
-    if menu.active:
-        menu.tap((222,635))
+    menu=Menu(dev,page)
+    if menu.active:menu.tap((222,635))
     for _ in range(6):
-        if at_top(menu.a):
-            break
+        if at_top(menu.a):break
         menu.scroll(True)
-    check(not selected(menu.a), '未能重置从者筛选。')
-    applied = set()
+    applied=set()
     for i in sorted(desired):
-        menu.tap(CELLS[i])
+        if not stable(menu,applied):return no_filter(menu)
+        x,y=CELLS[i]
+        dx,dy=offset(menu.a)
+        menu.tap((x+dx,y+dy))
         applied.add(i)
-        check(selected(menu.a)==applied, '职阶或稀有度没有正确选中，已停止。')
-    return menu.apply(bool(desired), lambda a: selected(a)==desired)
+    if not stable(menu,desired):return no_filter(menu)
+    return menu.apply(bool(desired),lambda a: at_top(a) and selected(a)==desired)
 
 
 def equips(dev,page):

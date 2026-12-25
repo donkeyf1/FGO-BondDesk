@@ -65,7 +65,7 @@
 </section>
 <dialog class="desk-dialog" id="desk-about" aria-labelledby="desk-about-title">
   <div class="desk-dialog-head"><h2 id="desk-about-title">关于羁绊手帐</h2><button type="button" class="desk-close" id="about-close" aria-label="关闭关于">×</button></div>
-  <p class="note">FGO Bond Desk · Windows x64 · 1.0.0-beta.19</p>
+  <p class="note">FGO Bond Desk · Windows x64 · 1.0.0-beta.28</p>
   <div class="desk-safety">
     <strong>桌面版开发与维护 · <span id="author-name">donkey</span></strong>
     <p><a id="author-video" href="https://www.bilibili.com/video/BV1ZCStznEpG/" target="_blank" rel="noopener noreferrer">在 B 站观看使用教程 ↗</a></p>
@@ -75,32 +75,47 @@
 </dialog>
 <dialog class="desk-dialog" id="desk-options" aria-labelledby="opt-title">
   <div class="desk-dialog-head"><h2 id="opt-title">应用设置</h2><button type="button" class="desk-close" id="desk-close" aria-label="关闭">×</button></div>
-  <p class="note">使用羁绊规划无需配置模拟器。自动周回需要先关联本机的 MaaFgo 和 MuMu。</p>
+  <p class="note">只规划队伍可以跳过以下设置。自动周回请依次检查三项。首次启动助战版需约 400 MB。</p>
   <div class="desk-setting">
     <div><strong>登录数据目录</strong><p id="settings-folder">未设置</p></div>
     <div class="desk-actions"><button type="button" id="remove-folder">断开</button><button type="button" id="select-folder">选择目录</button></div>
   </div>
   <div class="desk-setting">
-    <div><strong>MaaFgo</strong><p id="settings-maa">选择包含 BBchannel 和 resource 的目录</p></div>
-    <button type="button" id="select-maa">选择目录</button>
+    <div><strong><span class="setup-step" id="step-bbc">1</span>BBC 程序</strong><p id="settings-bbc">支持独立版和 MXU 中的 BBchannel。</p></div>
+    <button type="button" id="select-bbc">选择 BBC 目录</button>
   </div>
-    <div class="desk-setting">
-    <div><strong id="bbc-title">BBC 选择助战</strong><p id="bbc-note" role="status">关联自己的 MaaFgo MXU 目录，保存脚本并退出 BBC（含托盘）。首次启动自动创建独立副本，约需 400 MB。两个版本共用脚本和设置。</p></div>
-      <button type="button" id="launch-bbc">启动 BBC 助战版</button>
-    </div>
   <div class="desk-setting">
-    <div><strong>MuMu 调试桥</strong><p id="settings-adb">自动查找运行中的 MuMu</p></div>
+    <div><strong><span class="setup-step" id="step-resources">2</span>识别与通信组件</strong><p id="settings-maa">已有 MXU 可选目录。独立版可获取官方资源。</p></div>
+    <div class="desk-actions"><button type="button" id="select-maa">选 MXU 目录</button><button type="button" id="install-kit">获取资源</button></div>
+  </div>
+  <div id="kit-panel">
+    <div class="desk-actions"><button type="button" class="desk-link" id="select-archive">离线导入 ZIP</button>
+      <a href="https://github.com/xlxyvergil/MaaFgo/releases/tag/v2.0.66" target="_blank" rel="noopener noreferrer">官方原包 ↗</a>
+      <span>v2.0.66 · Windows x64 MXU · 492 MB</span></div>
+    <div class="desk-actions" id="kit-progress" hidden><progress max="100" value="0" id="kit-bar"></progress><button type="button" id="kit-stop" class="desk-link">取消</button></div>
+    <p id="kit-message" role="status"></p>
+  </div>
+  <div class="desk-setting">
+    <div><strong><span class="setup-step" id="step-adb">3</span>模拟器 ADB</strong><p id="settings-adb">自动查找运行中的 MuMu 和雷电。</p></div>
     <button type="button" id="select-adb">手动指定</button>
   </div>
   <div class="desk-setting">
     <div><strong>模拟器地址</strong><p id="device-note">国服 · 1280 × 720 横屏</p><label><input type="checkbox" id="auto-device" checked> 自动识别设备</label></div>
-    <input type="text" id="settings-device" spellcheck="false" placeholder="127.0.0.1:16384" aria-label="模拟器地址">
+    <input type="text" id="settings-device" spellcheck="false" placeholder="自动识别 / emulator-5554" aria-label="模拟器地址">
+  </div>
+  <div class="desk-setting">
+    <div><strong id="bbc-title">BBC 助战联动</strong><p id="bbc-note" role="status"></p></div>
+    <button type="button" id="launch-bbc">启动 BBC 助战版</button>
   </div>
   <div class="desk-safety"><strong id="desk-health"></strong>
-    <p>只选择可信软件。自动周回使用 BBC 第一标签页，苹果和补给策略由 BBC 管理。喂梦火默认关闭。</p></div>
+    <p>请把国服 FGO 切到前台后检查连接。手帐会实测截图，画面仅在本机内存中处理。自动周回使用 BBC 第一标签页的脚本和补给设置。自动喂梦火默认关闭。</p>
+    <div class="desk-actions"><button type="button" id="check-link">检查连接</button><button type="button" class="desk-link" id="export-check">导出脱敏诊断</button></div>
+    <p id="link-message" role="status"></p>
+    <pre id="link-report" hidden></pre>
+  </div>
   <p class="note" id="desk-error" role="status"></p>
   <div class="desk-dialog-head"><button type="button" id="desk-forget" class="desk-link">清除本机账号缓存</button><button type="button" class="primary" id="desk-save">完成</button></div>
-  <p class="desk-foot">羁绊手帐 · Windows 预览版 1.0.0-beta.19 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
+  <p class="desk-foot">羁绊手帐 · Windows 预览版 1.0.0-beta.28 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
 </dialog>
 <dialog class="desk-dialog" id="desk-picker" aria-labelledby="pick-title">
   <div class="desk-dialog-head"><h2 id="pick-title">选择历史数据</h2><button type="button" id="pick-close" class="desk-close" aria-label="关闭">×</button></div>
@@ -304,7 +319,7 @@
   <div class="rotation-details">
     <label>起始局<input type="number" id="rot-first" min="1" step="1" inputmode="numeric"></label>
     <label>结束局<input type="number" id="rot-last" min="1" step="1" inputmode="numeric" aria-describedby="rot-cap-note"></label>
-    <label>MuMu 设备<input id="rot-device" spellcheck="false" placeholder="自动识别" readonly></label>
+    <label>模拟器设备<input id="rot-device" spellcheck="false" placeholder="自动识别" readonly></label>
   </div>
   <div class="run-budget" id="rot-cap" hidden>
     <span id="rot-cap-note"></span>
@@ -317,6 +332,23 @@
   <div class="rotation-sub">
     <div class="rotation-row"><strong>编队核对</strong><label class="check"><input type="checkbox" id="rot-own" aria-describedby="rot-own-note" checked>仅核对自有编队</label></div>
     <p class="note" id="rot-own-note">跳过助战从者和礼装核对。请自行确认助战适合 BBC 脚本。</p>
+    <p class="note">换队时优先直接转移已装备的自有礼装。不能确认转移对象或发生冲突时，按方案卸下重装。保留助战和牵绊礼装。</p>
+    <div class="rotation-row"><strong>固定站位</strong><label class="check"><input type="checkbox" id="rot-custom" aria-controls="rot-slot-panel">自定义固定站位</label></div>
+    <p class="note" id="rot-slot-desc">默认固定前排和 BBC 已指定的替补。</p>
+    <div id="rot-slot-panel" hidden>
+      <div class="slot-pins" role="group" aria-label="固定的游戏站位">
+        <label class="check"><input type="checkbox" id="rot-fix-1" checked>1 号位</label>
+        <label class="check"><input type="checkbox" id="rot-fix-2" checked>2 号位</label>
+        <label class="check"><input type="checkbox" id="rot-fix-3" checked>3 号位</label>
+        <label class="check"><input type="checkbox" id="rot-fix-4">4 号位</label>
+        <label class="check"><input type="checkbox" id="rot-fix-5">5 号位</label>
+        <label class="check"><input type="checkbox" id="rot-fix-6">6 号位</label>
+      </div>
+      <div class="rotation-row"><span class="note">2 拖 4 示例　学姐和助战在前两位时，只勾选 1、2 号位。</span>
+        <button type="button" id="rot-read-slots" title="用 BBC 当前脚本的依赖替换上方勾选">按 BBC 脚本勾选</button>
+      </div>
+      <p class="note" id="rot-slot-readout" role="status"></p>
+    </div>
     <details><summary>游戏内关卡别名（可选）</summary>
       <label>游戏中显示的完整关卡名<input id="rot-alias" type="text" maxlength="90" placeholder="仅在游戏译名不同时填写，含难度"></label>
       <p class="note">仅用于核对回关卡片。名称、难度和 AP 都一致才会继续。请勿用别名指定其他关卡。</p>

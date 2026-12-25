@@ -1,0 +1,133 @@
+"""Isolated loopback servers only. Do not use the installed desktop's port or session."""
+from contextlib import contextmanager, closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+import http.client
+import time
+import unittest
+from unittest.mock import patch,Mock
+import desktop as desk
+import instance_switch as sw
+
+
+@contextmanager
+def serving(app):
+    app.timeout=.03
+    def loop():
+        with app:
+            while app.alive():app.handle_request()
+    t=Thread(target=loop,daemon=True)
+    t.start()
+    try:yield app
+    finally:
+        app.retiring=True
+        app.stopped.set()
+        t.join(3)
+        assert not t.is_alive()
+
+
+class Switching(unittest.TestCase):
+    def setUp(self):
+        home=TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.session=Path(home.name)/'test.session'
+        app=desk.App(0)
+        self.session.write_text(app.token,encoding='ascii')
+        self.port=app.server_port
+        self.app=self.enterContext(serving(app))
+        self.ask=self.enterContext(patch.object(sw,'ask',return_value='switch'))
+        self.present=self.enterContext(patch.object(desk,'present'))
+
+    def start(self):
+        return desk.acquire(self.port,self.session)
+
+    def peer(self):
+        return sw.Peer(self.port,self.session)
+
+    def test_cancel_retains_existing_backend(self):
+        self.ask.return_value='cancel'
+        self.assertIsNone(self.start())
+        self.assertFalse(self.peer().busy())
+        self.assertEqual(self.app.token,self.session.read_text())
+        self.assertFalse(self.app.retiring)
+        self.present.assert_not_called()
+
+    def test_handover_same_version_and_old_page_notice(self):
+        new=self.start()
+        self.assertTrue(self.app.stopped.is_set())
+        self.assertNotEqual(new.token,self.app.token)
+        self.assertEqual(new.server_port,self.port)
+        self.session.write_text(new.token)
+        with serving(new):
+            with closing(http.client.HTTPConnection(sw.HOST,self.port,timeout=3)) as c:
+                c.request('POST',sw.ROUTE,'{"op":"state"}',{'Origin':'http://'+new.host,
+                  'Content-Type':'application/json','X-Plan-Key':self.app.token})
+                self.assertEqual(c.getresponse().status,410)
+            self.assertFalse(self.peer().busy())
+
+    def test_busy_opens_existing_backend_only(self):
+        self.app.jobs.busy=True
+        self.ask.return_value='show'
+        self.assertIsNone(self.start())
+        self.assertTrue(self.ask.call_args.args[2])
+        self.present.assert_called_once_with(self.app.token)
+        self.assertFalse(self.app.retiring)
+
+    def test_job_started_while_prompt_open(self):
+        def begin(*args):
+            self.app.jobs.busy=True
+            return 'switch'
+        self.ask.side_effect=begin
+        with self.assertRaisesRegex(RuntimeError,'任务'):self.start()
+        self.assertFalse(self.app.retiring)
+
+    def test_block_each_background_activity(self):
+        peer=self.peer()
+        for k in ('launching','picking','pause_dialogs','review','busy'):
+            with patch.object(self.app.jobs,k,True):
+                self.assertTrue(peer.busy())
+                with self.assertRaises(RuntimeError):peer.close()
+                self.assertFalse(self.app.retiring)
+        with patch.dict(desk.cfg.installer.state,busy=True):
+            with self.assertRaises(RuntimeError):peer.close()
+        self.assertTrue(self.app.enter())
+        try:
+            with self.assertRaises(RuntimeError):peer.close()
+        finally:self.app.leave()
+        self.assertFalse(peer.busy())
+
+    def test_no_partial_switch_on_race(self):
+        def replace(*args):
+            self.session.write_text('c'*64)
+            return 'switch'
+        self.ask.side_effect=replace
+        with self.assertRaisesRegex(RuntimeError,'变化'):self.start()
+        self.assertFalse(self.app.retiring)
+
+    def test_nonmatching_listener_never_closed(self):
+        self.session.write_text('f'*64)
+        with patch.object(sw,'legacy') as terminate:
+            with self.assertRaises(RuntimeError):self.start()
+            terminate.assert_not_called()
+        self.ask.assert_not_called()
+        self.assertFalse(self.app.retiring)
+
+    def test_idle_expiration_and_no_late_jobs(self):
+        with desk.App(0) as a:
+            a.jobs.last=time.monotonic()-181
+            self.assertFalse(a.alive())
+            self.assertFalse(a.enter())
+        self.assertFalse(self.app.retire('not-current'))
+        self.assertTrue(self.app.retire(desk.cfg.VERSION))
+        self.assertFalse(self.app.enter())
+
+    def test_legacy_busy_or_different_image_never_exits(self):
+        peer=self.peer()
+        peer.modern=False
+        peer.identity=(peer.version,False)
+        peer.probe=Mock(return_value=peer.identity)
+        peer.busy=Mock(return_value=True)
+        for ver in ('other-version',peer.version):
+            with patch.object(sw,'legacy',side_effect=lambda _,confirm:confirm(ver)):
+                with self.assertRaises(RuntimeError):peer.close()

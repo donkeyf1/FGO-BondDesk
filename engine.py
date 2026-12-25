@@ -75,7 +75,7 @@ def segment(bundle,first,last):
     end=min(step['end'],last,first+499)
     for f in bundle['feeds']:
         if first<=f['afterRun']<end:end=f['afterRun']
-    return dict(step,_own_only=bundle.get('_own_only',True),_forms_ok=bundle.get('_forms_ok') is True),end
+    return dict(step,_fixed=bundle.get('_fixed'),_own_only=bundle.get('_own_only',True),_forms_ok=bundle.get('_forms_ok') is True),end
 
 def verify_launch(dev,team):
     # 星光之砂和茶壶会轮显。分别采样「关」字和图标，不在切换动画上判断。
@@ -114,16 +114,13 @@ def validate(cfg,*,initial=None):
 def after_batch(cfg):
     # BBC 首次开战会把前三个固定站位追加到 usedServant。
     cur=bridge.bbc_idle()
-    allowed=list(cfg.get('usedServant') or [])
-    allowed.extend(i for i in range(3) if i not in allowed)
-    require(cur==cfg or cur==dict(cfg,usedServant=allowed),'BBC 配置在运行过程中发生变化。')
+    require(bridge.same_config(cur,cfg),'BBC 配置在运行过程中发生变化。')
     return cur
 
 def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=None):
     require(mode in ('auto','team','check') and type(first) is int and type(last) is int
             and 1<=first<=last<=bundle['runs'],'请选择合法的局号范围。')
-    require(re.fullmatch(r'127\.0\.0\.1:[1-9]\d{0,4}',serial) and int(serial.split(':')[1])<=65535,
-            '仅接受本机 MuMu 的 ADB 端口。')
+    require(bool(bridge.em.serial(serial)),'仅接受本机 ADB 地址或 emulator- 编号。')
     with exclusive():
         device.SERIAL=serial
         bridge.select_device(serial)
@@ -133,7 +130,9 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
         dev.route=QuestRoute(bundle,log)
         if mode!='auto':
             cfg=dev.guard()
-            log('已连接本机 BBC 和 MuMu，核对当前队伍。')
+            if bundle.get('_script') and bridge.config_id(cfg)!=bundle['_script']:
+                raise RuntimeError('BBC 脚本已变化，请重新核对固定站位。')
+            log('已连接本机 BBC 和模拟器，核对当前队伍。')
             res=runner.prepare(step,cfg,log,cancelled,apply=mode=='team')
             if not res['same']:return '当前队伍和规划有差异。只读检查未作改动。'
             return '队伍及礼装与本段匹配。未启动 BBC。'
@@ -161,6 +160,8 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
         feeding=False
         try:
             cfg=dev.guard()
+            if bundle.get('_script') and bridge.config_id(cfg)!=bundle['_script']:
+                raise RuntimeError('BBC 脚本在确认后发生变化，请重新核对固定站位。')
             dev.expected=cfg
             apple=validate(cfg,initial=(cancelled,log))
             early=bundle.get('_end_on_cap',False)
@@ -209,6 +210,8 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
                     elif (page!='confirm' and bundle.get('_session') and info['state'] in ('ready','done')
                           and navigation.last_quest(a,bundle['quest'])):
                         navigation.back_to_team(dev,bundle['quest'],step,cfg,verified_list=True)
+                cfg=after_batch(cfg)
+                dev.expected=cfg
                 log(f'准备第 {number} 至 {end} 局。')
                 team=runner.prepare(step,cfg,log,cancelled,apply=True)
                 require(team['same'],'队伍或礼装不符。')
@@ -220,41 +223,43 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
                     names='、'.join(f"{s['name']} Lv.{goals[int(s['id'])]}" for s in step['slots']
                                    if s['id'] and int(s['id']) in goals)
                     log('本段满绊目标为 '+names+'。')
-                validate(dev.guard())
-                n=end-number+1
-                log(bridge.set_count(n))
-                verify_launch(dev,team)
-                require(bridge.settings()['apple_type']==apple,'BBC 补给设置发生变化。')
-                require(not cancelled(),'已取消。')
-                start=number
-                def commit(won,evidence,rows=None):
-                    nonlocal number
-                    require(number==start+won-1 and number<=end,'结算顺序异常。')
-                    number+=1
-                    save(bundle,number,last,'running','已记录结算，尚未确认 BBC 停止。',True)
-                    log(f'第 {number-1} 局已结算，{evidence}。')
-                    if rows:
-                        progress(number,rows)
-                        log(f'第 {number-1} 局 · 读到 {sum(bool(x) for x in rows)} 位的羁绊加点与 NEXT。')
-                    else:
-                        progress(number)
-                        if bundle.get('_scores'):log(f'第 {number-1} 局 · 无完整羁绊读数，保留估算标记。')
-                save(bundle,number,last,'running','已准备启动 BBC，请核对实际战果。',True)
-                sent=True
-                base=bundle['quest'].get('bond') if (bundle.get('_scores') and
-                    sum(bool(s.get('id')) for s in step['slots'])==5 and
-                    sum(s.get('name')=='助战' for s in step['slots'])==1) else None
-                prior={i-start+1:rows for i,rows in bundle.get('_score_history',{}).items()
-                       if max(step['start'],start-5)<=i<start and rows}
-                try:
-                    tracker=watch.launch(dev,n,log,commit,cancelled,score_base=base,keep_full=keep_full,
-                                         prior=prior,order=order,detector=detector)
-                except BaseException:
-                    if keep_full:
-                        try:bridge._request('bond_continue_finish')
-                        except Exception as exc:log(f'请核对 BBC 的满绊设置，{exc}')
-                    raise
-                if keep_full:bridge._request('bond_continue_finish')
+                changes=runner.sync_names(step,cfg,team.get('slots'))
+                with bridge.temporary_team(dev,cfg,changes):
+                    validate(dev.guard())
+                    n=end-number+1
+                    log(bridge.set_count(n))
+                    verify_launch(dev,team)
+                    require(bridge.settings()['apple_type']==apple,'BBC 补给设置发生变化。')
+                    require(not cancelled(),'已取消。')
+                    start=number
+                    def commit(won,evidence,rows=None):
+                        nonlocal number
+                        require(number==start+won-1 and number<=end,'结算顺序异常。')
+                        number+=1
+                        save(bundle,number,last,'running','已记录结算，尚未确认 BBC 停止。',True)
+                        log(f'第 {number-1} 局已结算，{evidence}。')
+                        if rows:
+                            progress(number,rows)
+                            log(f'第 {number-1} 局 · 读到 {sum(bool(x) for x in rows)} 位的羁绊加点与 NEXT。')
+                        else:
+                            progress(number)
+                            if bundle.get('_scores'):log(f'第 {number-1} 局 · 无完整羁绊读数，保留估算标记。')
+                    save(bundle,number,last,'running','已准备启动 BBC，请核对实际战果。',True)
+                    sent=True
+                    base=bundle['quest'].get('bond') if (bundle.get('_scores') and
+                        sum(bool(s.get('id')) for s in step['slots'])==5 and
+                        sum(s.get('name')=='助战' for s in step['slots'])==1) else None
+                    prior={i-start+1:rows for i,rows in bundle.get('_score_history',{}).items()
+                           if max(step['start'],start-5)<=i<start and rows}
+                    try:
+                        tracker=watch.launch(dev,n,log,commit,cancelled,score_base=base,keep_full=keep_full,
+                                             prior=prior,order=order,detector=detector)
+                    except BaseException:
+                        if keep_full:
+                            try:bridge._request('bond_continue_finish')
+                            except Exception as exc:log(f'请核对 BBC 的满绊设置，{exc}')
+                        raise
+                    if keep_full:bridge._request('bond_continue_finish')
                 reached=bool(detector and tracker.capped and start<number<=step['end'])
                 require(number==start+tracker.won and (number==end+1 or reached),
                         'BBC 结束时核实局数与本段不符。')
@@ -295,7 +300,7 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
                 msg+=f'保留已核实的结算，第 {number} 局未计入。'
             if sent:msg+=' 请确认 BBC 已停止，并核实本次实际结算局数。'
             if feeding:
-                msg+=' 请逐人核实实际开放等级，完成本时点梦火后再恢复。'
+                msg+=f' 请核实本时点已开放的等级。尚未提交时，可回到原关卡列表并开启自动梦火，从第 {number} 局恢复。已手动完成本时点全部开放时，请关闭自动梦火再恢复。'
             save(bundle,number,last,'feeds' if feeding else 'uncertain' if sent else 'paused',msg,sent or feeding)
             raise RuntimeError(msg) from exc
 

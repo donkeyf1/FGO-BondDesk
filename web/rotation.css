@@ -63,3 +63,11 @@ dialog.route-dialog::backdrop {background:rgba(6,32,42,.51)}
 #rot-quest {overflow-wrap:anywhere;margin:0;color:#175d65;font-size:14px}
 
 .slot-gear .bond-static{display:block;font-size:12px;line-height:1.45;padding:2px 8px;color:var(--muted,#5c6b71);font-weight:500;overflow-wrap:anywhere}
+
+#rot-slot-panel {display:grid;gap:8px}
+#rot-slot-panel[hidden],#rot-slot-readout:empty{display:none}
+.slot-pins {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+.slot-pins label.check {display:flex;justify-content:center;align-items:center;min-height:38px;gap:6px;border:1px solid var(--line);background:var(--paper);border-radius:8px;cursor:pointer;font-size:14px}
+.slot-pins label:has(input:checked){color:var(--accent-dark);border-color:var(--accent);background:#e1f2ee}
+.slot-pins input:disabled {cursor:default}
+@media(max-width:740px){.slot-pins {grid-template-columns:repeat(3,minmax(0,1fr))}}

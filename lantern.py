@@ -95,12 +95,31 @@ def levels(values,level):
 # Only accept an alternate full name for its exact catalog identity.
 CN_DISPLAY_NAMES={('600500','开膛手杰克'):'雾都弃子'}
 
+def normal_name(value):
+    return re.sub(r'[\s·・\[\]【】〔〕（）()]','',value)
+
 def verified_name(feed,values):
-    norm=lambda s:re.sub(r'[\s·・\[\]【】〔〕（）()·]','',s)
     name=feed['name']
     alias=CN_DISPLAY_NAMES.get((str(feed.get('id')),name))
-    if any(norm(v)==norm(name) and c>=.88 for v,c in values):return True
+    if any(normal_name(v)==normal_name(name) and c>=.88 for v,c in values):return True
     return bool(alias and len(values)>=2 and all(v.strip()==alias and c>=.88 for v,c in values))
+
+def check_name(a,feed,values):
+    """仅在两个读数均为目标全名但分数不足时，避开职阶文字和卡框重新核对。"""
+    if verified_name(feed,values):return
+    name=feed['name']
+    alias=CN_DISPLAY_NAMES.get((str(feed.get('id')),name))
+    target=normal_name(name)
+    regular=bool(target) and all(normal_name(v)==target for v,_ in values)
+    alternate=bool(alias) and all(v.strip()==alias for v,_ in values)
+    require(len(values)==2 and (regular or alternate),
+            f'未能核对{name}的完整姓名，已在点击「开放」前暂停。')
+    # 同一帧，不反复抽样取最大值。两种新取景都要独立通过原置信度门槛。
+    width=min(146,max(46,len(alias if alternate else name)*9+9))
+    retry=read(a,[[196-width,621,196+width,645],[192-width,620,200+width,644]])
+    require(len(retry)==2 and all(c>=.88 and
+            (v.strip()==alias if alternate else normal_name(v)==target) for v,c in retry),
+            f'{name}的姓名识别置信度不足，已在点击「开放」前暂停。')
 
 def inspect(a,feed,qp_limit):
     require(ispage(a,'title','select','open','cost'),'未识别完整的梦火开放界面。')
@@ -110,7 +129,7 @@ def inspect(a,feed,qp_limit):
     values=read(a,[[196-size,620,196+size,646],[196-extra,618,196+extra,647],
                    [437,234,565,296],[892,234,1018,296],[741,628,881,668],
                    [510,534,552,566],[487,562,550,592],[695,672,890,711]])
-    require(verified_name(feed,values[:2]),'目标姓名无法精确核对。')
+    check_name(a,feed,values[:2])
     levels(values[2:4],feed['level'])
     price,owned=qp(values[4]),qp(values[7])
     require(values[5][0]=='1' and values[5][1]>.93 and values[6][0].isdigit() and values[6][1]>.90

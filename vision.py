@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import cv2
+import frameio
 import numpy as np
 
 
@@ -24,10 +25,7 @@ def _decode(data):
 
 
 def _image(path):
-    im = _decode(path.read_bytes())
-    if im is None:
-        raise ValueError(f"无法解码 {path.name}")
-    return im
+    return frameio.template(path)
 
 
 def _unrecognized(reason):
@@ -202,7 +200,7 @@ def inspect_team(image_bytes: bytes, maa_root: Path) -> dict:
         raw = _decode(image_bytes)
         if raw is None:
             return _unrecognized("截图无法解码")
-        root = Path(maa_root).resolve()
+        root = maa_root if hasattr(maa_root,'bbc') else Path(maa_root).resolve()
         button = _image(root / "resource/cn/image/battle/开始任务.png")
         frame = _normalize_screen(raw, button)
         if frame is None:

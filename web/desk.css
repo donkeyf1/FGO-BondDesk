@@ -59,3 +59,19 @@ button.desk-link:hover,button#sample:hover {text-decoration:underline}
 @media(max-width:700px){#version{display:none}.desk-account .button,.desk-actions button{padding:8px 10px}.desk-setting{flex-wrap:wrap}.desk-switch{margin-left:0}.desk-path{max-width:48%}.desk-sync-row{gap:6px 9px}.desk-setting p{max-width:240px}}
 @media(max-width:490px){#screen-title{display:none}.brand{gap:8px}.desk-brand-name{font-size:17px}.version{font-size:12px}.header-data #update-team{font-size:12px;padding:6px 3px}.desk-path{max-width:55%}.desk-info p{font-size:12px}.desk-sync-row{gap:4px 9px}#desk-gear{padding:8px}.desk-actions{gap:7px}.desk-import,.desk-actions button{font-size:13px}}
 
+
+#desk-options{width:min(644px,calc(100% - 30px))}
+#desk-options .desk-setting{padding:11px 0}
+#desk-options .desk-setting p{max-width:330px}
+#desk-options [hidden]{display:none!important}
+#desk-options .desk-setting button,#check-link{font-size:13px;padding:8px 12px}
+#desk-options .desk-safety .desk-actions{margin-top:10px}
+.setup-step{display:inline-grid;place-items:center;margin-right:8px;font-size:12px;width:21px;height:21px;border-radius:50%;background:#faedd4;color:#89511a}
+.setup-step.done{color:#126254;background:#d9f3ea}
+#kit-panel{font-size:12px;color:#536d79;padding:0 0 9px}
+#kit-panel a{color:#166a65;text-underline-offset:3px}
+#kit-bar{flex:1;accent-color:#14786b;height:9px}
+#kit-message:not(:empty){margin:5px 0;line-height:1.5}
+#link-report{font-size:13px;line-height:1.65;font-family:inherit;white-space:pre-wrap;max-height:165px;overflow:auto;padding:10px 13px;background:#fff;border-radius:6px;margin:7px 0 0}
+#link-message[data-error="true"],#kit-message[data-error="true"]{color:#943e24}
+@media(max-width:580px){#desk-options .desk-setting{flex-wrap:wrap;gap:8px}}

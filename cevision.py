@@ -9,6 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import cv2
+import frameio
 import numpy as np
 
 
@@ -43,7 +44,7 @@ def _gallery(root, width):
         path = root / "portraits" / f"ce-{cid}.png"
         if not path.is_file():
             continue
-        image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        image = frameio.template(path,'礼装图库')
         if image is not None:
             entries.append((ce["name"], cid, cv2.resize(image, (width, width))))
     if len(entries) < 2:
@@ -80,7 +81,7 @@ def _strips(root, planner, width):
         path = root / "resource/base/image/lizhuang/满破" / (name + ".png")
         if not path.is_file():
             continue
-        image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        image = frameio.template(path,'礼装图库')
         if image is None or image.shape[:2] != (44, 158):
             continue
         strip = cv2.resize(image, (width, round(44 * width / 158)))
@@ -137,6 +138,21 @@ def _diamonds(card):
                   for y in (83, 84, 85) for u in range(x-1, x+2)]
         n += int(min(errors) < 20)
     return n
+
+
+# 变更弹窗标题及「否」「是」按钮的低分辨率笔画。姓名另行核对。
+_TRANSFER_MARKS=((470, 115, 340, '0000000000000000000000bc7c5b0704817190fe7f84822388cc04091fa141f8ae0e17c180a1dc912a8b400000f603090006a8007e3fcfe51010e87fb547c3f0504b29952241a92216040e62497ca11218c910e06038928831e09c603198c4e00000000000000000000000'), (418, 544, 44, '0007f0300ec2403e0821043f8000'), (818, 544, 44, '0007f0fe1fc000ff8de1b06f8000'))
+
+def transfer_dialog(a):
+    if a is None or a.shape!=(720,1280,3):return False
+    if min((a[544:582,x:x+190].min(2)>155).mean() for x in (345,745))<.74:return False
+    for x,y,w,bits in _TRANSFER_MARKS:
+        mask=a[y:y+40,x:x+w].min(2)
+        ink=mask>207 if y==115 else mask<100
+        grid=cv2.resize(ink.astype('float32'),(w//4,10),interpolation=cv2.INTER_AREA)>.38
+        ref=np.unpackbits(np.frombuffer(bytes.fromhex(bits),np.uint8))[:grid.size]
+        if (grid.reshape(-1)!=ref).mean()>.105:return False
+    return True
 
 
 def _list_page(frame):
@@ -205,8 +221,43 @@ def _locate_rows(frame, name):
     return []
 
 
+# 队伍详情中「卸除」字样的二值笔画，不含卡面或账号数据。
+_REMOVE_TEXT=np.unpackbits(np.frombuffer(bytes.fromhex(
+    '00000000000180000000c01807c03f0e01fffe07f1e03fffe0733f03fec60777'
+    'b8338c6077f1c338c6077ffe3ffc6076ffe7ffc607e3f83ffc607e0e01b8c607'
+    '77f83b8c6077ffe3bfe6073ffe3bfe60731e03b8fe07b7fc3b8fe07fffc3bbdc'
+    '07feee3ffc0070eee7ffc0070de63c0c00301c000000000000000000000000'
+),np.uint8))[:23*44].reshape(23,44)
+
+
+def remove_button(frame):
+    # 仅在礼装列表固定列寻找完整白色按钮。相邻列歧义时禁止猜测。
+    if not _list_page(frame):return None
+    ink=(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)<146).astype(np.uint8)
+    found=[]
+    for x in _COLS:
+        scores=cv2.matchTemplate(ink[378:666,x+32:x+86],_REMOVE_TEXT,_NCC)
+        for _ in range(2):
+            _,score,_,(u,v)=cv2.minMaxLoc(scores)
+            if score<.79:break
+            scores[max(0,v-20):v+21,:]=-1
+            cx,cy=x+54+u,389+v
+            left=frame[cy-9:cy+10,cx-47:cx-25]
+            right=frame[cy-9:cy+10,cx+25:cx+47]
+            if any((band.min(axis=2)>155).mean()<.88 for band in (left,right)):continue
+            found.append(dict(x=cx,y=cy-65,current=True))
+    return found[0] if len(found)==1 else None
+
+
 def first_choice(data, name, mode):
     """仅在目标名称、满破要求和可用状态都符合时取首个候选。"""
+    if mode=='remove':
+        return remove_button(_screen(data))
+    if isinstance(name,ExistingCard):
+        return name.current_hit(_screen(data)) if mode=='current' else None
+    if mode=='transfer':
+        occupied=[h for h in find_ce(data,name) if h['equipped'] and not h['current'] and h['mlb'] is True]
+        return occupied[0] if len(occupied)==1 else None
     hits=[h for h in find_ce(data,name) if h[mode]]
     if not hits:return None
     top=min(h['y'] for h in hits)
@@ -262,16 +313,92 @@ def _star(card):
     return True if error < 19 else None
 
 
+def _warning(card):
+    # 1280×720 下三角标在 188×85 的礼装横幅中央闪烁，检查两条边、底边和叹号。
+    b,g,r=cv2.split(card.astype(np.int16))
+    red=(r>145)&(r-g>37)&(r-b>33)
+    yy=np.arange(10,74)
+    for shift in (-1,0,1):
+        mid=94+shift
+        dx=np.rint(.57*yy).astype(int)
+        if (red[yy,mid-dx].mean()>.73 and red[yy,mid+dx].mean()>.73 and
+                red[78:82,mid-37:mid+37].mean()>.49 and red[28:55,mid-2:mid+2].mean()>.8
+                and red[60:68,mid-2:mid+2].mean()>.64 and
+                red[27:54,mid-13:mid-6].mean()<.55 and red[27:54,mid+6:mid+13].mean()<.55):
+            return True
+    return False
+
+
+def _sides(card):
+    # 两侧在同一卡图、同一缩放、同一偏移下分别达标。中间图标与右下满破星不参与相似度。
+    scores={}
+    for w,x0,left,right in ((188,0,8,179),(149,-20,25,163),(160,-11,16,166),(140,-24,29,161)):
+        bands=[(left,45),(143,right)]
+        patches=[card[6:60,l:r] for l,r in bands]
+        for name,cid,img in _gallery(Path(PLANNER),w):
+            mats=[cv2.matchTemplate(img[:,l+x0-3:r+x0+3],p,_NCC) for (l,r),p in zip(bands,patches)]
+            _,score,_,(dx,y)=cv2.minMaxLoc((mats[0]+mats[1])*.5)
+            if score<=scores.get(cid,(-1,))[0]:continue
+            error=max(cv2.absdiff(img[y:y+54,l+x0-3+dx:r+x0-3+dx],p).mean() for (l,r),p in zip(bands,patches))
+            scores[cid]=(score,name,cid,min(m[y,dx] for m in mats),error)
+    ranked=sorted(scores.values(),reverse=True)
+    if len(ranked)<2:return None
+    score,name,cid,weaker,error=ranked[0]
+    margin=score-ranked[1][0]
+    if score>.92 and weaker>.87 and error<19 and margin>.075:
+        return dict(name=name,id=cid,score=round(score,4),margin=round(margin,4))
+
+
+class ExistingCard:
+    '''只代表当前自有槽的原卡，不作为可选目标，也不持久化画面。'''
+    def __init__(self,card):
+        self.art=card.copy()
+    def __str__(self):return '原有满破礼装（待按卡面核实）'
+    def __eq__(self,other):
+        return isinstance(other,ExistingCard) and cv2.absdiff(self.art[5:80,10:166],other.art[5:80,10:166]).mean()<7
+    def matches_preview(self,frame):
+        if not _list_page(frame):return False
+        preview=frame[302:345,80:202]
+        for width in (157,159):
+            ref=cv2.resize(self.art,(width,round(width*85/188)))
+            _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(ref,preview,_NCC))
+            if score>.92 and abs(x-6)<=3 and cv2.absdiff(ref[y:y+43,x:x+122],preview).mean()<18:return True
+        return False
+
+    def current_hit(self,frame):
+        if not self.matches_preview(frame):return None
+        # 只有当前装备同时满足原卡面、四颗突破星及白色卸除按钮才允许卸除。
+        patch=cv2.resize(self.art,(119,54))[4:39,12:101]
+        hits=[]
+        for x in _COLS:
+            scores=cv2.matchTemplate(frame[380:638,x+10:x+103],patch,_NCC)
+            for _ in range(2):
+                _,score,_,(u,v)=cv2.minMaxLoc(scores)
+                if score<.91:break
+                scores[max(0,v-48):v+49,:]=-1
+                xx=x+10+u
+                if cv2.absdiff(frame[380+v:415+v,xx:xx+89],patch).mean()>19:continue
+                for y in range(max(365,380+v-69),min(580,380+v-3)):
+                    card=frame[y:y+119,x:x+119]
+                    if (card[102:115,5:115].min(axis=2)>161).mean()<=.56:continue
+                    if frame[y+121:y+128,x+10:x+40].mean(axis=(0,1)).min()<=165:continue
+                    if _diamonds(card)!=4:continue
+                    hits.append(dict(x=x+59,y=y+46,current=True))
+                    break
+        return hits[0] if len(hits)==1 else None
+
+
 def _inspect_card(card, slot):
     result = dict(slot=slot, recognized=False, empty=False, name="", id="",
                   score=0., margin=0., mlb=None)
     if card is None:
         return result
+    result['conflict']=_warning(card)
     score = _blank_score(card)
-    if score > .68:
+    if not result['conflict'] and score > .68:
         return dict(result, recognized=True, empty=True, score=round(score, 4))
     result["mlb"] = _star(card)
-    match = _banner(card[5:80, 40:155], 188)
+    match = _sides(card) if result['conflict'] else _banner(card[5:80, 40:155], 188)
     if match:
         result.update(match, recognized=True)
     return result
@@ -307,7 +434,7 @@ def inspect_grand(data: bytes) -> dict:
     dialog = _grand_dialog(frame)
     ce = _inspect_card(frame[268:353, 296:484] if dialog else None, 1)
     grand = _inspect_card(frame[268:353, 796:984] if dialog else None, 3)
-    if dialog and not grand['recognized']:
+    if dialog and not grand['recognized'] and not grand.get('conflict'):
         # 冠位的空栏中央还有“报酬提升礼装”字样，不能使用通常栏空位阈值。
         ref=np.load(Path(__file__).with_name('grand_empty.npy'),allow_pickle=False)
         actual=cv2.resize(frame[268:353,796:984],(94,42),interpolation=cv2.INTER_AREA)

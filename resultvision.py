@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import cv2
+import frameio
 import numpy as np
 
 
@@ -45,7 +46,7 @@ def _templates(root):
     result = {}
 
     def add(key, p, area, minimum=.87, tolerance=33, crop=None, scale=1.):
-        im = cv2.imdecode(np.frombuffer(p.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        im = frameio.template(p,'结算模板')
         if im is None:
             raise ValueError(f"模板损坏 {p.name}")
         if crop:
@@ -148,7 +149,7 @@ def detect_frame(frame: np.ndarray) -> dict:
             or abs(frame.shape[1] / frame.shape[0] - 16/9) > .025):
         return _reply("unknown", "需要完整的 16∶9 横屏画面")
     try:
-        templates = _templates(Path(MAA))
+        templates = _templates(MAA)
     except (OSError, ValueError, cv2.error, StopIteration):
         return _reply("unknown", "本机的 MaaFgo 或 BBC 国服结算模板缺失或损坏")
     if frame.shape[:2] != (720, 1280):

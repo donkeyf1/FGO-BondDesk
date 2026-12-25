@@ -1,15 +1,17 @@
 """羁绊手帐。Windows 本机模式，不依赖单独的 Python 安装。"""
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
-import os,sys,json,secrets,threading,time,subprocess,ctypes,re,http.client,hashlib,csv
+import os,sys,json,secrets,threading,subprocess,ctypes,re,http.client,hashlib,csv
 import deskcfg as cfg
+import instance_switch as switch
+import time
 from rotation_host import Jobs
 from planbundle import LIMIT
 from device import require
 
-ADDR='127.0.0.1'
+ADDR=switch.HOST
 PORT=18673
-PATH='/api/rotation'
+PATH=switch.ROUTE
 SESSION=cfg.USER/'local.session'
 TYPES={'.png':'image/png','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8',
        '.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.txt':'text/plain; charset=utf-8'}
@@ -44,6 +46,10 @@ class Gateway(BaseHTTPRequestHandler):
         self.reply(200,p.read_bytes(),TYPES[p.suffix],p.suffix=='.png')
     def do_POST(self):
         host='http://'+self.server.host
+        key=self.headers.get('X-Plan-Key','').encode()
+        if (self.allowed() and self.path==PATH and self.headers.get('Origin')==host and
+            self.server.previous and secrets.compare_digest(key,self.server.previous)):
+            return self.reply(410,{'closed':True})
         if (not self.allowed() or self.path!=PATH or self.headers.get('Origin')!=host or
             self.headers.get_content_type()!='application/json' or self.headers.get('Transfer-Encoding') or
             not secrets.compare_digest(self.headers.get('X-Plan-Key','').encode(),self.server.token.encode())):
@@ -53,7 +59,18 @@ class Gateway(BaseHTTPRequestHandler):
             require(0<length<=LIMIT,'方案过大，请分批规划。')
             data=json.loads(self.rfile.read(length).decode('utf8'))
             require(isinstance(data,dict),'不支持此请求。')
-            res=self.server.jobs.api(data)
+            op=data.get('op')
+            if op=='handover':
+                if not self.server.retire(data.get('version')):return self.reply(409,dict(error=switch.BUSY))
+                try:return self.reply(200,dict(closing=True))
+                finally:self.server.stopped.set()
+            if op=='handover-status':
+                return self.reply(200,dict(idle=self.server.idle()))
+            if not self.server.enter():return self.reply(410,dict(closed=True))
+            try:
+                res=self.server.jobs.api(data)
+                if op=='version':res=dict(res,handover=1)
+            finally:self.server.leave()
         except (ValueError,csv.Error,RuntimeError) as exc:return self.reply(400,dict(error=str(exc)[:300]))
         except Exception:return self.reply(400,dict(error='无法完成操作，请检查数据和设置。'))
         self.reply(200,res)
@@ -61,9 +78,36 @@ class App(ThreadingHTTPServer):
     allow_reuse_address=False
     def __init__(self,port=PORT):
         self.jobs=Jobs()
+        self.stopped=threading.Event()
+        self.gate=threading.RLock()
+        self.retiring=False
+        self.calls=0
+        self.previous=None
         self.token=secrets.token_hex(32)
         super().__init__((ADDR,port),Gateway)
         self.host=ADDR+':'+str(self.server_port)
+    def enter(self):
+        with self.gate:
+            if self.retiring:return False
+            self.calls+=1
+            return True
+    def leave(self):
+        with self.gate:self.calls-=1
+    def idle(self):
+        with self.gate:
+            return not self.retiring and not self.calls and not self.jobs.working()
+    def retire(self,version):
+        # 状态核实和封闭请求入口在同一把锁下进行，不在切换期间接受新任务。
+        with self.gate:
+            if version!=cfg.VERSION or not self.idle():return False
+            self.retiring=True
+            return True
+    def alive(self):
+        with self.gate:
+            if self.retiring:return not self.stopped.is_set()
+            if self.calls or self.jobs.in_use():return True
+            self.retiring=True
+            return False
     def handle_error(self,*a):pass
 
 def present(token):
@@ -78,48 +122,93 @@ def present(token):
             except OSError:pass
     os.startfile(url)
 
-def reopen():
+def bind_after_switch(port,previous):
+    deadline=time.monotonic()+6
+    while True:
+        try:
+            app=App(port)
+            app.previous=previous.encode()
+            return app
+        except OSError:
+            if time.monotonic()>=deadline:raise RuntimeError('本机端口仍被占用，请稍后重试。未关闭其他程序。') from None
+            time.sleep(.12)
+
+
+def acquire(port,session):
+    try:return App(port)
+    except OSError:pass
     try:
-        value=SESSION.read_text('ascii')
-        if not re.fullmatch('[a-f0-9]{64}',value):return False
-        nonce=secrets.token_hex(16)
-        c=http.client.HTTPConnection(ADDR,PORT,timeout=3)
-        c.request('POST',PATH,json.dumps({'op':'instance','challenge':nonce}),
-                  {'Content-Type':'application/json','Origin':f'http://{ADDR}:{PORT}','X-Plan-Key':value})
-        r=c.getresponse()
-        if r.status!=200 or json.loads(r.read(300))!=nonce:return False
-        c.close()
-        present(value)
-        return True
-    except Exception:return False
+        peer=switch.Peer(port,session)
+        busy=peer.busy()
+    except (OSError,ValueError,RuntimeError,http.client.HTTPException):
+        # 正好遇到旧后台自行退出时，直接重新尝试绑定。未知监听者绝不结束。
+        try:return App(port)
+        except OSError:raise RuntimeError(f'本机端口 {port} 不可用，无法核实已有手帐或其状态。请检查端口占用或手动退出旧手帐。') from None
+    choice=switch.ask(peer.version,cfg.VERSION,busy)
+    if choice=='cancel':return None
+    try:
+        if choice=='show':
+            if peer.probe()!=peer.identity:raise RuntimeError(switch.CHANGED)
+            present(peer.token)
+            return None
+        if busy or choice!='switch':return None
+        peer.close()
+    except (ConnectionRefusedError,FileNotFoundError):
+        # 用户考虑期间，原实例可能已自行退出。此时只能争取空闲端口。
+        pass
+    except (OSError,ValueError,http.client.HTTPException):
+        raise RuntimeError('切换失败，无法确认原手帐状态，请核实后再试。') from None
+    return bind_after_switch(port,peer.token)
+
 
 def run():
     cfg.USER.mkdir(parents=True,exist_ok=True)
-    try:app=App()
-    except OSError:
-        if reopen():return
-        raise RuntimeError('本机端口 18673 已被占用，请关闭占用它的程序后重试。')
+    app=acquire(PORT,SESSION)
+    if app is None:return
     with app:
-        SESSION.write_text(app.token,'ascii')
+        # 等待用户确认期间原手帐可能更新了目录设置。
+        cfg.cfg.clear()
+        cfg.cfg.update(cfg.load())
+        temp=SESSION.with_suffix(f'.{os.getpid()}.tmp')
+        temp.write_text(app.token,'ascii')
+        temp.replace(SESSION)
         try:
             present(app.token)
-            app.timeout=2
-            while app.jobs.busy or time.monotonic()-app.jobs.last<180:app.handle_request()
+            app.timeout=.3
+            while app.alive():app.handle_request()
         finally:
             if SESSION.exists() and SESSION.read_text('ascii')==app.token:SESSION.unlink()
 
 def selfcheck():
-    # 仅供构建时检查发布包。不会读取或写入模拟器、浏览器配置或实际周回进度。
+    # 检查发布包。不会读取或写入模拟器、浏览器配置或实际周回进度。
     import tkinter, cv2, numpy, lantern, navigation, bridge, cevision, device, questguard
+    if '--empty-profile' in sys.argv:
+        assert not cfg.cfg and not cfg.SETTINGS.exists() and not cfg.STATE.exists()
+        info=cfg.status(scan=False)
+        assert not info['comm'] and not info['ocr'] and not any(x['ok'] for x in info['items'].values())
     assert all((cfg.WEB/f).is_file() for f in STATIC)
     assert len(cevision._gallery(cfg.WEB,119))>1 and len(device.anchors())>=5
+    # 安装包也要验证无截图时的恢复路径，使用合成像素，不执行 adb。
+    import frameio,struct
+    test=numpy.full((720,1280,3),[11,33,88],dtype=numpy.uint8)
+    raw=struct.pack('<III',1280,720,1)+cv2.cvtColor(test,cv2.COLOR_BGR2RGBA).tobytes()
+    frames=iter((b'',b'',raw))
+    grab=frameio.Capture(lambda *args:next(frames))
+    png,frame=grab.get()
+    assert grab.preferred=='RAW' and numpy.array_equal(test,frame)
+    assert numpy.array_equal(frameio.parse('PNG',png)[1],test)
     import filters
     assert len(filters.index())>100 and {'header','emblem','bond','on','off'}<=filters.REF.keys()
     assert 'decide' in lantern.CONTROLS
+    import components,emulators,bbc_assist
+    assert emulators.serial('localhost:7555')=='127.0.0.1:7555' and components.TAG and bbc_assist.CURRENT
+    assert 'export-check' in (cfg.WEB/'index.html').read_text('utf-8')
     assert 'quest' not in navigation.REF
     assert questguard.normalized('关卡 ９０＋＋')!=questguard.normalized('关卡 90+')
     assert questguard.normalized('追忆战 α')!=questguard.normalized('追忆战 β')
-    with App(0) as app:
+    try:check_server=App(0)
+    except OSError as exc:raise ConnectionError('loopback') from exc
+    with check_server as app:
         t=threading.Thread(target=app.serve_forever,daemon=True)
         t.start()
         try:
@@ -132,6 +221,15 @@ def selfcheck():
                 assert r.status==expected
                 if expected==200:assert not json.loads(r.read())['busy']
                 else:r.read()
+            # 首装自检只对自身随机端口验证实例状态，不探测或切换用户手帐。
+            assert app.idle() and not app.retiring
+            conn.request('POST',PATH,'{"op":"handover-status"}',{'Origin':'http://'+app.host,
+                         'Content-Type':'application/json','X-Plan-Key':app.token})
+            r=conn.getresponse()
+            assert r.status==200 and json.loads(r.read())=={'idle':True}
+            conn.close()
+        except (OSError,http.client.HTTPException) as exc:
+            raise ConnectionError('loopback') from exc
         finally:app.shutdown()
 if __name__=='__main__':
     if getattr(sys,'frozen',False) and os.name=='nt':
@@ -139,6 +237,10 @@ if __name__=='__main__':
         ctypes.windll.kernel32.SetDllDirectoryW(None)
     if '--self-check' in sys.argv:
         try:selfcheck()
+        except ConnectionError:sys.exit(21)
+        except ImportError:sys.exit(22)
+        except (FileNotFoundError,NotADirectoryError):sys.exit(23)
+        except PermissionError:sys.exit(24)
         except Exception:sys.exit(1)
     else:
         try:run()

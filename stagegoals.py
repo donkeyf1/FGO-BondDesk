@@ -1,6 +1,7 @@
 """Per-stage bond caps. Planned run numbers and actual victories are distinct."""
 from functools import lru_cache
 import cv2
+import frameio
 import numpy as np
 from device import require
 import resultvision as rv
@@ -49,7 +50,7 @@ def columns(step, team):
 def templates(root, name):
     # Match the two CN scales used by the existing battle-result detector.
     path = root / 'BBchannel/assets/battle/CH' / (name + '.png')
-    im = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+    im = frameio.template(path,'BBC 羁绊模板')
     require(im is not None, 'BBC 的羁绊结算模板无法读取。')
     return tuple(cv2.resize(im, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
                  for s in (2/3, .66, .72, 1.0))

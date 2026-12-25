@@ -1,7 +1,7 @@
 """规划器的本机周回接口。仅在用户点击启动并确认后调用已有引擎。"""
 from collections import deque
 import re, threading, time, csv, os, secrets
-import bridge, engine, local_data as pd, planbundle, runner, stagegoals
+import bridge, engine, local_data as pd, planbundle, runner, stagegoals, lineup
 import deskcfg as dc
 from device import require
 captures=pd.Captures()
@@ -70,10 +70,33 @@ class Jobs:
         self.stop=threading.Event()
         self.failed=False
         self.last=time.monotonic()
+        self.pause_dialogs=0
         self.ticket=None
         self.picking=False
+        self.launching=False
         self.review=None
         self.review_gate=None
+    def working(self):
+        with self.lock:
+            return bool(self.busy or self.picking or self.launching or dc.installer.state['busy']
+                        or self.pause_dialogs or self.review)
+
+    def in_use(self):
+        # 浏览器在后台可能长时间不再轮询。等待玩家查看暂停提醒期间仍需提供存档和日志。
+        with self.lock:
+            return self.working() or time.monotonic()-self.last<180
+
+    def notify_pause(self,text):
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0,text+'\n请确认 BBC 已停止。返回规划器核对后再继续。',
+                                           '羁绊周回已暂停',0x40030)
+        except Exception:pass
+        finally:
+            with self.lock:
+                self.last=time.monotonic()
+                self.pause_dialogs-=1
+
     def confirm_card(self,quest,reason,card):
         import cv2,base64
         ok,raw=cv2.imencode('.jpg',card,[cv2.IMWRITE_JPEG_QUALITY,93])
@@ -142,7 +165,8 @@ class Jobs:
                         title=self.title,message=self.line,logs=list(self.logs),failed=self.failed,**self.progress(k))
     def preflight(self,d):
         with self.lock:
-            require(not self.busy and not self.picking,'已有任务正在执行或文件选择窗口未关闭。')
+            require(not self.busy and not self.picking and not self.launching and not dc.installer.state["busy"],'已有任务正在执行或文件选择窗口未关闭。')
+            self.ticket=None
             dc.configure()
             k=d.get('key')
             require(k in self.plans,'连接已重置，请重新选择方案。')
@@ -150,7 +174,8 @@ class Jobs:
             own=d.get('ownOnly',True)
             require(type(own) is bool,'编队核对开关无效。')
             # 仅绑定本次确认。切换核对策略不应改变方案标识或清空结算历史。
-            b=dict(b,_own_only=own)
+            selected=lineup.normalize(d.get('fixedSlots'))
+            b=dict(b,_own_only=own,_fixed=selected)
             alias=d.get('alias','')
             require(isinstance(alias,str) and len(alias)<=90 and all(c.isprintable() or c=='　' for c in alias),'关卡别名无效。')
             b['_alias']=alias.strip()
@@ -161,9 +186,8 @@ class Jobs:
             early=d.get('endOnCap',False)
             require(type(early) is bool and (not early or mode=='auto'),'提前收段设置无效。')
             b['_end_on_cap']=early
-            serial=d['serial']
-            require(isinstance(serial,str) and re.fullmatch(r'127\.0\.0\.1:[1-9]\d{0,4}',serial)
-                    and int(serial.split(':')[1])<=65535,'请输入 MuMu 本机设备地址。')
+            serial=dc.em.serial(d['serial'])
+            require(serial,'请输入本机设备地址或 emulator- 编号。')
             current=info(k)
             pending=current.get('pending') or current.get('state')=='running'
             ack=bool(pending or (current and current.get('next')!=first))
@@ -193,14 +217,22 @@ class Jobs:
                 require(all(f.get('level') in range(11,16) for f in events),'计划缺少梦火目标等级。')
             forms=form_reminders(b,first,last if mode=='auto' else first,own)
             b['_forms']=forms
+            fixed=support=None
+            if selected is not None:
+                cfg=bridge.bbc_idle(serial)
+                fixed,sync=runner.validate_range(b,cfg,first,last if mode=='auto' else first)
+                support=cfg['assistIdx']+1
+                if mode=='auto' and sync:bridge.slots_ready()
+                b['_script']=bridge.config_id(cfg)
             self.ticket=(secrets.token_hex(16),time.monotonic()+180,k,b,profile,mode,first,last,serial,ack,
                          dict(remain=limit,budget=budget,profile=profile,plan=k) if auto else None,current)
             return dict(ticket=self.ticket[0],saved=current,ack=ack,events=events,auto=auto,ownOnly=own,endOnCap=early,
-                        title=b['quest']['name'],ap=b['quest'].get('ap'),forms=forms,alias=b['_alias'])
+                        title=b['quest']['name'],ap=b['quest'].get('ap'),forms=forms,alias=b['_alias'],
+                        fixedSlots=selected,locked=fixed,supportSlot=support)
     def start(self,d):
         with self.lock:
             t=self.ticket
-            require(not self.busy and not self.picking and t and t[0]==d.get('ticket') and time.monotonic()<t[1],
+            require(not self.busy and not self.picking and not self.launching and not dc.installer.state["busy"] and t and t[0]==d.get('ticket') and time.monotonic()<t[1],
                     '确认已过期或任务已启动，请重新核对。')
             _,_,k,b,profile,mode,first,last,serial,ack,lanterns,current=t
             self.ticket=None
@@ -221,21 +253,24 @@ class Jobs:
             self.title=b['quest']['name']
             self.logs.clear()
             self.failed=False
-            self.line='正在核验 BBC 与 MuMu…'
+            self.line='正在核验 BBC 与模拟器…'
             self.log(f'{self.title} · 第 {first} 至 {last} 局')
             self.log('仅核对自有编队，保留助战位置，跳过助战从者和礼装。' if b['_own_only']
                      else '同时核对助战从者和礼装。')
             def work():
                 try:
-                    if mode=='auto':
+                    if mode=='auto' or b['_fixed'] is not None:
                         bridge.select_device(serial)
                         cfg=bridge.bbc_idle()
-                        engine.validate_config(cfg)
-                        for step in b['steps']:
-                            if step['start']<=last and step['end']>=first:
-                                require(not self.stop.is_set(),'已请求暂停。')
-                                try:runner.targets(dict(step,_own_only=b['_own_only'],_forms_ok=True),cfg)
-                                except Exception as exc:raise RuntimeError(f"第 {step['start']} 局编成不兼容。{exc}") from exc
+                        if b.get('_script') and bridge.config_id(cfg)!=b['_script']:
+                            raise RuntimeError('BBC 脚本已改变，请重新确认固定站位。')
+                        if mode=='auto':engine.validate_config(cfg)
+                        fixed,sync=runner.validate_range(b,cfg,first,last if mode=='auto' else first)
+                        if mode=='auto' and sync:bridge.slots_ready()
+                        if self.stop.is_set():raise RuntimeError('已请求暂停。')
+                        if b['_fixed'] is not None:
+                            free=[str(n) for n in range(1,7) if n not in fixed]
+                            self.log('固定第 '+'、'.join(map(str,fixed))+' 位，含助战。'+('轮换第 '+'、'.join(free)+' 位。' if free else '全部固定。'))
                         self.log('已核对 BBC 脚本固定站位和本次各段编成。')
                     if b['_forms']:
                         self.log('只读检查不判断战斗形象，请自行核对。' if mode=='check' else '本次战斗形象已由玩家确认，换段时不再询问。')
@@ -248,23 +283,21 @@ class Jobs:
                             self.line=f'计划第 {n-1} 局已结算 · 本次实刷 {actual} 局'
                     def complete_stage(after,end,targets):
                         with self.lock:save_cut(k,after,end,targets)
-                    text=engine.run(mode,dict(b,_confirm=self.confirm_card,_scores=True,_cut=complete_stage),first,last,serial,self.log,self.stop.is_set,progress,ack=ack,lanterns=lanterns)
+                    transport=dc.devices(True).transport(serial)
+                    text=engine.run(mode,dict(b,_confirm=self.confirm_card,_scores=True,_cut=complete_stage),first,last,transport,self.log,self.stop.is_set,progress,ack=ack,lanterns=lanterns)
                     need=bool(mode=='auto' and info(k).get('pending'))
                 except Exception as exc:
                     text=str(exc) or '执行异常，请核对游戏与 BBC。'
                     need=True
+                notify=need and os.name=='nt'
                 with self.lock:
+                    if notify:self.pause_dialogs+=1
                     self.busy=False
                     self.failed=need
                     self.line=text
                     self.log(text)
                     self.last=time.monotonic()
-                if need and os.name=='nt':
-                    try:
-                        import ctypes
-                        ctypes.windll.user32.MessageBoxW(0,text+'\n请确认 BBC 已停止。返回规划器核对后再继续。',
-                                                       '羁绊周回已暂停',0x40030)
-                    except Exception:pass
+                if notify:self.notify_pause(text)
             threading.Thread(target=work,daemon=True).start()
             return self.status(k)
     def api(self,d):
@@ -274,20 +307,40 @@ class Jobs:
         if op=='state':return self.status(k)
         if op=='confirm-card':return self.approve_card(d)
         if op=='instance':return d['challenge']
-        if op=='settings':
-            data=dc.status(scan=True)
-            if data['items']['maa']['ok']:
-                import bbc_assist
-                try:data['bbcVersion']=bbc_assist.identify(dc.path('maa'))[1]
-                except ValueError as exc:data['bbcError']=str(exc)
-                except OSError:data['bbcError']='无法读取 BBC 程序，请检查目录权限。'
-            return data
-        if op=='launch-bbc':
+        if op=='version':return dict(version=dc.VERSION)
+        if op=='settings':return dc.status(scan=True)
+        if op=='install-state':return dc.installer.state
+        if op=='cancel-install':
+            dc.installer.cancel.set()
+            return dc.installer.state
+        if op in ('install','diagnose'):
             with self.lock:
-                require(not self.busy and not self.picking,'周回期间无法启动 BBC。')
+                require(not self.busy and not self.picking and not self.launching and not dc.installer.state['busy'],'请等待当前任务或资源导入结束。')
+                if op=='diagnose':return dc.diagnose(d.get('serial',''))
                 self.ticket=None
+                return dc.installer.start(dc.USER,dc.save_resources)
+        if op in ('launch-bbc','ensure-bbc'):
+            automatic=op=='ensure-bbc'
+            with self.lock:
+                require(not self.launching,'手帐正在连接 BBC，请稍候。')
+                require(not self.busy and not self.picking and not dc.installer.state['busy'],'请先完成当前任务或目录设置。')
+                if automatic:require(k in self.plans,'方案已变化，请重新选择方案。')
+                self.ticket=None
+                self.launching=True
+            try:
                 import bbc_assist
-                return bbc_assist.launch()
+                return bbc_assist.launch(for_rotation=automatic)
+            finally:
+                with self.lock:self.launching=False
+        if op=='read-slots':
+            with self.lock:
+                require(not self.busy and not self.launching,'请等待当前任务结束。')
+                state=bridge._request('get_status')
+                require(state.get('ready') is True and state.get('device_running') is False,'请等待 BBC 第一标签页就绪并空闲。')
+                cfg=bridge._request('get_config').get('config')
+                require(isinstance(cfg,dict) and cfg.get('server')=='CH','请先选择 BBC 国服脚本。')
+                pins=sorted(lineup.references(cfg))
+                return dict(locked=sorted(lineup.fixed_slots(cfg,pins)),support=cfg['assistIdx']+1)
         if op=='detect-device':
             require(not self.busy,'请等待当前任务结束。')
             return dc.detect()
@@ -299,7 +352,7 @@ class Jobs:
         if op=='folder-files':return captures.index()
         if op=='choose':
             with self.lock:
-                require(not self.busy and not self.picking,'任务结束后才能更改目录。')
+                require(not self.busy and not self.picking and not self.launching and not dc.installer.state["busy"],'任务结束后才能更改目录。')
                 self.picking=True
                 self.ticket=None
             try:

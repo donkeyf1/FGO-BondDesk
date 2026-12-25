@@ -1,7 +1,9 @@
-"""本机 BBC 第一标签页。只读配置、设置连续出击局数及启停，不修改补给。"""
+"""本机 BBC 第一标签页。读取配置、临时同步站位、设置连续出击局数及启停，不修改补给。"""
 
 import json
+import hashlib,contextlib,secrets
 import socket
+import emulators as em
 import threading
 import time
 
@@ -9,17 +11,16 @@ __all__ = ["bbc_idle", "set_count", "start_batch", "stop", "state", "settings"]
 
 _ENDPOINT = ("127.0.0.1", 25001)
 _TIMEOUT = 3.0
-_DEVICES = ("127.0.0.1:7555", "127.0.0.1:16384")
+_SERIAL = ''
 _LOCK = threading.RLock()
 
 class BattleModeUninitialized(RuntimeError):
     """The control service has not yet loaded its battle mode constants."""
 
 def select_device(serial):
-    global _DEVICES
-    defaults=("127.0.0.1:7555","127.0.0.1:16384")
-    _DEVICES=defaults if serial in defaults else (serial,)
-
+    global _SERIAL
+    _SERIAL=em.serial(serial)
+    if not _SERIAL:raise ValueError('请输入本机 ADB 地址或 emulator- 编号。')
 
 def _valid_count(n):
     return type(n) is int and 1 <= n <= 500
@@ -42,8 +43,10 @@ def _read(sock, length, deadline):
 def _request(command, count=None):
     if command in ("get_status", "get_config", "get_settings", "get_ui_status", "get_popups",
                    "start_battle", "stop_battle","bond_assist_status","bond_assist_select","bond_assist_stop",
-                 "bond_continue_start","bond_continue_finish","bond_compat") and count is None:
+                 "bond_continue_start","bond_continue_finish","bond_compat","bond_devices","bond_slots_status") and count is None:
         args = {}
+    elif command in ("bond_slots_bind","bond_slots_release") and type(count) is dict:
+        args=count
     elif command == "set_battle_type" and count is None:
         args = {"battle_type": 0}
     elif command == "set_run_times" and _valid_count(count):
@@ -51,9 +54,10 @@ def _request(command, count=None):
     else:
         raise ValueError("不支持该 BBC 操作或参数。")
     payload = json.dumps({"cmd": command, "args": args}, separators=(",", ":")).encode("utf-8")
-    deadline = time.monotonic() + _TIMEOUT
+    timeout=15 if command in ("bond_slots_bind","bond_slots_release") else _TIMEOUT
+    deadline = time.monotonic() + timeout
     try:
-        with socket.create_connection(_ENDPOINT, timeout=_TIMEOUT) as sock:
+        with socket.create_connection(_ENDPOINT, timeout=timeout) as sock:
             sock.sendall(len(payload).to_bytes(4, "big") + payload)
             length = int.from_bytes(_read(sock, 4, deadline), "big")
             if not 1 <= length <= 65535:
@@ -69,11 +73,23 @@ def _request(command, count=None):
         if (command=="get_settings" and isinstance(reply,dict) and reply.get("success") is False
                 and reply.get("error")=="'NoneType' object has no attribute 'BATTLE_TYPE'"):
             raise BattleModeUninitialized("BBC 连续出击模式尚未初始化。请确认 BBC 的第一个战斗标签页可用。")
+        if command=='bond_slots_bind':
+            raise RuntimeError('BBC 未接受本段编成，请核对第一标签页的脚本、从者和设备状态。')
         raise RuntimeError(f"BBC 未能完成 {command}，请检查 BBC 窗口。")
     return reply
 
 
-def bbc_idle() -> dict:
+def legacy_endpoints(cfg):
+    live={}
+    for key in ('snapshot','operate'):
+        ep=cfg.get(key+'Device') if isinstance(cfg,dict) else None
+        if not (isinstance(ep,list) and len(ep)==2 and ep[0]=='normal' and em.address(ep[1])):
+            raise RuntimeError('旧版 BBC 无法核对该设备模式，请在手帐设置中启动新版助战版。')
+        live[key]=dict(kind='Android',serial=ep[1])
+    return live
+
+
+def bbc_idle(selected=None) -> dict:
     """只读核对 BBC 第一个标签页的设备和战斗配置，返回当前配置字典。"""
     with _LOCK:
         status = _request("get_status")
@@ -93,14 +109,24 @@ def bbc_idle() -> dict:
             raise RuntimeError("BBC 当前配置需使用国服。")
         if type(cfg.get("assistIdx")) is not int or cfg["assistIdx"] not in range(6):
             raise RuntimeError("无法确定 BBC 的助战位置。")
-        names = [cfg.get(f"servant_{i}_name") for i in range(3)]
-        if not all(isinstance(name,str) and name for name in names):
-            raise RuntimeError("请先在 BBC 为当前关卡配置前三名从者。")
-        for key, label in (("snapshotDevice", "截图"), ("operateDevice", "操作")):
-            device = cfg.get(key)
-            if not (isinstance(device, list) and len(device) == 2
-                    and device[0] == "normal" and device[1] in _DEVICES):
-                raise RuntimeError(f"BBC 的{label}设备与当前 MuMu 不符，请核对本机 ADB 端口。")
+        import deskcfg as dc
+        chosen=em.serial(selected or _SERIAL)
+        if not chosen:raise RuntimeError('尚未选择手帐的本机设备。')
+        try:live=_request('bond_devices')
+        except RuntimeError as exc:
+            # Legacy TCP versions can still identify ordinary local ADB endpoints.
+            # Never downgrade on a timeout, bad frame or malformed live response.
+            if '未能完成 bond_devices' not in str(exc):raise
+            live=legacy_endpoints(cfg)
+            reported=em.address((status.get('device_info') or {}).get('serialno'))
+            if reported and reported!=chosen:dc.devices().verify(live,reported)
+        if not isinstance(live,dict):
+            raise RuntimeError('BBC 设备状态无效，请重新连接。')
+        for key in ('snapshot','operate'):
+            ep=live.get(key)
+            if em.mode(ep)!='ADB' or em.address(ep.get('serial'))!=chosen:
+                dc.devices().verify(live,chosen)
+                break
         return cfg
 
 
@@ -172,6 +198,8 @@ def check_bond_mode(cfg,enabled):
 def start_batch(n,expected=None,on_send=None,*,keep_full=False):
     if not _valid_count(n):raise ValueError("次数须在 1 到 500 之间。")
     cfg=bbc_idle()
+    if not all(cfg.get(f'servant_{i}_name') for i in range(3)):
+        raise RuntimeError('BBC 前排尚未补齐，未发送出击指令。')
     if expected is not None and cfg!=expected:
         raise RuntimeError("BBC 脚本已经变化，未启动。")
     settings=_request("get_settings")
@@ -191,3 +219,56 @@ def assist_ready():
         raise RuntimeError('请先在手帐设置中启动 BBC 助战版。当前 BBC 没有仅选助战接口，不会提前出击。') from e
     if status.get('version')!=1 or status.get('state') not in ('idle','done','failed'):
         raise RuntimeError('BBC 助战服务未就绪，已暂停。')
+
+def slots_ready():
+    message='临时同步站位需要新版 BBC 助战版。请保存脚本，从托盘退出旧 BBC，再由手帐启动。'
+    try:reply=_request('bond_slots_status')
+    except RuntimeError as e:raise RuntimeError(message) from e
+    if reply.get('version')!=1 or reply.get('capable') is not True:raise RuntimeError(message)
+    if reply.get('idle') is not True:raise RuntimeError('BBC 仍在使用上一次临时编成，请等待还原后再试。')
+
+
+def same_config(current,expected):
+    if current==expected:return True
+    used=list(expected.get('usedServant') or [])
+    used.extend(i for i in range(3) if i not in used)
+    return current==dict(expected,usedServant=used)
+
+
+def config_id(cfg):
+    return hashlib.sha256(json.dumps(cfg,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+@contextlib.contextmanager
+def temporary_team(dev,config,changes):
+    if not changes:
+        yield config
+        return
+    slots_ready()
+    if dev.cancelled():raise RuntimeError('已请求暂停。')
+    if bbc_idle()!=config:raise RuntimeError('BBC 脚本已变化，取消临时编成。')
+    token=secrets.token_hex(16)
+    current=dict(config,**changes)
+    previous=dev.expected
+    bound=False
+    try:
+        _request('bond_slots_bind',dict(token=token,expected=config_id(config),values=changes))
+        bound=True
+        if bbc_idle()!=current:raise RuntimeError('BBC 临时编成回读不一致，未启动。')
+        dev.expected=current
+        dev.log('已核对 BBC 临时编成，第 '+'、'.join(str(int(k[8])+1) for k in changes)+' 位按本段使用。')
+        if dev.cancelled():raise RuntimeError('已请求暂停。')
+        yield current
+    finally:
+        dev.expected=previous
+        try:
+            # 未收到绑定确认时仍尝试释放，兼容回复丢失。若 BBC 已拒绝并保持原样，保留最初的报错。
+            try:
+                _request('bond_slots_release',dict(token=token))
+            except RuntimeError:
+                if bound:raise
+                slots_ready()
+            if bbc_idle()!=config:raise RuntimeError('配置变化')
+        except RuntimeError as e:
+            raise RuntimeError('未能确认 BBC 已还原，请检查第一标签页的从者和脚本后再继续。') from e
+        if bound:dev.log('BBC 已还原本段临时站位。')

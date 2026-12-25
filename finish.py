@@ -9,6 +9,7 @@ def finish(dest):
     for name in ('使用说明.txt','NOTICE.txt'):
         (dest/name).write_bytes((ROOT/name).read_text('utf-8-sig').replace('\n','\r\n').encode('utf-8-sig'))
     shutil.copyfile(ROOT/'LICENSE',dest/'LICENSE')
+    shutil.copyfile(ROOT/'首装自检.cmd',dest/'首装自检.cmd')
     (dest/'notices').mkdir(exist_ok=True)
     for f in sorted((ROOT/'notices').glob('*.txt')):
         shutil.copyfile(f,dest/'notices'/f.name)

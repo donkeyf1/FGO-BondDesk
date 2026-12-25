@@ -1,5 +1,5 @@
 """Build a private companion from the player's matching local BBC. Keep originals untouched."""
-import hashlib,os,shutil,socket,subprocess,tempfile,time
+import hashlib,os,shutil,subprocess,tempfile,time
 from pathlib import Path
 import deskcfg
 VERSIONS={
@@ -7,6 +7,10 @@ VERSIONS={
     '7b0664dd3213cb761b16f0e87d798229a45125367d21478b25f497ad4d67a736':'3.96',
 }
 SERVER='3d0f7837a3d2a92665cd37d9f8f28a2d6cac79a8d2580bd9c1c5c6cf958ce9b9'
+CURRENT='add23824fa229f7c01b8435f76f7406fe7ad9de11e1a3bb8e591f9f68275f757'
+SERVERS={SERVER:'经典接口',CURRENT:'新版接口'}
+ADAPTER={'_ctypes.pyd':'86524c33c89c4ff7417c0ade6b6787a0796cc9155b92638aa124b174cfe3c4ff',
+         '_ctypes_orig.pyd':'72b7108ab9167f4cf780bac0c074c9be62ebaa43a9f5327f803c2c20a5f33d14'}
 # Runs under BBC's embedded Python 3.6, on its existing loopback dispatcher only.
 EXTENSION=r'''
 import threading as _bd_thread
@@ -17,6 +21,26 @@ _bd_session=None
 def _bd_info():
     return dict(_bd_status,success=True,version=1,continueBond=True,bbcVersion=globals().get('_bd_build',''))
 
+def _bd_devices():
+    page=get_bb_page()
+    if page is None:return {'success':False,'error':'not ready'}
+    def endpoint(key):
+        d=getattr(page.device,key,None)
+        if d is None:d=getattr(page,key,None)
+        if d is None:return {}
+        kind=type(d).__name__
+        if kind in ('Mumudevice','LDdevice'):
+            return dict(kind=kind,index=getattr(d,'emulatorIndex',None),app=getattr(d,'appIndex',0))
+        return dict(kind=kind,serial=str(getattr(d,'serialno',''))[:256])
+    snapshot,operate=endpoint('snapshotDevice'),endpoint('operateDevice')
+    if snapshot.get('kind')=='LDdevice' and operate.get('kind')=='Windows':
+        player=getattr(page.device.snapshotDevice,'player',None)
+        hwnd=getattr(player,'bndWnd',None)
+        touch=page.device.operateDevice
+        if hwnd and any(getattr(touch,k,None)==hwnd for k in ('hwnd','hWnd','handle','bndWnd')):
+            operate=dict(snapshot)
+    return dict(success=True,snapshot=snapshot,operate=operate)
+
 def _bd_compat():
     # Import the ordinary BBC constants before reading settings. Never call a
     # battle constructor, select an assist, or write a setting for this check.
@@ -24,7 +48,8 @@ def _bd_compat():
     from FGObattle import Battle as B, exist
     support=callable(exist) and all(callable(getattr(B,k,None)) for k in
                                   ('reset','chooseRightClass','chooseAssist'))
-    return dict(_bd_info(),supportApi=support,settingsApi=bool(CT.BATTLE_TYPE))
+    return dict(_bd_info(),supportApi=support,settingsApi=bool(CT.BATTLE_TYPE),
+                adapter=globals().get('_bd_build_id',''),devicesApi=True)
 
 def _bd_restore(session):
     global _bd_session
@@ -147,65 +172,247 @@ def _bd_start():
     finally:_bd_lock.release()
 _bd_original=CommandDispatcher.HANDLERS['start_battle']
 CommandDispatcher.HANDLERS.update(bond_assist_status=_bd_info,bond_assist_select=_bd_pick,bond_assist_stop=_bd_abort,start_battle=_bd_start,
-                                  bond_continue_start=_bd_continue,bond_continue_finish=_bd_finish,bond_compat=_bd_compat)
+                                  bond_continue_start=_bd_continue,bond_continue_finish=_bd_finish,bond_compat=_bd_compat,
+                                  bond_devices=_bd_devices)
+'''
+LEGACY_EXTENSION=EXTENSION
+EXTENSION+=r'''
+# BBC 3.6 API. Swap only the in-memory team, never call saveJsons or load_config.
+import copy as _bd_copy, json as _bd_json, hashlib as _bd_hash, os as _bd_os
+_bd_roster=None
+_bd_last_restored=None
+def _bd_digest(cfg):
+    return _bd_hash.sha256(_bd_json.dumps(cfg,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+def _bd_roster_info():
+    page=get_bb_page()
+    return dict(success=True,version=1,idle=_bd_roster is None,
+                capable=bool(page and callable(getattr(page,'reset',None)) and len(page.servantGroup)==6))
+
+def _bd_revert(st):
+    global _bd_roster,_bd_last_restored
+    if _bd_roster is not st:return False
+    page,token,orig,patch,values=st
+    if page.device.running or _bd_session or _bd_status.get('state')=='working':return False
+    # Leave a different manually loaded script untouched.
+    if page.SS is not patch:
+        _bd_roster=None
+        return False
+    if any(page.SS.get(k)!=v for k,v in values.items()):
+        _bd_roster=None
+        return False
+    # Preserve unrelated edits and BBC's own usedServant bookkeeping.
+    current=_bd_copy.deepcopy(page.SS)
+    # 构造 Battle 时自动追加的前排索引不应留在空栏配置中。
+    used=list(orig.get('usedServant') or [])
+    used.extend(i for i in range(3) if i not in used)
+    if current.get('usedServant')==used:
+        if 'usedServant' in orig:current['usedServant']=orig['usedServant']
+        else:current.pop('usedServant',None)
+    for k in values:
+        if k in orig:current[k]=orig[k]
+        else:current.pop(k,None)
+    page.SS=current
+    try:
+        page.reset()
+        if any(page.SS.get(k)!=orig.get(k) for k in values):return False
+        if any(bool(page.servantGroup[i].exist)!=bool(orig.get('servant_%d_name'%i)) for i in range(6) if 'servant_%d_name'%i in values):return False
+        _bd_last_restored=token
+        return True
+    finally:_bd_roster=None
+
+def _bd_team_watch(st):
+    # Normal release is explicit. Recover an abandoned lease only after prolonged idle.
+    idle=_bd_time.monotonic()
+    while True:
+        _bd_time.sleep(1)
+        with _bd_lock:
+            if st is not _bd_roster:return
+            if st[0].device.running or _bd_session or _bd_status.get('state')=='working':
+                idle=_bd_time.monotonic()
+            elif _bd_time.monotonic()-idle>120:
+                _bd_revert(st)
+                return
+
+def _bd_change(page,token,values):
+    global _bd_roster
+    orig=page.SS
+    patch=_bd_copy.deepcopy(orig)
+    patch.update(values)
+    st=(page,token,orig,patch,values)
+    before=BattleSettingsAPI.get_settings()
+    if not before.get('success'):return False
+    _bd_roster=st
+    try:
+        page.SS=patch
+        page.reset()
+        ok=(page.SS is patch and patch==dict(orig,**values) and
+            all(page.servantGroup[i].exist for i in range(3)) and
+            all(page.servantGroup[int(k[8])].exist and page.servantGroup[int(k[8])].servantName==v
+                for k,v in values.items()) and BattleSettingsAPI.get_settings()==before)
+        if not ok:
+            _bd_revert(st)
+            return False
+        _bd_thread.Thread(target=_bd_team_watch,args=(st,),daemon=True).start()
+        return True
+    except Exception:
+        if _bd_roster is st:_bd_revert(st)
+        raise
+
+def _bd_bind(token,expected,values):
+    with _bd_lock:
+        page=get_bb_page()
+        if (not page or _bd_roster or _bd_session or page.device.running or not page.device.available
+            or page.stopping or _bd_status.get('state')=='working' or not popup_event_queue.empty()
+            or page.SS.get('server')!='CH' or expected!=_bd_digest(page.SS)):
+            return {'success':False,'error':'stale or busy'}
+        allowed={'servant_%d_name'%i for i in range(6) if i!=page.SS.get('assistIdx')}
+        if (not isinstance(token,str) or len(token)!=32 or not isinstance(values,dict) or not values
+                or not set(values).issubset(allowed)):return {'success':False,'error':'invalid slots'}
+        base=_bd_os.path.dirname(_bd_os.path.dirname(_bd_os.path.dirname(_bd_os.path.abspath(__file__))))
+        with open(_bd_os.path.join(base,'servant_info_CH.json'),encoding='utf-8-sig') as f:
+            catalog=_bd_json.load(f)
+        if any(not isinstance(name,str) or name not in catalog for name in values.values()):
+            return {'success':False,'error':'unknown servant'}
+        ensure_imports()
+        return {'success':_bd_change(page,token,values)}
+
+def _bd_release(token):
+    with _bd_lock:
+        if not isinstance(token,str) or len(token)!=32:return {'success':False}
+        if _bd_roster is None:return {'success':token==_bd_last_restored}
+        return {'success':_bd_roster[1]==token and _bd_revert(_bd_roster)}
+
+CommandDispatcher.HANDLERS.update(bond_slots_status=_bd_roster_info,bond_slots_bind=_bd_bind,bond_slots_release=_bd_release)
 '''
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
-def identify(maa):
+def resolve(maa):
     src=maa/'BBchannel/dist/BBchannel64'
-    if not all((src/name).is_file() for name in ('BBchannel.exe','bbc_tcp_server.py')):
-        raise ValueError('缺少 BBC x64 或本机通信组件，请选择包含 BBchannel 的 MaaFgo MXU 目录。')
+    if not (src/'BBchannel.exe').is_file():
+        raise ValueError('找不到 dist/BBchannel64/BBchannel.exe，请先选择完整的 BBC x64 目录。')
     exe=digest(src/'BBchannel.exe')
     if exe not in VERSIONS:
-        raise ValueError('此 BBC 启动程序尚未适配。当前支持 MaaFgo MXU 的 BBC 3.90 和 3.96 x64 指定构建。')
-    if digest(src/'bbc_tcp_server.py')!=SERVER:
-        raise ValueError('BBC 本机通信组件与已适配版本不一致，请核对原版文件。')
-    return exe,VERSIONS[exe]
+        raise ValueError('未验证的 BBC x64 构建（'+exe[:8]+'）。请使用适配的 3.90 或 3.96，并导出诊断反馈版本。')
+    # Never combine a server and an adapter from different directories.
+    for folder in (maa/'bbcdll',src):
+        server=folder/'bbc_tcp_server.py'
+        if not server.is_file():continue
+        sha=digest(server)
+        if sha in SERVERS and all((folder/k).is_file() and digest(folder/k)==v for k,v in ADAPTER.items()):
+            return exe,VERSIONS[exe],folder,sha
+    raise ValueError('缺少已验证的 BBC 通信组件。请获取官方资源或选择含 bbcdll 的 MXU 目录，无需重装 BBC。')
+
+def identify(maa):
+    return resolve(maa)[:2]
+
+def fingerprint(maa,exe,sha,extension=EXTENSION):
+    src=maa/'BBchannel/dist/BBchannel64'
+    return hashlib.sha256((str(src.resolve()).casefold()+exe+sha+extension).encode()).hexdigest()[:16]
 
 def prepare(maa=None,base=None):
-    maa=maa or deskcfg.path('maa')
+    maa=maa or deskcfg.layout()
     bbc=maa/'BBchannel'
     src=bbc/'dist/BBchannel64'
-    exe,version=identify(maa)
+    exe,version,folder,sha=resolve(maa)
     dest=base or bbc/'dist'
-    stamp=hashlib.sha256((str(src.resolve())+exe+SERVER+EXTENSION).encode()).hexdigest()[:12]
+    stamp=fingerprint(maa,exe,sha)
     target=dest/('BondDesk-'+stamp)
-    custom=(src/'bbc_tcp_server.py').read_bytes()+f"\n_bd_build={version!r}\n".encode()+EXTENSION.encode()
+    original=(folder/'bbc_tcp_server.py').read_bytes()
+    if hashlib.sha256(original).hexdigest()!=sha:raise ValueError('通信文件已变化，请重新检查。')
+    custom=original+f"\n_bd_build={version!r}\n_bd_build_id={stamp!r}\n".encode()+EXTENSION.encode()
     if not target.is_dir():
         dest.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=dest) as temp:
             tmp=Path(temp)/'bundle'
             shutil.copytree(src,tmp,ignore=shutil.ignore_patterns('*.log','*.log.*','__pycache__','*.dmp','*.png.tmp','*.bak'))
+            for name in ADAPTER:shutil.copyfile(folder/name,tmp/name)
             (tmp/'bbc_tcp_server.py').write_bytes(custom)
             tmp.rename(target)
-    if digest(target/'BBchannel.exe')!=exe or (target/'bbc_tcp_server.py').read_bytes()!=custom:
+    if (digest(target/'BBchannel.exe')!=exe or (target/'bbc_tcp_server.py').read_bytes()!=custom or
+        any(digest(target/k)!=v for k,v in ADAPTER.items())):
         raise ValueError('本地 BBC 助战副本有变化，未启动。')
     return target/'BBchannel.exe',bbc
 
-def launch():
-    import bridge
-    _,version=identify(deskcfg.path('maa'))
-    def connected():
-        s=bridge._request('bond_compat')
-        return (s.get('bbcVersion')==version and s.get('continueBond') is True
-                and s.get('supportApi') is True and s.get('settingsApi') is True
-                and bridge._request('get_status').get('ready') is True)
-    try:
-        with socket.create_connection(('127.0.0.1',25001),timeout=.6):
-            try:
-                if connected():return {'note':f'已连接 BBC {version} 助战版。'}
-            except RuntimeError:pass
-            raise ValueError('请先保存配置并退出当前 BBC（含托盘），再启动新版助战版。')
-    except OSError:pass
-    exe,bbc=prepare()
-    proc=subprocess.Popen([str(exe)],cwd=str(bbc),close_fds=True)
-    until=time.monotonic()+20
-    while time.monotonic()<until:
-        if proc.poll() is not None:raise ValueError('BBC 助战版启动失败。请检查是否已有其他 BBC 实例。')
-        time.sleep(.6)
-        try:
-            if connected():
-                return {'note':f'已连接 BBC {version} 助战版，请确认第一标签页的设备、阵容和补给。'}
-        except RuntimeError:pass
-    raise ValueError('BBC 助战版已请求启动，尚未核实连接。请检查首次提示和第一标签页后再次点启动。')
+def compatible(layout,s):
+    exe,version,_,_=resolve(layout)
+    # The server may come from a newer verified kit used with the same BBC.
+    return (s.get('adapter') in {fingerprint(layout,exe,sha,ext) for sha in SERVERS for ext in (EXTENSION,LEGACY_EXTENSION)}
+            and s.get('bbcVersion')==version and all(s.get(k) is True for k in
+            ('devicesApi','continueBond','supportApi','settingsApi')))
 
+def _status():
+    """Only a refused loopback connection means there is no listener."""
+    import bridge
+    try:return bridge._request('get_status')
+    except RuntimeError as e:
+        cause=e.__cause__
+        if isinstance(cause,ConnectionRefusedError) or getattr(cause,'winerror',None)==10061:
+            return None
+        raise
+
+def _start_copy(layout):
+    try:
+        exe,bbc=prepare(layout)
+        # A user may have opened BBC while the copy was being prepared.
+        if deskcfg.bbc_open() or _status() is not None:return None
+        return subprocess.Popen([str(exe)],cwd=str(bbc),close_fds=True)
+    except PermissionError:raise ValueError('BBC 目录无法写入或启动。请把完整的 BBchannel 放在自己可写的目录，再重新选择。') from None
+    except OSError:raise ValueError('无法创建或启动 BBC 副本。请检查文件完整性和至少 400 MB 的可用空间。') from None
+
+def _verify_service(layout,allow_legacy):
+    import bridge
+    try:info=bridge._request('bond_compat')
+    except RuntimeError as e:
+        # An already running ordinary BBC with the legacy TCP plugin can still
+        # handle a single segment. Keep the original per-task capability checks.
+        if allow_legacy and '未能完成 bond_compat' in str(e):
+            cfg=bridge._request('get_config').get('config')
+            if isinstance(cfg,dict) and cfg.get('server')=='CH' and 'assistIdx' in cfg:return False
+        raise
+    if not compatible(layout,info):
+        raise ValueError('当前 BBC 与手帐所选版本或目录不匹配。请保存脚本并从托盘退出 BBC，再点一次启动。')
+    return True
+
+def launch(*,for_rotation=False):
+    """Start only the companion, never start a battle or change a script here."""
+    import bridge
+    layout=deskcfg.layout()
+    version=resolve(layout)[1]
+    state=_status()
+    proc=None
+    if state is None and not deskcfg.bbc_open():
+        proc=_start_copy(layout)
+    deadline=time.monotonic()+30
+    connected=False
+    last_error=None
+    while True:
+        if proc is not None and proc.poll() is not None:
+            raise ValueError('BBC 启动后已退出。请检查是否已有其他 BBC 实例或程序文件不完整。')
+        if state is not None and state.get('ready') is True:
+            if for_rotation and state.get('device_running') is not False:
+                raise ValueError('BBC 正在执行任务或无法确认空闲。请等待任务结束，不会重复启动。')
+            try:
+                assist=_verify_service(layout,for_rotation and proc is None)
+                connected=True
+                if state.get('device_available') is True:
+                    if assist:bridge.settings()
+                    title=f'BBC {version} 助战版' if assist else '当前 BBC'
+                    return dict(ready=True,started=proc is not None,
+                                note=title+'已连接，请核对第一标签页的脚本和补给。')
+                last_error=None
+            except RuntimeError as e:
+                if proc is None and '未能完成 bond_compat' in str(e):
+                    raise ValueError('当前 BBC 未提供所需接口。请保存并从托盘退出，手帐会在下次启动周回时打开助战版。') from None
+                last_error=e
+        if time.monotonic()>=deadline:break
+        time.sleep(.6)
+        try:state=_status()
+        except RuntimeError as e:
+            state=None
+            last_error=e
+    if last_error:raise ValueError('BBC 尚未就绪。'+str(last_error)) from None
+    if connected:
+        return dict(ready=False,started=proc is not None,
+                    note='BBC 已打开，模拟器还未就绪。请在第一标签页连接设备后重试。')
+    raise ValueError('已检测到 BBC，等待联动接口超时。请检查首次提示和托盘中的 BBC。若打开的是原版，请保存退出后重试。')

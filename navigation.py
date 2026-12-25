@@ -2,6 +2,7 @@
 import time, functools, json
 import numpy as np
 import cv2
+import frameio
 import cevision as ce
 import resultvision as rv
 from device import ROOT, require
@@ -14,7 +15,7 @@ with np.load(ROOT/'nav.npz',allow_pickle=False) as data:
 
 @functools.lru_cache(maxsize=250)
 def image(path):
-    return cv2.imdecode(np.frombuffer(path.read_bytes(),np.uint8),1)
+    return frameio.template(path)
 
 def search(a,rect,t):
     l,u,r,b=rect
@@ -119,6 +120,12 @@ def find_support(a,step,cfg,log=lambda t:None):
     return None
 
 def select_support(dev,step,cfg):
+    import bridge,runner
+    with bridge.temporary_team(dev,cfg,runner.sync_names(step,cfg)) as bound:
+        return _select_support(dev,step,bound)
+
+
+def _select_support(dev,step,cfg):
     """BBC owns support selection only. A completed request is not proof of the next screen."""
     import bridge
     bridge.assist_ready()

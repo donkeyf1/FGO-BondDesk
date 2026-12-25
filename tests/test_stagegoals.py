@@ -67,7 +67,11 @@ class Targets(TestCase):
             exe = src/'BBchannel.exe'
             exe.write_bytes(b'first')
             versions = {bbc_assist.digest(exe): '3.90'}
-            with patch.object(bbc_assist,'VERSIONS',versions), patch.object(bbc_assist,'SERVER',bbc_assist.digest(server)):
+            adapter=src/'_ctypes.pyd'
+            adapter.write_bytes(b'fixture')
+            with (patch.object(bbc_assist,'VERSIONS',versions),
+                  patch.object(bbc_assist,'SERVERS',{bbc_assist.digest(server):'fixture'}),
+                  patch.object(bbc_assist,'ADAPTER',{adapter.name:bbc_assist.digest(adapter)})):
                 old, _ = bbc_assist.prepare(maa)
                 exe.write_bytes(b'updated')
                 with self.assertRaises(ValueError):

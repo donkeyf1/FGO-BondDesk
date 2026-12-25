@@ -6,14 +6,15 @@ import time
 from pathlib import Path
 import cv2
 import numpy as np
+import frameio
 import vision
 import cevision as ce
 import filters
-from bridge import bbc_idle
+from bridge import bbc_idle,same_config
 
 from deskcfg import path as _path
 ADB = _path("adb")
-SERIAL = '127.0.0.1:16384'
+SERIAL = ''
 ROOT = Path(__file__).resolve().parent
 CENTERS = (134, 334, 534, 749, 949, 1149)
 HOME = ('confirm','edit')
@@ -43,6 +44,7 @@ def matches(a, page):
     return True
 
 def classify(a):
+    if ce.transfer_dialog(a):return "transfer"
     candidates = [p for p in anchors() if matches(a,p)]
     return candidates[0] if len(candidates)==1 else None
 
@@ -69,10 +71,11 @@ def faces(sid):
     extra=folder/'f_8002000.png'
     for f in [*folder.glob(prefix+'*.png')]+([extra] if sid=='800100' and extra.is_file() else []):
         if f!=extra and not re.fullmatch(prefix+r'\d{3}d?\.png', f.name):continue
-        b=f.read_bytes()
+        try:b=f.read_bytes()
+        except OSError:raise frameio.TemplateError('无法读取从者卡面，请检查识别资源目录。') from None
         if b in seen:continue
         seen.add(b)
-        img=cv2.imdecode(np.frombuffer(b,np.uint8),1)
+        img=frameio.template(f,'从者卡面',b)
         chip=cv2.resize(img,(118,118))[30:78,20:106]
         ans.append((chip,cv2.resize(chip,(43,24),interpolation=cv2.INTER_AREA)))
     require(ans, f'图库里缺少从者 {sid} 的卡面。')
@@ -124,6 +127,8 @@ class Device:
         self.own_only=False
         self.mutable=()
         self.expected=None
+        self.capture=frameio.Capture(lambda *args:frameio.adb_read(ADB,SERIAL,*args),cancelled)
+        self._noticed=set()
 
     def run(self,*args):
         require(not self.cancelled(),'已中止。若游戏还在编制页，可手动取消。')
@@ -131,38 +136,30 @@ class Device:
             return subprocess.check_output([str(ADB),'-s',SERIAL,*map(str,args)],timeout=8,
                     creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),stderr=subprocess.PIPE)
         except (OSError,subprocess.SubprocessError) as e:
-            raise RuntimeError(f'无法访问 MuMu 设备 {SERIAL}。请核对设备和 ADB。') from e
+            raise RuntimeError(f'无法访问 模拟器设备 {SERIAL}。请核对设备和 ADB。') from e
 
     def guard(self):
         cfg=bbc_idle()
         if self.expected is not None:
-            require(cfg==self.expected,'BBC 设置在换队期间发生变化，已停止。')
+            require(same_config(cfg,self.expected),'BBC 设置在换队期间发生变化，已停止。')
         require(any(b'mCurrentFocus=' in l and b'com.bilibili.fatego/' in l
-              for l in self.run('shell','dumpsys','window').splitlines()), 'MuMu 前台不是国服 FGO。')
+              for l in self.run('shell','dumpsys','window').splitlines()), '模拟器前台不是国服 FGO。')
         return cfg
 
-    def snap(self):
-        raw=self.run('exec-out','screencap','-p')
-        a=cv2.imdecode(np.frombuffer(raw,np.uint8),1)
-        require(a is not None and a.shape==(720,1280,3),'仅支持 MuMu 1280×720 横屏。')
+    def _frame(self,peek):
+        raw,a=self.capture.get(peek)
+        attempts=self.capture.attempts
+        mode=attempts[-1].mode
+        if len(attempts)>1 and mode not in self._noticed:
+            self._noticed.add(mode)
+            self.log('截图已恢复。'+'，'.join(t.summary() for t in attempts))
         return raw,a,classify(a)
 
+    def snap(self):
+        return self._frame(False)
+
     def peek(self):
-        """只用于视觉核验，支持原始 RGBA 的设备可省去两次 PNG 编解码。"""
-        if getattr(self,'_raw_ok',True):
-            try:
-                data=self.run('exec-out','screencap')
-                size=1280*720*4
-                if (len(data)-size in (12,16) and
-                        tuple(np.frombuffer(data[:12],dtype='<u4'))==(1280,720,1)):
-                    pixels=np.frombuffer(data,dtype=np.uint8,offset=len(data)-size).reshape(720,1280,4)
-                    a=cv2.cvtColor(pixels,cv2.COLOR_RGBA2BGR)
-                    return None,a,classify(a)
-            except RuntimeError:
-                if self.cancelled():
-                    raise
-            self._raw_ok=False
-        return self.snap()
+        return self._frame(True)
 
     def wait(self,pages,limit=5):
         deadline=time.monotonic()+limit
@@ -187,6 +184,11 @@ class Device:
             require(0<x<1279 and 0<y<719 and (not(x>1030 and y>610) or (now=='sv' and target)
                     or (now in ('ce','reward') and card)),
                     '触及出击按钮保护区域，已中止。')
+        if now=='transfer':
+            require(where in ((439,563),(839,563)) and not (drag or save or card)
+                    and ce.transfer_dialog(old) and ce.transfer_dialog(a)
+                    and all((cv2.absdiff(a[y:y+39,224:1056],old[y:y+39,224:1056]).max(2)>32).mean()<.006
+                            for y in (257,387)), '礼装转移对象或弹窗发生变化，未确认。')
         if now in HOME:
             roi=np.s_[223:365,36:1246]
         elif now=='sv':
@@ -207,7 +209,7 @@ class Device:
             require(now in ('ce','reward') and not drag and not save,'当前不在礼装选择列表。')
             name,mode=card
             hit=ce.first_choice(cv2.imencode('.png',a)[1].tobytes(),name,mode)
-            require(hit and hit['x']==x and hit['y']+(65 if mode=='current' else 0)==y,
+            require(hit and hit['x']==x and hit['y']+(65 if mode in ('current','remove') else 0)==y,
                     '礼装位置、满破或占用状态发生变化。')
         if drag:
             if now in ('ce','reward'):
@@ -222,7 +224,7 @@ class Device:
         return self.wait(expect)
 
     def servant(self,frame,slot,sid):
-        require(frame[2] in HOME and slot in self.mutable and slot in (4,5,6)
+        require(frame[2] in HOME and type(slot) is int and slot in self.mutable and slot in range(1,7)
                 and self.support in range(1,7) and slot!=self.support,'该位置受 BBC 配置保护。')
         ids=roster(frame[1],self.support,self.own_only)
         require(sid not in ids[:self.support-1]+ids[self.support:],'目标从者已在队内。')
@@ -244,7 +246,7 @@ class Device:
             if not stars and filters.options(sid,True)[0]==filters.options(sid,False)[0]:
                 break
             page=filters.servants(self,page,sid,stars)
-            limit=6 if filters.options(sid,stars)[0] else 25
+            limit=6 if not self.unfiltered and filters.options(sid,stars)[0] else 30
             for y in (298,624):
                 for _ in range(limit):
                     hit=locate(page[1],sid)
@@ -260,4 +262,5 @@ class Device:
                 hit=locate(page[1],sid)
                 if hit:
                     return page,hit
+            if self.unfiltered:break
         raise RuntimeError(f'筛选后未找到从者 {sid}，请检查持有情况、卡面及本关编成限制。')
