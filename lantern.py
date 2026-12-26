@@ -187,13 +187,24 @@ def completed(a,level):
     levels(more[:2],level)
     levels(more[2:],level)
 
+def _people(a):
+    import embers
+    return ispage(a,'title','list','list2') and embers.grid(a)==7
+
+
+def _prepare_people(dev):
+    import embers
+    embers.layout(dev,lambda a:ispage(a,'title','list','list2'),lantern_list=True)
+    return wait(dev,_people,label='七列可开放从者列表')
+
+
 def spend(dev,f,profile,plan):
     sid,level,at=f['id'],f['level'],f['afterRun']
     require(not pd.feed_record(profile,sid,level),'该从者本等级已开放或曾发送过请求。')
     menu=lambda a:ispage(a,'title','empty','back')
-    people=lambda a:ispage(a,'title','list','list2')
+    people=_people
     press(dev,menu,(180,403))
-    a=wait(dev,people,label='可开放从者列表')
+    a=_prepare_people(dev)
     point=target(a,sid)
     press(dev,lambda a:people(a) and target(a,sid)==point,point)
     page=lambda a:ispage(a,'title','select','open','cost')
@@ -286,12 +297,12 @@ def check_caps(dev,quest,step,goals):
     verify_map()
     route(dev)
     menu=lambda a:ispage(a,'title','empty','back')
-    people=lambda a:ispage(a,'title','list','list2')
+    people=_people
     page=lambda a:ispage(a,'title','select','open','cost')
     press(dev,menu,(180,403))
     for index,member in enumerate(members):
         if index:press(dev,page,(245,41))
-        a=wait(dev,people,label='可开放从者列表')
+        a=_prepare_people(dev)
         sid=int(member['id'])
         point=target(a,sid)
         press(dev,lambda b:people(b) and target(b,sid)==point,point)

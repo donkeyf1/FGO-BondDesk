@@ -180,6 +180,23 @@ class PassiveBBC(TestCase):
             self.assertNotIn('bond_slots_release',[x.args[0] for x in req.call_args_list])
         self.stop.assert_not_called()
 
+    def test_retry_before_assist_selection_only(self):
+        import navigation
+        self.dev.guard.return_value={}
+        self.dev.snap.return_value=self.dev.peek.return_value=(None,None,'confirm')
+        self.state.return_value=dict(device_running=False)
+        with patch.object(bridge,'assist_ready'),patch.object(navigation,'assist_page',return_value=True),patch.object(navigation,'_check_capacity'),patch.object(navigation.rv,'detect_frame',return_value=frame('unknown')),patch.object(bridge,'_request') as send:
+            miss=dict(state='failed',detail='screen / RuntimeError')
+            send.side_effect=[{},miss,{},dict(state='done')]
+            self.assertEqual(navigation._select_support(self.dev,{},{})[2],'confirm')
+            for failure,attempts in [(miss,4),(dict(state='failed',detail='support / RuntimeError'),1)]:
+                send.reset_mock()
+                send.side_effect=[{},failure]*attempts
+                with self.assertRaisesRegex(RuntimeError,'未完成'):
+                    navigation._select_support(self.dev,{},{})
+                self.assertEqual(send.call_count,attempts*2)
+        self.stop.assert_not_called()
+
     def test_support_only_waits_for_bbc(self):
         import navigation
         self.dev.guard.return_value={}

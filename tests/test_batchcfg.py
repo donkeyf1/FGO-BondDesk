@@ -100,6 +100,11 @@ class Switch(TestCase):
         self.mock(device.Device,'run',side_effect=AssertionError('Unexpected ADB command'))
 
     def request(self,command,args=None):
+        if command=='bond_ap_off':
+            self.assertEqual(args,dict(expected=bridge.config_id(self.live)))
+            self.assertEqual(self.live['clearAP'],1)
+            self.live['clearAP']=0
+            return dict(success=True,clearAP=0)
         kind,op=command.split('_')[1:]
         self.assertIn(kind,('script','slots'))
         if op=='status':return dict(success=True,version=1,capable=True,idle=True)
@@ -193,6 +198,19 @@ class Switch(TestCase):
         with self.assertRaisesRegex(RuntimeError,'茶壶'):
             self.execute(b,first=1,last=1)
         self.assertEqual(self.counters,[])
+
+    def test_clear_ap_disabled_only_for_auto_and_stays_off_between_scripts(self):
+        self.live['clearAP']=1
+        saved=self.path.read_bytes()
+        b,_=self.prep(first=2,last=2,mode='check')
+        self.execute(b,'check',2,2)
+        self.assertEqual(self.live['clearAP'],1)
+        b,_=self.prep()
+        b['_script']=bridge.config_id(self.live)
+        self.execute(b)
+        self.assertEqual(self.counters,[2,3,4])
+        self.assertEqual(self.live,strategy())
+        self.assertEqual(self.path.read_bytes(),saved)
 
     def test_switch_before_assist_and_return_to_unbound_script(self):
         b,preview=self.prep()

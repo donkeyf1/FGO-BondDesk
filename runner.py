@@ -489,7 +489,9 @@ def check_preview(page,before):
         require(before.matches_preview(page[1]),'图库外原礼装与列表预览不符，未操作。')
     else:
         previous=ce.preview_ce(page[0])
-        require(previous.get('recognized') and previous.get('name')==before.removesuffix(MLB),
+        expected=before.removesuffix(MLB)
+        require((previous.get('name')==expected if previous.get('recognized') else
+                 bool(expected and _preview_title(page[1],expected))),
                 '礼装列表当前预览已变化，已停止。')
 
 
@@ -558,13 +560,37 @@ def choose_card(dev,page,before,after,crowned):
     return confirm_selection(dev,page,h,after,crowned)
 
 
+def _preview_title(frame,expected):
+    if not expected or not ce._list_page(frame):return False
+    import lantern
+    words=lantern.read(frame,[[279,183,889,232],[282,190,785,227]])
+    return len(words)==2 and all(score>=.90 and text.strip()==expected for text,score in words)
+
+
 def confirm_selection(dev,page,h,after,crowned):
     preview=ce.preview_ce(page[0])
-    require(preview.get('recognized') and preview.get('name')==after.removesuffix(MLB),
-            '新礼装预览不匹配，未点击礼装决定。')
+    import diagnostics
+    expected=after.removesuffix(MLB)
+    match=preview.get('recognized') and preview.get('name')==expected
+    ocr=False
+    if not match and after and not preview.get('recognized') and h.get('mlb') is True:
+        ocr=_preview_title(page[1],expected)
+    diagnostics.detail('preview',expected=int(h.get('id') or 0) if str(h.get('id')).isdigit() else None,
+                       actual=int(preview['id']) if str(preview.get('id')).isdigit() else None,
+                       x=h.get('x'),y=h.get('y'),score=preview.get('score'),mlb=h.get('mlb'),matched=bool(match),ocr=ocr)
+    require(match or ocr,'新礼装预览不匹配，未点击礼装决定。')
     if after:
-        require(any(t['current'] and t['id']==h['id'] for t in ce.find_ce(page[0],after)),
-                '未能核实选中的满破礼装。')
+        current=[t for t in ce.find_ce(page[0],after) if t['current']]
+        verified=any(t['id']==h['id'] for t in current)
+        if not current and h.get('name')==expected and h.get('mlb') is True and not h.get('current'):
+            # 选中后的“卸除”会遮住卡面。沿用点击前的网格，复核同一格的唯一按钮和完整卡名。
+            marker=ce.remove_button(page[1],medium='remove_y' in h)
+            if marker and abs(marker['x']-h['x'])<=6 and abs(ce.click_y(marker,True)-ce.click_y(h,True))<=8:
+                verified=ocr or _preview_title(page[1],expected)
+                if verified:dev.log('礼装已按点击前的满破标记、完整卡名及同格卸除按钮复核。')
+        diagnostics.detail('preview',step=2,current=len(current),matched=bool(verified),mlb=h.get('mlb'))
+        require(verified,'未能核实选中的满破礼装。')
+        if ocr and current:dev.log('礼装横幅未识别，已用完整标题复核。')
     return dev.act(page,(1129,302),('dialog',) if crowned else HOME,delay=1.18)
 
 def change_card(dev,frame,key,before,after,ids,crowns,*,moving=None):

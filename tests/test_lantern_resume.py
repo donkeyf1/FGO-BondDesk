@@ -89,6 +89,8 @@ class SuccessReceipt(TestCase):
                 return stack.enter_context(patch.object(lantern,name,**kw))
             stack.enter_context(patch.object(lantern.pd,'DATA',Path(folder)))
             stack.enter_context(patch('time.sleep'))
+            mock('_prepare_people',return_value='stable')
+            mock('_people',return_value=True)
             mock('target',return_value=(135,260))
             mock('same',return_value=True)
             mock('popup')

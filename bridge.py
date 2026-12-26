@@ -49,7 +49,7 @@ def _request(command, count=None):
                    "start_battle", "stop_battle","bond_assist_status","bond_assist_select","bond_assist_stop",
                  "bond_compat","bond_devices","bond_slots_status","bond_script_status") and count is None:
         args = {}
-    elif command in ("bond_slots_bind","bond_slots_release","bond_script_bind","bond_script_touch","bond_script_release") and type(count) is dict:
+    elif command in ("bond_ap_off","bond_slots_bind","bond_slots_release","bond_script_bind","bond_script_touch","bond_script_release") and type(count) is dict:
         args=count
     elif command == "set_battle_type" and count is None:
         args = {"battle_type": 0}
@@ -77,6 +77,8 @@ def _request(command, count=None):
         if (command=="get_settings" and isinstance(reply,dict) and reply.get("success") is False
                 and reply.get("error")=="'NoneType' object has no attribute 'BATTLE_TYPE'"):
             raise BattleModeUninitialized("BBC 连续出击模式尚未初始化。请确认 BBC 的第一个战斗标签页可用。")
+        if command=='bond_ap_off':
+            raise RuntimeError('未能关闭 BBC 清空 AP。请结束编辑，旧助战版请保存后从托盘退出并由手帐重新启动，或手动关闭清空 AP。')
         if command=='bond_slots_bind':
             raise RuntimeError('BBC 未接受本段编成，请核对第一标签页的脚本、从者和设备状态。')
         if command=='bond_script_bind':
@@ -234,6 +236,15 @@ def same_config(current,expected):
 
 def config_id(cfg):
     return hashlib.sha256(json.dumps(cfg,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+def disable_clear_ap(cfg):
+    if cfg.get('clearAP')!=1:return cfg
+    _request('bond_ap_off',dict(expected=config_id(cfg)))
+    actual=bbc_idle()
+    if actual!=dict(cfg,clearAP=0):
+        raise RuntimeError('关闭清空 AP 后 BBC 配置核对失败，未启动战斗。')
+    return actual
 
 
 def scripts_ready():

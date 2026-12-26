@@ -124,6 +124,21 @@ class Bank(unittest.TestCase):
             self.addCleanup(p.stop)
         self.dev=NS(expected=self.original,cancelled=lambda:False,log=Mock())
 
+    def test_disable_clear_ap(self):
+        self.setup_page()
+        self.assertEqual(bridge.disable_clear_ap(self.original),self.original)
+        self.assertEqual(self.ops,[])
+        cfg=dict(self.original,clearAP=1)
+        self.page.SS=deepcopy(cfg)
+        self.page.device.running=True
+        with self.assertRaises(RuntimeError):bridge.disable_clear_ap(cfg)
+        self.page.device.running=False
+        with self.assertRaises(RuntimeError):bridge.disable_clear_ap(dict(cfg,master_equip=999))
+        self.assertEqual(self.page.SS,cfg)
+        self.assertEqual(bridge.disable_clear_ap(cfg),self.original)
+        self.assertEqual(self.page.SS,self.original)
+        self.assertEqual(cfg['clearAP'],1)
+
     def test_script_then_two_nested_teams_then_error(self):
         self.setup_page()
         cfg=self.load()

@@ -155,8 +155,10 @@ def verify_launch(dev,team):
     require(device.roster(a,team['support'],team.get('own_only',False))==team['target_ids'],'启动前队伍发生变化。')
     dev.guard()
 
-def validate_config(cfg):
-    require(cfg.get('clearAP') in (0,False),'请先在 BBC 关闭清空 AP，才能按规划局数停止。')
+def validate_config(cfg,*,allow_clear=False):
+    import diagnostics
+    diagnostics.detail('config',ap=bool(cfg.get('clearAP')),restart=bool(cfg.get('gameCrushRestart') or cfg.get('stuckRestart')))
+    require(cfg.get('clearAP') in ((0,1) if allow_clear else (0,)),'无法确认 BBC 清空 AP 已关闭。')
     require(not cfg.get('gameCrushRestart') and not cfg.get('stuckRestart'),
             '请先在 BBC 关闭异常自动重启，避免识别失败后重复开战。')
     require(cfg.get('addFriend',0) in (0,1),'无法识别 BBC 的自动申请好友设置。')
@@ -227,6 +229,12 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
             cfg=dev.guard()
             if bundle.get('_script') and bridge.config_id(cfg)!=bundle['_script']:
                 raise RuntimeError('BBC 脚本在确认后发生变化，请重新核对固定站位。')
+            if cfg.get('clearAP')==1:
+                validate_config(cfg,allow_clear=True)
+                require(not cancelled(),'已取消启动。')
+                cfg=bridge.disable_clear_ap(cfg)
+                if bundle.get('_script'):bundle['_script']=bridge.config_id(cfg)
+                log('已关闭 BBC 当前标签页的清空 AP，按本次设定局数停止。')
             dev.expected=cfg
             apple=validate(cfg,initial=(cancelled,log))
             dev.refill_apple=apple
@@ -365,7 +373,7 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
                                if max(step['start'],start-5)<=i<start and rows}
                         try:
                             tracker=watch.launch(dev,n,log,commit,cancelled,score_base=base,
-                                                 prior=prior,order=order,detector=detector)
+                                                 prior=prior,order=order,detector=detector,manage_full=manage)
                         except overflow.Full as full:
                             require(start+full.won==number and not bridge.state()['device_running'],'满仓时局数或 BBC 状态不确定。')
                             sent=False

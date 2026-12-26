@@ -414,6 +414,25 @@ EXTENSION=''.join(line for line in TIMED_EXTENSION.splitlines(True) if not line.
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+PRE_AP_EXTENSION=EXTENSION
+EXTENSION+=r'''
+def _bd_ap_off(expected):
+    with _bd_lock:
+        page=get_bb_page()
+        if (not page or _bd_roster or _bd_session or _bd_script or page.device.running or not page.device.available
+            or page.stopping or _bd_status.get('state')=='working' or not popup_event_queue.empty()
+            or page.SS.get('server')!='CH' or expected!=_bd_digest(page.SS)
+            or getattr(page,'_maa_battle_start',{}).get('status')=='scheduled'):
+            return {'success':False,'error':'stale or busy'}
+        ensure_imports()
+        if getattr(CT,'SettingOn',False) or getattr(CT,'LongEffectOn',False) or page.SS.get('clearAP')!=1:
+            return {'success':False,'error':'editing or invalid'}
+        page.SS['clearAP']=0
+        return {'success':True,'clearAP':0}
+
+CommandDispatcher.HANDLERS.update(bond_ap_off=_bd_ap_off)
+'''
+
 def resolve(maa):
     src=maa/'BBchannel/dist/BBchannel64'
     if not (src/'BBchannel.exe').is_file():
@@ -464,7 +483,7 @@ def prepare(maa=None,base=None):
 def compatible(layout,s):
     exe,version,_,_=resolve(layout)
     # The server may come from a newer verified kit used with the same BBC.
-    return (s.get('adapter') in {fingerprint(layout,exe,sha,ext) for sha in SERVERS for ext in (EXTENSION,TIMED_EXTENSION,TEAM_EXTENSION,LEGACY_EXTENSION)}
+    return (s.get('adapter') in {fingerprint(layout,exe,sha,ext) for sha in SERVERS for ext in (EXTENSION,PRE_AP_EXTENSION,TIMED_EXTENSION,TEAM_EXTENSION,LEGACY_EXTENSION)}
             and s.get('bbcVersion')==version and all(s.get(k) is True for k in
             ('devicesApi','continueBond','supportApi','settingsApi')))
 
@@ -538,6 +557,10 @@ def launch(*,for_rotation=False):
         except RuntimeError as e:
             state=None
             last_error=e
+    import diagnostics
+    diagnostics.detail('bbc',started=proc is not None,connected=connected,ready=bool((state or {}).get('ready')),
+                       available=bool((state or {}).get('device_available')),working=bool((state or {}).get('device_running')),
+                       errorCode=1 if last_error else 2 if state is None else 3)
     if last_error:raise ValueError('BBC 尚未就绪。'+str(last_error)) from None
     if connected:
         return dict(ready=False,started=proc is not None,

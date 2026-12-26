@@ -22,7 +22,7 @@ def modal():
 
 class Inventory(TestCase):
     def test_positive_only_for_held_servants(self):
-        for text in ('从者持有数超过上限。','持有的从者数量已达到上限。','从者的持有数已满！'):
+        for text in ('从者数已超上限。','从者持有数超过上限。','持有的从者数量已达到上限。','从者的持有数已满！'):
             self.assertTrue(inv._notice([(text,.99)]))
             self.assertFalse(inv._notice([(text,.73)]))
         self.assertTrue(inv._notice([('从者持有数',.99),('已达到上限',.95)]))
@@ -120,6 +120,27 @@ class Interrupt(TestCase):
         self.setup_frames(['unknown'],2)
         with self.assertRaisesRegex(RuntimeError,'无法核实'):self.launch(3)
         self.commit.assert_not_called()
+
+    def test_approved_full_stops_owned_batch_after_repeated_proof(self):
+        self.setup_frames(['battle','loot','unknown'],2,stopped=False)
+        active=dict(device_running=True,battle_settings=dict(battle_type_index=0,run_times=2))
+        self.dev.peek.return_value=self.dev.snap.return_value
+        self.tested.side_effect=None
+        self.tested.return_value=True
+        bridge.state.side_effect=[active]*4+[dict(active,device_running=False)]*10
+        with self.assertRaises(inv.Full) as caught:
+            watch.launch(self.dev,3,Mock(),self.commit,lambda:False,manage_full=True)
+        self.assertEqual(caught.exception.won,1)
+        self.stop.assert_called_once()
+        self.commit.assert_called_once()
+        self.assertFalse(self.dev.bbc_active)
+
+    def test_approved_full_changed_frame_does_not_stop(self):
+        self.setup_frames(['battle','loot','unknown'],2,stopped=False,second=False)
+        self.dev.snap.side_effect=[self.dev.snap.return_value]*4+[RuntimeError('读取停止')]
+        with self.assertRaisesRegex(RuntimeError,'读取停止'):
+            watch.launch(self.dev,3,Mock(),self.commit,lambda:False,manage_full=True)
+        self.stop.assert_not_called()
 
     def test_stop_not_confirmed(self):
         self.setup_frames(['unknown'],3,stopped=False)

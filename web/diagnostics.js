@@ -1,6 +1,7 @@
 (() => {
   'use strict';
   const byId = id => document.getElementById(id);
+  const details = byId('diag-details');
   const capture = byId('diag-capture');
   const attach = byId('diag-attach');
   const download = byId('diag-export');
@@ -36,6 +37,8 @@
 
   function display(msg) {
     status.textContent = msg;
+    details.checked = Boolean(state?.details);
+    details.disabled = active || !state;
     capture.checked = Boolean(state?.enabled);
     capture.disabled = active || !state;
     attach.checked = false;
@@ -50,11 +53,11 @@
     display('正在读取本机运行日志…');
     let msg;
     try {
-      state = change === null ? await call('diag-info') : await call('diag-set', {enabled:change});
-      msg = state.logs ? '导出最近的脱敏日志，默认不含截图。' : '暂无记录，执行周回或检查连接后可导出。';
+      state = change === null ? await call('diag-info') : await call('diag-set', typeof change==='object'?change:{enabled:change});
+      msg = state.logs ? '导出包含诊断信息，完整截图需另选。' : '暂无记录，执行周回或检查连接后可导出。';
       if (state.image) {
         const date = state.image.match(/^game-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)-/);
-        if (date) msg = '最近的截图时间为 ' + date.slice(1,4).join('-') + ' ' + date.slice(4).join(':') + '，默认不附加。';
+        if (date) msg = '最近的截图时间为 ' + date.slice(1,4).join('-') + ' ' + date.slice(4).join(':') + '，完整截图需另选。';
       }
     } catch (e) {
       msg = e.message;
@@ -64,9 +67,18 @@
     }
   }
 
+  details.addEventListener('change', () => {
+    if (!details.checked && !confirm('关闭会清除已保存的局部图，保留文字记录。继续吗？')) {
+      details.checked=true;
+      return;
+    }
+    refresh({details:details.checked});
+  });
   capture.addEventListener('change', () => {
     if (!capture.checked && state?.image && !confirm('关闭后将删除现有报错截图，保留文字日志。继续吗？')) {
-      capture.checked = true;
+      details.checked = Boolean(state?.details);
+    details.disabled = active || !state;
+    capture.checked = true;
       return;
     }
     refresh(capture.checked);
@@ -94,7 +106,7 @@
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
-      msg = add ? '已导出日志和最近一张报错截图，分享前请检查画面。' : '已导出脱敏日志，未附截图。';
+      msg = add ? '已导出日志和最近一张报错截图，分享前请检查画面。' : '已导出诊断包，可能含报错局部图，请检查后再分享。';
     } catch (e) {
       msg = e.message;
     } finally {

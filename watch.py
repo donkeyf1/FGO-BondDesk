@@ -167,7 +167,7 @@ def _overflow_clear(tracker,settings,mismatch):
             and str(settings.get('run_times'))==str(tracker.limit-tracker.won))
 
 def launch(dev,n,log,commit,cancelled,record=None,score_base=None,prior=None,
-           detector=None,order=None):
+           detector=None,order=None,manage_full=False):
     """只启动一次。未知启动结果时不重复发送。"""
     require(not cancelled(),'已取消启动。')
     owned=False
@@ -194,6 +194,7 @@ def launch(dev,n,log,commit,cancelled,record=None,score_base=None,prior=None,
         completed_at=None
         last_settings={}
         ap_since=None
+        check_full_at=0
         next_deadline=start+480
         slow=ap_warned=overdue=waiting_finish=False
         while True:
@@ -235,7 +236,27 @@ def launch(dev,n,log,commit,cancelled,record=None,score_base=None,prior=None,
                        and str(settings.get('run_times'))==str(n-tracker.won)
                        and settings.get('battle_type_index')==0)
                 raise SupportLost(clear)
-            # BBC 独占运行期。停机后才核实满仓，并复查局数和画面。
+            # 仅已开启种火处理的本批次，且实测结算与 BBC 剩余次数一致才检查。
+            if (manage_full and owned and active and k=='unknown' and now>=check_full_at
+                    and _overflow_clear(tracker,settings,mismatch) and overflow._buttons(a)):
+                check_full_at=now+10
+                if overflow.detect(a):
+                    time.sleep(1.2)
+                    _,second,_=dev.snap()
+                    if not overflow.detect(second):continue
+                    status=bridge.state()
+                    if not status['device_running'] or not _overflow_clear(tracker,status.get('battle_settings') or {},mismatch):
+                        continue
+                    if not overflow.unchanged(second,dev.peek()[1]):continue
+                    require(not cancelled(),'已请求暂停。')
+                    log('连续确认从者满仓，局数相符，正在请求 BBC 停止本批次。')
+                    stop_owned(log)
+                    dev.bbc_active=False
+                    owned=False
+                    active=False
+                    a=dev.snap()[1]
+                    require(overflow.detect(a),'BBC 停止后满仓提示已变化，请核对画面。')
+            # 停机后再次复查局数和画面，停止本身不增加战果。
             if armed and not active and k in ('unknown','disconnect') and overflow._buttons(a) and overflow.detect(a):
                 require(_overflow_clear(tracker,settings,mismatch),
                         '检测到从者满仓，但无法核实实际结算次数，请手动核对进度。')
@@ -333,12 +354,12 @@ def launch(dev,n,log,commit,cancelled,record=None,score_base=None,prior=None,
                 # 此处只请求游戏内复核，不凭停机、估算或剩余次数认定满绊。
                 if (detector and not tracker.capped and settled_victory and tracker.won
                         and not tracker.fighting and not tracker.candidate and mismatch is None
-                        and k=='victory' and d['proof'] and now>=grace-8
+                        and (k=='victory' and d['proof'] or k=='unknown') and now>=grace-8
                         and isinstance(dev.expected,dict) and dev.expected.get('fullFriendshipStop')==1
                         and settings.get('battle_type_index')==0
                         and str(settings.get('run_times')) in (str(need),str(need+1))):
                     import navigation
-                    if d.get('bond_reward') or navigation.experience_page(a):
+                    if d.get('bond_reward') or (k=='victory' and navigation.experience_page(a)) or navigation.bond_card_action(a):
                         tracker.needs_cap_check=True
                         log('BBC 已停在战后奖励页，未捕获全部满绊标记，转到游戏内核对目标等级。')
                         return tracker

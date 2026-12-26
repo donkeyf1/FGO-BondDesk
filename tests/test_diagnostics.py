@@ -39,6 +39,32 @@ class JournalTest(unittest.TestCase):
             self.assertIsNone(z.testzip())
             return {name:z.read(name) for name in z.namelist()}
 
+    def test_automatic_crops_related_to_errors_and_opt_out(self):
+        self.assertTrue(self.api('info')['details'])
+        for i in range(7):
+            dg.start('auto',self.plan,1,6)
+            dg.recognition(self.frame,'ce','PNG')
+            dg.error('run',RuntimeError('预览不符'))
+            dg.finish(True)
+        files=self.archive()
+        names=[k for k in files if k.startswith('view-')]
+        self.assertEqual(len(names),6)
+        events=[json.loads(line) for k,b in files.items() if k.endswith('jsonl') for line in b.splitlines()]
+        self.assertEqual(set(names),{x['detailImage'] for x in events if x['event']=='任务暂停'} & set(files))
+        self.assertTrue(all(x['recent'][-1]['page']=='ce' for x in events if x['event']=='报错'))
+        self.assertFalse(self.api('set',details=False)['details'])
+        self.assertFalse(any(x.endswith('.png') for x in self.archive()))
+
+    def test_capacity_crop_survives_transition_without_saving_map(self):
+        dg.start('auto',self.plan,1,6)
+        dg.remember_full(self.frame)
+        dg.recognition(self.frame,None,'PNG')
+        dg.finish(True)
+        self.assertEqual(self.api('info')['count'],1)
+        import cv2
+        crop=next(data for name,data in self.archive().items() if name.startswith('view-'))
+        self.assertEqual(cv2.imdecode(np.frombuffer(crop,np.uint8),1).shape,(490,878,3))
+
     def test_journal(self):
         self.assertFalse(self.api('info')['enabled'])
         dg.start('auto', self.plan, 1, 6)
@@ -58,7 +84,7 @@ class JournalTest(unittest.TestCase):
         dg.finish(True)
         self.assertFalse(self.api('info')['image'])
         files = self.archive()
-        self.assertFalse(any(s.endswith('.png') for s in files))
+        self.assertFalse(any(s.startswith('game-') for s in files))
         journal = next(d for k,d in files.items() if k.endswith('.jsonl')).decode('utf8')
         for field in ('custom-secret-name','private_folder','Users','5555','127.0','HiddenToken','1234567'):
             self.assertNotIn(field, journal)
@@ -116,7 +142,7 @@ class JournalTest(unittest.TestCase):
                 dg.recognition(self.frame,None,'RAW')
                 dg.finish(True)
             self.assertEqual(bool(self.api('info')['image']),enabled)
-            self.assertFalse(any(x.endswith('.png') for x in self.archive()))
+            self.assertFalse(any(x.startswith('game-') for x in self.archive()))
 
     def test_retention_and_allowlist(self):
         with self.assertRaises(ValueError):

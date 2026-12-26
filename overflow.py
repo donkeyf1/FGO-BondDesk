@@ -20,7 +20,7 @@ def _text(value):
     return re.sub(r'[\s，。！、：.,!:「」【】]','',unicodedata.normalize('NFKC',value))
 
 
-_SUBJECT=r'(?:从者(?:的)?(?:持有(?:数量?|量)?|数量)|持有(?:的)?从者(?:数量?)?)'
+_SUBJECT=r'(?:从者(?:的)?(?:持有(?:数量?|量)?|数量?)|持有(?:的)?从者(?:数量?)?)'
 _FULL=re.compile(_SUBJECT+r'(?:已经|已)?(?:达到|达|超过|超出|超越|超|到达)(?:(?:可)?持有(?:数量?)?)?上限'
                  r'|'+_SUBJECT+r'(?:上限)?(?:已经|已)满')
 _OTHER=re.compile(r'概念礼装|指令纹章|礼物盒|礼物箱|礼品盒|灵基保管室.{0,6}(?:上限|已满)|保管室(?:中|内|的)?从者'
@@ -88,6 +88,9 @@ def _inspect(a):
             return False,None
         close=[p for (p,_),(text,score) in zip(buttons,readings[len(lines):])
                if score>=.95 and text.strip() in ('关闭','取消')]
+        import diagnostics
+        diagnostics.remember_full(a)
+        diagnostics.detail('capacity',full=True,buttons=len(buttons),matched=len(close)==1)
         return True,close[0] if len(close)==1 else None
     except (ImportError,RuntimeError,OSError,TypeError,ValueError,AttributeError):
         return False,None
@@ -95,6 +98,12 @@ def _inspect(a):
 
 def detect(a):
     return _inspect(a)[0]
+
+
+def unchanged(before,after):
+    if not _buttons(after) or _buttons(before)!=_buttons(after):return False
+    delta=cv2.absdiff(before[140:590,210:1070],after[140:590,210:1070])
+    return bool((delta.max(2)>30).mean()<.007)
 
 
 def dismiss(dev):

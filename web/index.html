@@ -72,7 +72,7 @@
 </section>
 <dialog class="desk-dialog" id="desk-about" aria-labelledby="desk-about-title">
   <div class="desk-dialog-head"><h2 id="desk-about-title">关于羁绊手帐</h2><button type="button" class="desk-close" id="about-close" aria-label="关闭关于">×</button></div>
-  <p class="note">FGO Bond Desk · Windows x64 · 1.0.2</p>
+  <p class="note">FGO Bond Desk · Windows x64 · 1.0.3</p>
   <div class="desk-safety">
     <strong>桌面版开发与维护 · <span id="author-name">donkey</span></strong>
     <p><a id="author-video" href="https://www.bilibili.com/video/BV1ZCStznEpG/" target="_blank" rel="noopener noreferrer">在 B 站观看使用教程 ↗</a></p>
@@ -121,14 +121,15 @@
     <pre id="link-report" hidden></pre>
   </div>
   <div class="desk-safety" id="desk-diagnostics"><strong>运行日志与报错</strong>
-    <p class="note">本机保留近 7 天的脱敏日志。截图默认关闭，可能含玩家信息。</p>
-    <label class="check"><input type="checkbox" id="diag-capture" disabled> 报错时保留最近的游戏画面</label>
+    <p class="note">本机保留近 7 天的诊断日志，不会自动上传。导出前请检查画面和队伍信息。</p>
+    <label class="check"><input type="checkbox" id="diag-details" disabled> 默认保留并导出最近 6 张报错局部图（编队、礼装、筛选、满仓）</label>
+    <label class="check"><input type="checkbox" id="diag-capture" disabled> 另存最近一次报错的完整游戏画面</label>
     <div class="desk-actions"><button type="button" id="diag-export" disabled>导出报错 ZIP</button><label class="check"><input type="checkbox" id="diag-attach" disabled> 本次附上最近一张报错截图</label></div>
     <p id="diag-status" role="status"></p>
   </div>
   <p class="note" id="desk-error" role="status"></p>
   <div class="desk-dialog-head"><button type="button" id="desk-forget" class="desk-link">清除本机账号缓存</button><button type="button" class="primary" id="desk-save">完成</button></div>
-  <p class="desk-foot">羁绊手帐 · Windows 正式版 1.0.2 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
+  <p class="desk-foot">羁绊手帐 · Windows 正式版 1.0.3 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
 </dialog>
 <dialog class="desk-dialog" id="desk-picker" aria-labelledby="pick-title">
   <div class="desk-dialog-head"><h2 id="pick-title">选择历史数据</h2><button type="button" id="pick-close" class="desk-close" aria-label="关闭">×</button></div>

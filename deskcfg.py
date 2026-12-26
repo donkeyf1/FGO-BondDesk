@@ -9,7 +9,7 @@ WEB=ROOT/'web'
 USER=Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'AppData/Local')))/'BondDesk'
 STATE=USER/'records'
 SETTINGS=USER/'preferences.json'
-VERSION='1.0.2'
+VERSION='1.0.3'
 mutex=threading.Lock()
 def load():
     if SETTINGS.exists():

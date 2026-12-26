@@ -1269,7 +1269,8 @@ async function proceed(mode){
         if(mode==='auto')msg.push('需要时会临时同步 BBC 的从者，完成后还原。运行期间请勿编辑或另存脚本。');
       }
       msg.push(ownOnly?'仅核对自有编队。请自行确认助战适合当前脚本。':'同时核对助战从者和礼装。');
-      if(mode==='auto')msg.push(endOnCap?'请在 BBC 设置满绊、满仓停止。运行期间手帐只观察，不因等待助战、补给或超时而停止 BBC。BBC 自行停止后，若本段目标已全部满绊，按计划收段。':'沿用 BBC 的满绊停止设置。');
+      if(mode==='auto')msg.push('启用种火处理时，连续核实从者满仓且局数一致后，手帐可停止本批 BBC，处理后从未结算局继续。');
+      if(mode==='auto')msg.push(endOnCap?'请在 BBC 设置满绊、满仓停止。手帐不因等待助战、补给或超时而停止 BBC。BBC 自行停止后，若本段目标已全部满绊，按计划收段。':'沿用 BBC 的满绊停止设置。');
       if(mode==='auto'){
         if(data.ack){
           let q=data.saved.reason||'请先核对实际战果。';
@@ -1278,7 +1279,7 @@ async function proceed(mode){
           if(!confirm(q)){report('未启动，保留原进度。');return;}
         }
         msg.push('第 '+first+' 至 '+lastRun+' 局，最多 '+count+' 局'+(data.ap?'，最多 '+fmt(count*data.ap)+' AP。':'。'));
-        msg.push('BBC 负责段内补给。换段回关 AP 不足时，手帐优先使用 BBC 指定的苹果，按游戏默认用量确认。首选不可用时，仅在 BBC 允许时改用其他苹果，否则暂停。不会使用圣晶石。不限苹果总数，请核对脚本、助战与补给设置。');
+        msg.push('启动时自动关闭 BBC 当前战斗标签的「清空 AP」，不修改已保存的脚本。BBC 负责段内补给。换段回关 AP 不足时，手帐优先使用 BBC 指定的苹果，按游戏默认用量确认。首选不可用时，仅在 BBC 允许时改用其他苹果，否则暂停。不会使用圣晶石。不限苹果总数，请核对脚本、助战与补给设置。');
         if(embers)msg.push(globalThis.emberUI.describe());
         msg.push(allowItems?'允许使用出击道具。手帐按方案开关茶壶，其他道具沿用游戏开关。请核对库存与授权。':'出击道具未授权。若开关开启且未确认库存为零，将暂停。');
         if(data.auto){

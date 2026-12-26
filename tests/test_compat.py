@@ -21,6 +21,63 @@ def endpoints(a,b):
     def ep(z):return z if isinstance(z,dict) else dict(kind='Android',serial=z)
     return dict(snapshot=ep(a),operate=ep(b))
 
+class BondReward(TestCase):
+    def test_double_check_each_step_and_ignore_transient_frame(self):
+        import navigation as n
+        dev=Mock()
+        dev.cancelled.return_value=False
+        def frame(*anchors):
+            a=np.zeros((720,1280,3),np.uint8)
+            for key,x,y in anchors:
+                t=n.REF[key]
+                a[y:y+len(t),x:x+len(t[0])]=t
+            return None,a,None
+        show=frame(('ceTouch',505,672),('ceFrame',548,48),('ceType',595,597))
+        detail=frame(('ceBack',3,10),('ceInfo',708,106),('ceSkill',518,471),('ceLabel',1162,62))
+        dev.snap.side_effect=[show,detail,show,show,detail,detail,(None,frame()[1],'confirm')]
+        with patch.object(n,'targets'),patch.object(n,'_check_capacity'),patch.object(n,'assist_page',return_value=False),patch.object(n.apguard,'panel',return_value=None),patch('time.sleep'):
+            n.back_to_team(dev,{}, {}, {})
+        self.assertEqual([c.args[-2:] for c in dev.run.call_args_list],[(640,688),(35,40)])
+
+
+    def test_show_and_detail_require_independent_anchors(self):
+        import navigation as n
+        for action,anchors in [
+          ((n.CE_SHOW,(640,688)),[('ceTouch',505,672),('ceFrame',548,48),('ceType',595,597)]),
+          ((n.CE_INFO,(35,40)),[('ceBack',3,10),('ceInfo',708,106),('ceSkill',518,471),('ceLabel',1162,62)])]:
+            frame=np.zeros((720,1280,3),np.uint8)
+            for key,x,y in anchors:
+                t=n.REF[key]
+                h,w=t.shape[:2]
+                self.assertIsNone(n.bond_card_action(frame))
+                frame[y:y+h,x:x+w]=t
+            self.assertEqual(n._action(frame,{}),action)
+            frame[:100]=0
+            self.assertIsNone(n.bond_card_action(frame))
+
+class Preview(TestCase):
+    def test_occluded_card(self):
+        import runner as r
+        dev=Mock()
+        h=dict(x=807,y=608,remove_y=683,id='1',name='甲',mlb=True,current=False)
+        page=(b'',None)
+        with patch.object(r.ce,'preview_ce',return_value=dict(recognized=False)) as preview, \
+             patch.object(r.ce,'find_ce',return_value=[]), \
+             patch.object(r,'_preview_title',return_value=True) as title, \
+             patch.object(r.ce,'remove_button',return_value=h) as button:
+            r.confirm_selection(dev,page,h,'甲'+r.MLB,False)
+            button.assert_called_once_with(None,medium=True)
+            dev.act.assert_called_once()
+            dev.reset_mock()
+            for bad in (dict(x=647),dict(remove_y=510),dict(mlb=None),dict(name='乙')):
+                with self.assertRaises(RuntimeError):r.confirm_selection(dev,page,dict(h,**bad),'甲'+r.MLB,False)
+            title.return_value=False
+            with self.assertRaises(RuntimeError):r.confirm_selection(dev,page,h,'甲'+r.MLB,False)
+            title.return_value=True
+            preview.return_value=dict(recognized=True,name='乙')
+            with self.assertRaises(RuntimeError):r.confirm_selection(dev,page,h,'甲'+r.MLB,False)
+            dev.act.assert_not_called()
+
 class Address(TestCase):
     def setUp(self):
         self.ids={ONE:A,OLD:A,TWO:B,LD:A}
@@ -171,10 +228,14 @@ class Filter(TestCase):
         menu.scroll.assert_not_called()
 
     def test_grid_text_can_replace_both_missing_titles(self):
-        for dy in (0,41):
+        for dy in (0,41,-50):
             a=self.frame(0,dy,{0,8})
             a[116+dy:153+dy,587:692]=0
             a[272+dy:311+dy,606:674]=0
+            if dy==-50:
+                header=f.REF['header']
+                h,w=header.shape[:2]
+                a[47:47+h,569:569+w]=header if header.ndim==3 else header[:,:,None]
             for i in f.SV_LABELS:
                 x,y=f.CELLS[i]
                 label=f.REF['svLabel'+str(i)]

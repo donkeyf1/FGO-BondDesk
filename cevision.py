@@ -264,10 +264,10 @@ _REMOVE_TEXT=np.unpackbits(np.frombuffer(bytes.fromhex(
 ),np.uint8))[:23*44].reshape(23,44)
 
 
-def remove_button(frame):
+def remove_button(frame,*,medium=None):
     # 在原图上找白色按钮，避免缩小后再二值化丢失笔画。中图各列存在一像素取整差。
     if not _list_page(frame):return None
-    medium=cardlayout.size(frame)=='中'
+    if medium is None:medium=cardlayout.size(frame)=='中'
     centers=([round(166+i*160.3) for i in range(7)] if medium else [x+59 for x in _COLS])
     ink=(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)<146).astype(np.float32)
     glyph=_REMOVE_TEXT.astype(np.float32)

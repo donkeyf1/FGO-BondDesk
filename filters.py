@@ -171,9 +171,9 @@ def _sv_grid(a):
         h,w=tpl.shape
         left=x-w//2
         top=y-h//2
-        patch=gray[top-23:top+h+46,left-13:left+w+13]
+        patch=gray[top-65:top+h+46,left-13:left+w+13]
         _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(patch,tpl,cv2.TM_CCOEFF_NORMED))
-        if score>=.83:hits.append((i,u-13,v-23))
+        if score>=.83:hits.append((i,u-13,v-65))
     if len(hits)<6 or len({i//5 for i,x,y in hits})<4:return None
     if not aligned(*[(x,y) for i,x,y in hits]):return None
     return tuple(int(v) for v in np.median([(x,y) for i,x,y in hits],axis=0))
@@ -184,6 +184,8 @@ def _sv_state(a):
     thumb=_sv_thumb(a)
     detail=f'稀有度 {rare}（{s1}），职阶 {cls}（{s2}），滑块 {thumb}'
     shift=cls if aligned(rare,cls) and -23<=cls[1]<=46 else _sv_grid(a)
+    import diagnostics
+    diagnostics.detail('filter',rare=s1,role=s2,thumb=thumb,matched=shift is not None,offset=shift[1] if shift else None)
     check(shift is not None and thumb is not None and 96<=thumb<=122,
           '未定位筛选顶部分组，'+detail)
     dx,dy=shift

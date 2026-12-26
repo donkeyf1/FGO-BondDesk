@@ -235,7 +235,7 @@ class Jobs:
                         cfg=bridge.bbc_idle()
                         if b.get('_script') and bridge.config_id(cfg)!=b['_script']:
                             raise RuntimeError('BBC 脚本已改变，请重新确认固定站位。')
-                        if mode=='auto':engine.validate_config(cfg)
+                        if mode=='auto':engine.validate_config(cfg,allow_clear=True)
                         fixed,sync=runner.validate_range(b,cfg,first,last if mode=='auto' else first)
                         if mode=='auto' and sync:bridge.slots_ready()
                         if self.stop.is_set():raise RuntimeError('已请求暂停。')

@@ -144,6 +144,7 @@ def _select_support(dev,step,cfg):
     require(not dev.cancelled(),'已请求暂停。')
     done=False
     deadline=None
+    screen_retries=0
     try:
         dev.bbc_active=True
         bridge._request('bond_assist_select')
@@ -155,6 +156,23 @@ def _select_support(dev,step,cfg):
                 time.sleep(.3)
                 continue
             if not bridge.state()['device_running']:dev.bbc_active=False
+            # 仅在 BBC 还没开始切职阶或选人时重试。名单加载时刷新按钮可能稍晚出现。
+            if state=='failed':
+                import diagnostics
+                phase=str(st.get('detail','')).split(' / ')[0]
+                diagnostics.detail('support',retry=screen_retries,working=dev.bbc_active,
+                                   step={'prepare':1,'screen':2,'class':3,'support':4,'stop':5}.get(phase,0))
+            if (state=='failed' and st.get('detail')=='screen / RuntimeError'
+                    and not dev.bbc_active and not done and screen_retries<3):
+                screen_retries+=1
+                dev.log(f'助战列表暂未就绪，等待加载后重试（{screen_retries}/3）。')
+                time.sleep(1.5*screen_retries)
+                require(not dev.cancelled(),'已请求暂停。')
+                require(dev.guard()==cfg and assist_page(dev.snap()[1]),'助战列表或 BBC 配置已改变，未重试。')
+                require(not dev.cancelled(),'已请求暂停。')
+                dev.bbc_active=True
+                bridge._request('bond_assist_select')
+                continue
             require(state in ('working','done'),'BBC 选择助战未完成，请检查配置和列表。'+str(st.get('detail',''))[:70])
             _,a,page=dev.peek()
             _check_capacity(a)
@@ -247,7 +265,25 @@ def experience_page(a):
             and search(a,(668,173,853,231),REF['expHeading'])[0]>.91)
 
 
+CE_SHOW='继续羁绊礼装展示'
+CE_INFO='关闭羁绊礼装详情'
+
+def bond_card_action(a):
+    # 仅用于已结算后的回关。展示与详情都不能独立作为结算凭据。
+    if getattr(a,'shape',None)!=(720,1280,3):return None
+    def hit(key,x,y,score=.88):
+        t=REF[key]
+        h,w=t.shape[:2]
+        return search(a,(x-5,y-5,x+w+5,y+h+5),t)[0]>=score
+    if hit('ceTouch',505,672,.82) and hit('ceFrame',548,48) and hit('ceType',595,597,.80):
+        return CE_SHOW,(640,688)
+    if hit('ceBack',3,10) and hit('ceInfo',708,106) and hit('ceSkill',518,471) and hit('ceLabel',1162,62):
+        return CE_INFO,(35,40)
+    return None
+
+
 def _action(a,quest,allow_map=False,*,add_friend=False):
+    if card:=bond_card_action(a):return card
     d=rv.detect_frame(a)
     k=d['kind']
     if k in ('disconnect','defeat','support_lost','battle'):
@@ -306,6 +342,8 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
     submitted=None
     reply_deadline=None
     reward_count=0
+    card_steps=0
+    card_retry_at=0
     list_seen=False
     while time.monotonic()<deadline:
         require(not dev.cancelled(),'已请求暂停。')
@@ -362,10 +400,19 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
             # 补给后有些客户端会退回关卡列表，重新核对标记，再进入一次。
             used.discard(action[0])
             reply_deadline=None
+        if action and action[0] in (CE_SHOW,CE_INFO):
+            require(card_steps<10,'羁绊礼装展示重复出现，未继续点击。')
+            if action[0] in used:
+                if time.monotonic()<card_retry_at:
+                    time.sleep(.35)
+                    continue
+                used.discard(action[0])
+                dev.log('礼装奖励画面仍未切换，重新确认后重试。')
         if action and (action[0] not in used or (action[0]=='确认牵绊等级提升奖励' and reward_count<5)):
             title,point=action
             if title=='上次执行的关卡':
-                require(from_result or '已核对关卡列表' in used,
+                # 关闭满仓提示后可能经黑屏直接回到列表。只读回关仍核实标记，不点击出击。
+                require(stop_at_list or from_result or '已核对关卡列表' in used,
                         '缺少从本段结算进入关卡列表的记录。')
                 started=time.monotonic()
                 _,point=checked_card(dev,quest,a,point)
@@ -379,7 +426,13 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
                     time.sleep(.35)
                     continue
             dev.log('换段准备  ·  '+title)
-            if title=='确认牵绊等级提升奖励':reward_count+=1
+            if title=='确认牵绊等级提升奖励':
+                reward_count+=1
+                used.difference_update((CE_SHOW,CE_INFO))
+            if title in (CE_SHOW,CE_INFO):
+                card_steps+=1
+                card_retry_at=time.monotonic()+4
+                used.discard(CE_SHOW if title==CE_INFO else CE_INFO)
             used.add(title)
             dev.run('shell','input','tap',*point)
             deadline=time.monotonic()+150

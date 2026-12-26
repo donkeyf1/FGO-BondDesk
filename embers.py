@@ -74,13 +74,13 @@ def portrait(a,x,y,tiny):
 def rarity(a,x,y,tiny=False):
     if tiny:
         if score(a,x-13,y+37,T['tinyGold'])<.80:return 0
-        t=T['tinyRow'] if y==244 else T['tinyStars']
-        five=score(a,x-6,y+23,t)
-        four=score(a,x,y+23,T['tinyFour'])
+        templates=('tinyRow','tinyExpFiveRow') if y==244 else ('tinyStars','tinyExpFive')
+        five=max(score(a,x-6,y+23,T[k]) for k in templates)
+        four=max(score(a,x,y+23,T[k]) for k in ('tinyFour','tinyFourExp'))
     else:
         if score(a,x-20,y+55,T['gold'])<.80:return 0
-        five=score(a,x-9,y+34,T['stars'])
-        four=score(a,x-1,y+34,T['fourStars'])
+        five=max(score(a,x-9,y+34,T[k]) for k in ('stars','starsStore'))
+        four=max(score(a,x-1,y+34,T[k]) for k in ('fourStars','fourExp'))
     # 四星、五星图案间距不同。星标、经验值字样与卡面必须全部相符。
     kind=portrait(a,x,y,tiny)
     if kind==5 and five>.89 and five-four>.16:return 5
@@ -157,18 +157,24 @@ def sell_batch(dev,settings,expected):
 
 
 def grid(a):
-    for n in (7,6,5):
-        if near(a,6,650,'grid'+str(n),.90):return n
-    return 0
+    import cardlayout
+    return {'小':7,'中':6,'大':5}.get(cardlayout.size(a),0)
 
 
-def layout(dev,valid,target=7):
-    initial=grid(wait(dev,lambda b:valid(b) and empty(b) and grid(b),'空选中列表'))
+def layout(dev,valid,target=7,*,lantern_list=False):
+    # 梦火名单是单选页，不能复用种火列表的选中数量。
+    def safe(b):
+        return valid(b) and (lantern_list or empty(b))
+    label='梦火' if lantern_list else '种火'
+    initial=grid(wait(dev,lambda b:safe(b) and grid(b),label+'列表尺寸'))
     old=initial
     for _ in range(3):
-        if old==target:return initial
-        click(dev,lambda b:valid(b) and empty(b) and grid(b)==old,30,670,'卡面排列按钮',1)
-        a=wait(dev,lambda b:valid(b) and grid(b) not in (0,old),'切换卡面列数')
+        if old==target:
+            wait(dev,lambda b:safe(b) and grid(b)==target,label+'列表排列稳定')
+            if initial!=target:dev.log(f'{label}列表已从 {initial} 列切到 {target} 列。')
+            return initial
+        click(dev,lambda b:safe(b) and grid(b)==old,30,670,'卡面排列按钮',1)
+        a=wait(dev,lambda b:safe(b) and grid(b) not in (0,old),'切换卡面列数')
         old=grid(a)
     raise RuntimeError('无法设置种火列表列数。')
 
@@ -241,26 +247,41 @@ def clean_list(dev,kind,opts,remaining):
     if not space:return 0,True
     original=layout(dev,valid)
     done=0
-    # 两星级分别筛选，每种只处理这一档，先四星。
-    for rank in sorted(opts['stars']):
-        if done>=remaining or not space:break
-        dev.log(f'正在筛选 {rank} 星经验值，核实种火卡面。')
-        a=ember_filter.apply(dev,kind,[rank],valid)
-        while done<remaining and space:
-            a=wait(dev,lambda b:valid(b) and empty(b) and grid(b)==7 and
-                   (near(b,307 if kind=='store' else 303,415,'none') or bool(cards(b,[rank]))),'种火卡面及星级',5)
-            if near(a,307 if kind=='store' else 303,415,'none'):break
-            expected=cards(a,[rank])[:min(space,remaining-done,18)]
-            require(expected,'未能核实经验值卡面与星级，不执行。')
-            if kind=='store':
-                archive_batch(dev,expected,space)
-                space-=len(expected)
-            else:
-                sell_batch(dev,opts,expected)
-                sell_receipt(dev)
-            done+=len(expected)
-            action='变还' if kind=='sell' else '存入'
-            dev.log(f'已核实{action} {len(expected)} 张 {rank} 星种火。')
+    ranks=sorted(opts['stars'])
+    label='、'.join(map(str,ranks))
+    dev.log(f'正在筛选 {label} 星经验值，逐张核实种火卡面。')
+    ember_filter.apply(dev,kind,ranks,valid)
+    layout(dev,valid)
+    while done<remaining and space:
+        def identifiable(b):
+            return valid(b) and empty(b) and grid(b)==7 and (
+                near(b,307 if kind=='store' else 303,415,'none') or bool(cards(b,ranks)))
+        try:
+            a=wait(dev,identifiable,'种火卡面及星级',12)
+        except RuntimeError as exc:
+            if not done or '未确认种火卡面及星级' not in str(exc):raise
+            # 已有成功回执，仅在主仓持有数确认低于上限时结束本次处理。
+            a=wait(dev,lambda b:valid(b) and empty(b) and grid(b)==7,'处理后的列表')
+            if kind!='store' or capacity(a)!=space:raise
+            owned,total=ratios(a,[(13,119,174,158)])[0]
+            if not 0<owned<total:raise
+            dev.log('已确认持有数低于上限，后续卡片无法识别，本次不再处理。')
+            ember_filter.reset(dev,kind,valid)
+            if original!=7:layout(dev,valid,original)
+            return done,False
+        if near(a,307 if kind=='store' else 303,415,'none'):break
+        expected=cards(a,ranks)[:min(space,remaining-done,18)]
+        require(expected,'未能核实经验值卡面与星级，不执行。')
+        if kind=='store':
+            archive_batch(dev,expected,space)
+            space-=len(expected)
+        else:
+            sell_batch(dev,opts,expected)
+            sell_receipt(dev)
+        done+=len(expected)
+        action='变还' if kind=='sell' else '存入'
+        summary='、'.join(f'{expected.count(rank)} 张 {rank} 星' for rank in ranks if rank in expected)
+        dev.log(f'已核实{action} {summary}种火。')
     ember_filter.reset(dev,kind,valid)
     if original!=7:layout(dev,valid,original)
     return done,not space

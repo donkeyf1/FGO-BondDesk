@@ -53,7 +53,10 @@ def _cell(a,x,y,key):
     ink=(a[y-15:y+16,x-half:x+half].max(2)<55).astype('uint8')*255
     # 滚动后的字体有半像素抗锯齿差异。仅种类三项使用弹性阈值，同时校验类别标题和三项底色。
     threshold=.83 if key in ('sv','exp','fou') else .90
-    if cv2.matchTemplate(ink,ref,cv2.TM_CCOEFF_NORMED)[0,0]<threshold:return None
+    score=cv2.matchTemplate(ink,ref,cv2.TM_CCOEFF_NORMED)[0,0]
+    if score<threshold:
+        if key not in ('sv','exp','fou') or score<.65:return None
+        if cv2.matchTemplate(_smooth(ink),_smooth(ref),cv2.TM_CCOEFF_NORMED)[0,0]<.90:return None
     edges=np.hstack((a[y-15:y+16,x-72:x-46],a[y-15:y+16,x+46:x+72]))
     if (edges.min(2)>182).mean()>.86:return True
     if (edges[:,:,0].astype('int16')-edges[:,:,2]>76).mean()>.86:return False
@@ -73,11 +76,19 @@ def _stars(a):
     return frozenset(selected)
 
 
+def _smooth(mask):
+    # 列表滚动停在半像素位置时，二值笔画会有一像素差异。
+    return cv2.GaussianBlur(mask,(5,5),1.0)
+
+
 def _types(a):
     # 「种类」随滑动量上下移动，先找分组标题，再核对从者、经验值、芙芙三个按钮。
     roi=filters.glyph(a[96:517,595:685])
     scores=cv2.matchTemplate(roi,REF['group'],cv2.TM_CCOEFF_NORMED)
     _,v,_,(x,y)=cv2.minMaxLoc(scores)
+    if .72<=v<.88:
+        soft=cv2.matchTemplate(_smooth(roi),_smooth(REF['group']),cv2.TM_CCOEFF_NORMED)
+        if soft[y,x]>=.93:v=soft[y,x]
     if v<.88 or abs(x-10)>3:return None
     scores[max(0,y-9):y+10,:]=-1
     if scores.max()>.85:return None
