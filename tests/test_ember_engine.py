@@ -61,7 +61,7 @@ class ResumeAfterOverflow(TestCase):
             with ExitStack() as ctx:
                 stub=lambda *a,**kw:ctx.enter_context(patch.object(*a,**kw))
                 stub(bridge,'start_batch',side_effect=lambda n,cfg,send,**kw:send())
-                stub(bridge,'state',side_effect=active+[dict(device_running=False)]*3)
+                stub(bridge,'state',side_effect=active[:2]+[dict(active[2],device_running=False)]*4)
                 stop=stub(bridge,'stop')
                 stub(watch.rv,'detect_frame',side_effect=[
                     dict(kind=k,proof=k=='loot',evidence=k) for k in frames])
@@ -71,7 +71,7 @@ class ResumeAfterOverflow(TestCase):
                 try:
                     return self.monitor(dev,n,log,commit,cancelled,**kw)
                 finally:
-                    stop.assert_called_once()
+                    stop.assert_not_called()
         watch.launch.side_effect=batch
         self.lab.execute(self.plan)
         self.assertEqual(attempts,[3,2])

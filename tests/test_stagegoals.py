@@ -86,9 +86,9 @@ class Targets(TestCase):
                 with self.assertRaises(ValueError):
                     bbc_assist.prepare(maa)
 
-    def test_watcher_stops_only_after_confirmed_victory(self):
+    def test_watcher_leaves_stop_to_bbc_after_confirmed_victory(self):
         dev = Mock(expected={})
-        dev.snap.side_effect = [(None, 'battle', None), (None, 'victory', None)]
+        dev.snap.side_effect = [(None, 'battle', None), (None, 'victory', None), (None, 'loot', None)]
         dev.peek.return_value = (None, 'victory', None)
         state = dict(device_running=True, battle_settings=dict(run_times=5, battle_type_index=0))
         idle = dict(device_running=False)
@@ -101,14 +101,69 @@ class Targets(TestCase):
              patch.object(bridge, 'stop') as stop, patch.object(watch.rv, 'detect_frame', side_effect=read), \
              patch('time.sleep'):
             result = watch.launch(dev, 5, Mock(), commit, lambda: False, detector=detector)
-        stop.assert_called_once()
+        stop.assert_not_called()
         commit.assert_called_once_with(1,'victory',None)
         self.assertTrue(result.capped)
         self.assertEqual(result.won,1)
 
 
+    def test_lost_max_requests_level_check_only_after_bbc_stops_on_experience(self):
+        self.check_lost_max(False)
+        self.check_lost_max(True)
+
+    def check_lost_max(self, reward):
+        import itertools
+        dev = Mock(expected={'fullFriendshipStop':1})
+        dev.snap.side_effect = [(None, 'battle', None)]+[(None, 'victory', None)]*30
+        dev.peek.return_value = (None, 'victory', None)
+        state = dict(device_running=True, battle_settings=dict(run_times=5, battle_type_index=0))
+        idle = dict(state,device_running=False)
+        read = lambda name: dict(kind=name, proof=name=='victory', evidence=name, bond_reward=reward)
+        detector = Mock()
+        detector.see.return_value=False
+        commit = Mock()
+        with patch.object(bridge,'start_batch',side_effect=lambda n,c,send,**kw:send()), \
+             patch.object(bridge,'state',side_effect=[state]*3+[idle]*20), \
+             patch.object(bridge,'stop') as stop,patch.object(watch.rv,'detect_frame',side_effect=read), \
+             patch.object(navigation,'experience_page',return_value=not reward), \
+             patch('time.sleep'),patch('time.monotonic',side_effect=itertools.count()):
+            result=watch.launch(dev,5,Mock(),commit,lambda:False,detector=detector)
+        self.assertTrue(result.needs_cap_check)
+        self.assertFalse(result.capped)
+        stop.assert_not_called()
+        commit.assert_called_once_with(1,'victory',None)
+
+    def test_gold_bond_reward_is_a_postbattle_page_not_a_second_clear(self):
+        a=np.zeros((720,1280,3),np.uint8)
+        def paste(name,x,y):
+            t=navigation.REF[name]
+            a[y:y+len(t),x:x+len(t[0])]=t
+        paste('bondMessage',698,324)
+        self.assertFalse(navigation.rv.bond_reward(a))
+        paste('resultTitle',526,32)
+        self.assertTrue(navigation.rv.bond_reward(a))
+        self.assertEqual(navigation._action(a,{}),('确认牵绊等级提升奖励',(641,641)))
+        reward=navigation.rv.detect_frame(a)
+        self.assertEqual((reward['kind'],reward['proof']),('victory',True))
+        tracker=watch.Evidence(3)
+        tracker.accept(dict(kind='battle',proof=False))
+        for _ in range(5):tracker.accept(reward)
+        self.assertEqual(tracker.won,1)
+        self.assertFalse(tracker.capped)
+
+    def test_check_level_does_not_open_a_cap(self):
+        member={'id':'1','name':'test'}
+        with patch.object(lantern,'ispage',return_value=True),patch.object(lantern,'read') as read, \
+             patch.object(lantern,'press') as tap:
+            read.return_value=[('test',.99),('test',.99),('11/11',.99),('11/12',.99)]
+            lantern.capped_level(None,member,11)
+            with self.assertRaises(RuntimeError):lantern.capped_level(None,member,12)
+            with self.assertRaises(RuntimeError):lantern.capped_level(None,dict(member,name='b'),11)
+            tap.assert_not_called()
+
+
 class Workflow(TestCase):
-    def run_stage(self, feed=False, auto=False, last=9, early=True, capped=True):
+    def run_stage(self, feed=False, auto=False, last=9, early=True, capped=True, check=False):
         with ExitStack() as ctx:
             def mock(obj, name, **kw):
                 return ctx.enter_context(patch.object(obj, name, **kw))
@@ -122,7 +177,6 @@ class Workflow(TestCase):
             mock(bridge,'select_device')
             mock(bridge,'assist_ready')
             mock(bridge,'settings',return_value=dict(apple_type='gold'))
-            mock(bridge,'check_bond_mode',return_value=False)
             mock(bridge,'state',return_value=dict(device_running=False))
             counts=mock(bridge,'set_count')
             dev=Mock()
@@ -136,12 +190,13 @@ class Workflow(TestCase):
             mock(stagegoals,'CapDetector')
             mock(lantern,'to_list')
             handle=mock(lantern,'handle')
+            verify=mock(lantern,'check_caps')
             def batch(dev,n,log,commit,cancelled,detector=None,**kw):
                 done=bool(detector and capped)
                 won=3 if done else n
                 for j in range(1,won+1):
                     commit(j,'victory')
-                return SimpleNamespace(won=won,capped=done)
+                return SimpleNamespace(won=won,capped=done and not check,needs_cap_check=done and check)
             mock(watch,'launch',side_effect=batch)
             b=dict(quest=dict(name='mock',bond=100), steps=[step(1,7),step(8,9)],
                    feeds=[EVENT] if feed else [], runs=9, _end_on_cap=early, _goals={7:{1:11}})
@@ -153,11 +208,17 @@ class Workflow(TestCase):
             saved=engine.resume_info(b)
             hist=host.history(k)
             self.assertEqual(prepared.call_count,counts.call_count)
-            self.assertEqual(back.call_count,counts.call_count-1)
+            self.assertEqual(back.call_count,counts.call_count-1+int(check))
+            self.assertEqual(verify.call_count,int(check))
             if handle.called:self.assertEqual(handle.call_args.args[2],[EVENT])
             if hist.get('cuts'):
                 with self.assertRaises(RuntimeError):host.save_run(k,4,4)
             return saved,hist,[c.args[0] for c in counts.call_args_list],handle.call_count,msg
+
+    def test_missing_max_checked_then_next_stage_or_planned_feed(self):
+        for feed in (True,False):
+            saved,hist,counts,feeds,msg=self.run_stage(check=True,feed=feed,auto=feed)
+            self.assertEqual((saved['next'],hist['intervals'],counts,feeds),(10,[[1,3],[8,9]],[7,2],int(feed)))
 
     def test_no_feed_changes_teams(self):
         saved,hist,counts,feeds,msg=self.run_stage()

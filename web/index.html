@@ -72,7 +72,7 @@
 </section>
 <dialog class="desk-dialog" id="desk-about" aria-labelledby="desk-about-title">
   <div class="desk-dialog-head"><h2 id="desk-about-title">关于羁绊手帐</h2><button type="button" class="desk-close" id="about-close" aria-label="关闭关于">×</button></div>
-  <p class="note">FGO Bond Desk · Windows x64 · 1.0.1</p>
+  <p class="note">FGO Bond Desk · Windows x64 · 1.0.2</p>
   <div class="desk-safety">
     <strong>桌面版开发与维护 · <span id="author-name">donkey</span></strong>
     <p><a id="author-video" href="https://www.bilibili.com/video/BV1ZCStznEpG/" target="_blank" rel="noopener noreferrer">在 B 站观看使用教程 ↗</a></p>
@@ -128,7 +128,7 @@
   </div>
   <p class="note" id="desk-error" role="status"></p>
   <div class="desk-dialog-head"><button type="button" id="desk-forget" class="desk-link">清除本机账号缓存</button><button type="button" class="primary" id="desk-save">完成</button></div>
-  <p class="desk-foot">羁绊手帐 · Windows 正式版 1.0.1 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
+  <p class="desk-foot">羁绊手帐 · Windows 正式版 1.0.2 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
 </dialog>
 <dialog class="desk-dialog" id="desk-picker" aria-labelledby="pick-title">
   <div class="desk-dialog-head"><h2 id="pick-title">选择历史数据</h2><button type="button" id="pick-close" class="desk-close" aria-label="关闭">×</button></div>
@@ -383,8 +383,8 @@
     <div class="rotation-row"><strong>出击道具</strong><label class="check"><input type="checkbox" id="rot-items" autocomplete="off">允许自动使用出击道具</label></div>
     <p class="note">开启后，按每段规划开关茶壶，库存不足时暂停。其他道具沿用游戏开关。未授权时，须关闭开关或确认库存为零。</p>
     <div id="rot-embers"></div>
-    <div class="rotation-row"><strong>提前满绊</strong><label class="check"><input type="checkbox" id="rot-keep" checked aria-describedby="rot-keep-note">目标满绊后提前结束本段</label></div>
-    <p id="rot-keep-note" class="note">目标全部满绊即收段。范围内自动换队，遇到梦火按下方设置处理。</p>
+    <div class="rotation-row"><strong>提前满绊</strong><label class="check"><input type="checkbox" id="rot-keep" checked aria-describedby="rot-keep-note">BBC 停止后核实满绊并提前收段</label></div>
+    <p id="rot-keep-note" class="note">请在 BBC 中设置满绊和满仓停止。手帐只在 BBC 停止后接手。</p>
     <div class="rotation-row"><strong id="rot-due">梦火安排</strong><label class="check"><input type="checkbox" id="rot-auto" autocomplete="off">自动喂梦火并继续</label></div>
     <div id="rot-budget" class="rotation-budget" hidden>
       <label>本次最多使用（个）<input type="number" id="rot-limit" min="1" max="9999" step="1" value="1"></label>

@@ -14,6 +14,10 @@ _TIMEOUT = 3.0
 _SERIAL = ''
 _LOCK = threading.RLock()
 
+class ReadInterrupted(RuntimeError):
+    """本机通道短时中断。仅可重试只读请求。"""
+
+
 class BattleModeUninitialized(RuntimeError):
     """The control service has not yet loaded its battle mode constants."""
 
@@ -35,7 +39,7 @@ def _read(sock, length, deadline):
         sock.settimeout(remaining)
         chunk = sock.recv(length - len(data))
         if not chunk:
-            raise RuntimeError("BBC 连接提前断开，未能收到完整回复。")
+            raise ReadInterrupted("BBC 连接提前断开，未能收到完整回复。")
         data.extend(chunk)
     return bytes(data)
 
@@ -43,7 +47,7 @@ def _read(sock, length, deadline):
 def _request(command, count=None):
     if command in ("get_status", "get_config", "get_settings", "get_ui_status", "get_popups",
                    "start_battle", "stop_battle","bond_assist_status","bond_assist_select","bond_assist_stop",
-                 "bond_continue_start","bond_continue_finish","bond_compat","bond_devices","bond_slots_status","bond_script_status") and count is None:
+                 "bond_compat","bond_devices","bond_slots_status","bond_script_status") and count is None:
         args = {}
     elif command in ("bond_slots_bind","bond_slots_release","bond_script_bind","bond_script_touch","bond_script_release") and type(count) is dict:
         args=count
@@ -64,9 +68,9 @@ def _request(command, count=None):
                 raise RuntimeError("BBC 回复长度异常，请核对本机 25001 端口。")
             reply = json.loads(_read(sock, length, deadline).decode("utf-8"))
     except (TimeoutError, socket.timeout) as exc:
-        raise RuntimeError("BBC 通信超时，请检查本机 BBC 窗口和弹窗。") from exc
+        raise ReadInterrupted("BBC 通信超时，请检查本机 BBC 窗口和弹窗。") from exc
     except OSError as exc:
-        raise RuntimeError("无法连接本机 BBC，请确认程序已打开并监听 127.0.0.1:25001。") from exc
+        raise ReadInterrupted("无法连接本机 BBC，请确认程序已打开并监听 127.0.0.1:25001。") from exc
     except (ValueError, RecursionError) as exc:
         raise RuntimeError("无法解析 BBC 回复，请核对 BBC 版本和端口。") from exc
     if not isinstance(reply, dict) or reply.get("success") is not True:
@@ -159,7 +163,7 @@ def state():
         raise RuntimeError("BBC 设备未就绪。")
     if type(status.get("device_running")) is not bool:
         raise RuntimeError("BBC 运行状态未知。")
-    if status.get("popup_queue_size"):
+    if not status['device_running'] and status.get("popup_queue_size"):
         status["popups"] = _request("get_popups").get("popups", [])
     return status
 
@@ -187,17 +191,8 @@ def initial_settings(expected,cancelled,log):
         return current
 
 
-def check_bond_mode(cfg,enabled):
-    if not enabled or cfg.get('fullFriendshipStop')==0:return False
-    if cfg.get('fullFriendshipStop')!=1:
-        raise RuntimeError('BBC 的满绊设置无法识别，请核对版本或关闭「目标满绊后提前结束本段」。')
-    try:available=_request('bond_assist_status').get('continueBond') is True
-    except RuntimeError:available=False
-    if not available:
-        raise RuntimeError('当前 BBC 开启了满绊停止。请保存并退出 BBC（含托盘），在新版手帐设置中启动 BBC 助战版，或在 BBC 中关闭满绊停止。')
-    return True
-
-def start_batch(n,expected=None,on_send=None,*,keep_full=False):
+def start_batch(n,expected=None,on_send=None):
+    """保留 BBC 的满绊、满仓等停止设置。仅启动常规战斗。"""
     if not _valid_count(n):raise ValueError("次数须在 1 到 500 之间。")
     cfg=bbc_idle()
     if not all(cfg.get(f'servant_{i}_name') for i in range(3)):
@@ -208,7 +203,7 @@ def start_batch(n,expected=None,on_send=None,*,keep_full=False):
     if settings.get("battle_type_index") != 0 or str(settings.get("run_times")) != str(n):
         raise RuntimeError("BBC 计划次数回读失败。")
     if on_send:on_send()
-    _request("bond_continue_start" if keep_full else "start_battle")
+    _request("start_battle")
 
 
 def stop():
@@ -250,10 +245,11 @@ def scripts_ready():
         raise RuntimeError('BBC 仍在使用临时脚本或站位，请等待还原后再试。')
 
 
-def _touch_script(stop,token):
+def _touch_script(stop,token,dev):
     # Team editing can take several minutes. If the planner exits, the companion
     # restores its original script after the device has stayed idle long enough.
     while not stop.wait(35):
+        if getattr(dev,'bbc_active',False) is True:continue
         try:_request('bond_script_touch',dict(token=token))
         except RuntimeError:pass
 
@@ -282,22 +278,25 @@ def temporary_script(dev,base_cfg,cfg):
         bound=True
         if bbc_idle()!=cfg:raise RuntimeError('BBC 临时脚本回读不一致，未启动。')
         dev.expected=cfg
-        threading.Thread(target=_touch_script,args=(stop_lease,token),daemon=True).start()
+        threading.Thread(target=_touch_script,args=(stop_lease,token,dev),daemon=True).start()
         dev.log('已核对本段 BBC 战斗脚本、站位与助战设置。')
         if dev.cancelled():raise RuntimeError('已请求暂停。')
         yield cfg
     finally:
         stop_lease.set()
         dev.expected=previous
-        try:
-            try:_request('bond_script_release',dict(token=token))
-            except RuntimeError:
-                if bound:raise
-                scripts_ready()
-            if bbc_idle()!=base_cfg:raise RuntimeError('配置变化')
-        except RuntimeError as exc:
-            raise RuntimeError('未确认 BBC 原脚本已还原。请核对第一标签页，确认 BBC 空闲后再继续。') from exc
-        if bound:dev.log('BBC 已恢复切换前的脚本。')
+        if getattr(dev,'bbc_active',False) is True:
+            dev.log('尚未确认 BBC 空闲，保留临时设置，由助战版在空闲后还原。')
+        else:
+            try:
+                try:_request('bond_script_release',dict(token=token))
+                except RuntimeError:
+                    if bound:raise
+                    scripts_ready()
+                if bbc_idle()!=base_cfg:raise RuntimeError('配置变化')
+            except RuntimeError as exc:
+                raise RuntimeError('未确认 BBC 原脚本已还原。请核对第一标签页，确认 BBC 空闲后再继续。') from exc
+            if bound:dev.log('BBC 已恢复切换前的脚本。')
 
 
 @contextlib.contextmanager
@@ -322,14 +321,17 @@ def temporary_team(dev,config,changes):
         yield current
     finally:
         dev.expected=previous
-        try:
-            # 未收到绑定确认时仍尝试释放，兼容回复丢失。若 BBC 已拒绝并保持原样，保留最初的报错。
+        if getattr(dev,'bbc_active',False) is True:
+            dev.log('尚未确认 BBC 空闲，保留临时设置，由助战版在空闲后还原。')
+        else:
             try:
-                _request('bond_slots_release',dict(token=token))
-            except RuntimeError:
-                if bound:raise
-                slots_ready()
-            if bbc_idle()!=config:raise RuntimeError('配置变化')
-        except RuntimeError as e:
-            raise RuntimeError('未能确认 BBC 已还原，请检查第一标签页的从者和脚本后再继续。') from e
-        if bound:dev.log('BBC 已还原本段临时站位。')
+                # 未收到绑定确认时仍尝试释放，兼容回复丢失。若 BBC 已拒绝并保持原样，保留最初的报错。
+                try:
+                    _request('bond_slots_release',dict(token=token))
+                except RuntimeError:
+                    if bound:raise
+                    slots_ready()
+                if bbc_idle()!=config:raise RuntimeError('配置变化')
+            except RuntimeError as e:
+                raise RuntimeError('未能确认 BBC 已还原，请检查第一标签页的从者和脚本后再继续。') from e
+            if bound:dev.log('BBC 已还原本段临时站位。')

@@ -143,22 +143,28 @@ def _select_support(dev,step,cfg):
     dev.log('BBC 正在按第一标签页选助战，尚未发送出击指令。')
     require(not dev.cancelled(),'已请求暂停。')
     done=False
-    deadline=time.monotonic()+105
+    deadline=None
     try:
+        dev.bbc_active=True
         bridge._request('bond_assist_select')
-        while time.monotonic()<deadline:
+        while deadline is None or time.monotonic()<deadline:
             require(not dev.cancelled(),'已请求暂停。')
             st=bridge._request('bond_assist_status')
             state=st.get('state')
+            if state=='working':
+                time.sleep(.3)
+                continue
+            if not bridge.state()['device_running']:dev.bbc_active=False
             require(state in ('working','done'),'BBC 选择助战未完成，请检查配置和列表。'+str(st.get('detail',''))[:70])
             _,a,page=dev.peek()
             _check_capacity(a)
             screen=rv.detect_frame(a)
             require(screen['kind']!='support_lost','该支援角色不存在，已暂停，请手动处理。')
             require(screen['kind']!='ap','选助战时出现行动力回复提示，未自动使用道具。'+apguard.STOP)
+            require(screen['kind']!='friend','选助战后出现战后好友申请，无法核实本局进度，请核对后继续。')
             require(screen['kind'] not in ('battle','defeat','disconnect','repeat'),'助战选择期间画面异常，已暂停。')
             if state=='done':
-                if not done:deadline=min(deadline,time.monotonic()+23)
+                if not done:deadline=time.monotonic()+90
                 done=True
                 if page=='confirm':
                     require(not bridge.state()['device_running'],'BBC 尚未停止，未接管编队。')
@@ -170,17 +176,76 @@ def _select_support(dev,step,cfg):
             time.sleep(.24)
         raise RuntimeError('BBC 选择助战后未能确认队伍页，已暂停。')
     finally:
-        if not done:
+        if not done and dev.cancelled() and getattr(dev,'bbc_active',False) is True:
             bridge._request('bond_assist_stop')
             for _ in range(24):
                 if bridge._request('bond_assist_status').get('state')!='working':break
                 time.sleep(.2)
             require(not bridge.state()['device_running'],'请立即检查 BBC 是否已停止。')
+            dev.bbc_active=False
 
 
 def award_prompt(a):
     return (search(a,(518,160,774,233),REF['masterXp'])[0]>.90 and
             search(a,(508,610,770,685),REF['takeRewards'])[0]>.83)
+
+def friend_action(d,add_friend):
+    k=d['kind']
+    if k=='friend' and d.get('close_center'):
+        if d.get('already_sent'):
+            return '已申请好友，结束',d['close_center']
+        if add_friend:
+            if not d.get('apply_center'):return None
+            return '按 BBC 设置申请好友',d['apply_center']
+        return '结束好友申请',d['close_center']
+
+
+FRIEND_ACTIONS={'按 BBC 设置申请好友','已申请好友，结束','结束好友申请'}
+
+def handle_friend(dev,a,add_friend,used):
+    """BBC 已空闲时复核两帧，只按当前批次的选项操作一次。"""
+    require(type(add_friend) is bool,'无法识别 BBC 好友申请设置。')
+    action=friend_action(rv.detect_frame(a),add_friend)
+    if not action:return False
+    title,point=action
+    if title in used:
+        time.sleep(.3)
+        return True
+    require(not dev.cancelled(),'已请求暂停。')
+    time.sleep(.35)
+    dev.guard()
+    _,b,page=dev.snap()
+    require(not page and friend_action(rv.detect_frame(b),add_friend)==action,
+            '好友申请页面发生变化，未点击。')
+    if title=='按 BBC 设置申请好友':
+        # 截图仅在内存内比较同一行，不保留昵称或任何玩家信息。
+        require(cv2.absdiff(a[348:402,407:787],b[348:402,407:787]).mean()<4,
+                '好友申请对象发生变化，未提交。')
+    dev.guard()
+    require(not dev.cancelled(),'已请求暂停。')
+    used.add(title)
+    dev.log('好友申请页 · '+title)
+    dev.run('shell','input','tap',*point)
+    time.sleep(1.25)
+    return True
+
+
+def finish_friend(dev,a):
+    """只在已核实结算且 BBC 停止后收尾。停留在后续页面，不发起连续出击。"""
+    add=dev.guard().get("addFriend",0)
+    require(add in (0,1),"无法识别 BBC 好友申请设置。")
+    used=set()
+    for _ in range(10):
+        if not handle_friend(dev,a,add==1,used):return
+        require(not dev.cancelled(),'已请求暂停。')
+        _,a,_=dev.snap()
+    raise RuntimeError('好友申请界面没有关闭，未重复提交，请核对游戏画面。')
+
+
+def experience_page(a):
+    return (getattr(a,'shape',None)==(720,1280,3)
+            and search(a,(668,173,853,231),REF['expHeading'])[0]>.91)
+
 
 def _action(a,quest,allow_map=False,*,add_friend=False):
     d=rv.detect_frame(a)
@@ -190,6 +255,10 @@ def _action(a,quest,allow_map=False,*,add_friend=False):
     if k=='ap' or (k=='unknown' and search(a,(512,26,766,100),REF['recoverHeader'])[0]>.89 and
                    search(a,(934,76,1072,224),REF['recoverList'])[0]>.81):
         raise RuntimeError('回关时出现行动力回复窗口。请处理补给，返回原关卡队伍确认页后再继续。')
+    if k=='victory' and d.get('bond_reward'):
+        return '确认牵绊等级提升奖励',(641,641)
+    if k=='victory' and d['proof'] and experience_page(a):
+        return '确认已结算的经验页',(641,641)
     if k=='victory' and d['proof'] and award_prompt(a):
         return '领取已结算的报酬',(641,641)
     if k=='victory' and d['proof'] and search(a,(508,610,770,685),REF['takeRewards'])[0]>.83:
@@ -200,13 +269,7 @@ def _action(a,quest,allow_map=False,*,add_friend=False):
         return '战利品下一步',d['next_center']
     if k=='repeat' and d['proof'] and d.get('close_center'):
         return '关闭连续出击提示',d['close_center']
-    if k=='friend' and d.get('close_center'):
-        if d.get('already_sent'):
-            return '已申请好友，结束',d['close_center']
-        if add_friend:
-            if not d.get('apply_center'):return None
-            return '按 BBC 设置申请好友',d['apply_center']
-        return '结束好友申请',d['close_center']
+    if k=='friend':return friend_action(d,add_friend)
     if k=='unknown':
         hit=last_quest(a,quest)
         if hit and 240<hit[0]<1080 and 96<hit[1]<640:
@@ -236,20 +299,29 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
     dev.guard()
     targets(step,cfg)
     used={'已核对关卡列表'} if verified_list else set()
-    deadline=time.monotonic()+85
+    # 回关会依次经过奖励、战利品、连续出击和地图。每个已验证的新步骤独立计时。
+    deadline=time.monotonic()+150
     duplicates=0
     add_friend=cfg.get('addFriend',0)==1
     submitted=None
     reply_deadline=None
+    reward_count=0
+    list_seen=False
     while time.monotonic()<deadline:
         require(not dev.cancelled(),'已请求暂停。')
         _,a,k=dev.snap()
         popup=apguard.panel(a)
         if reply_deadline is not None:
             require(time.monotonic()<reply_deadline,'已提交补给，未能确认返回助战或队伍页，不重复点击。'+apguard.STOP)
-            if popup and (popup!='list' or submitted.enough(quest['ap'])):
-                time.sleep(.35)
-                continue
+            if popup:
+                # 游戏自动确定用量。过渡期的旧确认框不再点，只有稳定返回道具列表才再选。
+                stable=popup=='list' and list_seen
+                list_seen=popup=='list'
+                if not stable:
+                    time.sleep(.5)
+                    continue
+            else:
+                list_seen=False
         if popup:
             require(not stop_at_list and '上次执行的关卡' in used,
                     '行动力回复窗口并非来自本次点击的「上次执行」关卡，未使用道具。'+apguard.STOP)
@@ -259,12 +331,8 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
                 popup=apguard.panel(a)
                 if not popup:continue
             started=time.monotonic()
-            refill=apguard.replenish(dev,a,quest.get('ap'),submitted)
-            if refill is None:
-                # 旧列表仍在显示。保留原超时时间，不重复选果。
-                time.sleep(.35)
-                continue
-            submitted=refill
+            submitted=apguard.replenish(dev,a,previous=submitted)
+            list_seen=False
             reply_deadline=time.monotonic()+20
             deadline=max(reply_deadline,deadline+time.monotonic()-started)
             continue
@@ -278,7 +346,8 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
             dev.log('已回到该关卡的助战列表。')
             select_support(dev,step,cfg)
             return
-        allow_map=bool({'战利品下一步','关闭连续出击提示'} & used) and '上次执行的关卡' not in used
+        from_result=bool((FRIEND_ACTIONS | {'战利品下一步','关闭连续出击提示'}) & used)
+        allow_map=from_result and '上次执行的关卡' not in used
         try:action=_action(a,quest,allow_map,add_friend=add_friend)
         except MultipleMarkers:
             duplicates+=1
@@ -286,10 +355,17 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
             time.sleep(.35)
             continue
         duplicates=0
-        if action and action[0] not in used:
+        if action and action[0] in FRIEND_ACTIONS:
+            handle_friend(dev,a,add_friend,used)
+            continue
+        if reply_deadline is not None and action and action[0]=='上次执行的关卡':
+            # 补给后有些客户端会退回关卡列表，重新核对标记，再进入一次。
+            used.discard(action[0])
+            reply_deadline=None
+        if action and (action[0] not in used or (action[0]=='确认牵绊等级提升奖励' and reward_count<5)):
             title,point=action
             if title=='上次执行的关卡':
-                require('战利品下一步' in used or '关闭连续出击提示' in used or '已核对关卡列表' in used,
+                require(from_result or '已核对关卡列表' in used,
                         '缺少从本段结算进入关卡列表的记录。')
                 started=time.monotonic()
                 _,point=checked_card(dev,quest,a,point)
@@ -303,8 +379,10 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
                     time.sleep(.35)
                     continue
             dev.log('换段准备  ·  '+title)
+            if title=='确认牵绊等级提升奖励':reward_count+=1
             used.add(title)
             dev.run('shell','input','tap',*point)
+            deadline=time.monotonic()+150
             time.sleep(1.25)
         else:
             time.sleep(.35)

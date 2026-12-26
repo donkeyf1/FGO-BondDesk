@@ -982,7 +982,7 @@ function refreshRange(){
   view.canFeed=can;
   auto.disabled=job.busy||processing||(!can&&!auto.checked);
   show('rot-budget',auto.checked&&can);
-  text('rot-feed-note',!auto.checked?'需要梦火时暂停提醒。段内由 BBC 补给，换段回关沿用 BBC 选择的苹果。':
+  text('rot-feed-note',!auto.checked?'需要梦火时暂停提醒。段内由 BBC 补给，换段回关沿用 BBC 的首选和备用苹果设置。':
     !first?'已保留自动喂梦火设置，当前范围没有待开放目标，不会消耗梦火。':
     !can?'已保留勾选。当前无法自动喂梦火，需要时会暂停，请核对账号、范围和文字识别组件。':
     '本次涉及 '+events.length+' 个梦火。达到数量上限、余额不足、姓名或等级不符都将暂停。');
@@ -994,7 +994,7 @@ function refreshRange(){
   const who=targets?.map(([id,level])=>personName(id)+' Lv.'+level).join('、');
   text('rot-keep-note',ui('rot-keep').checked?
     (who?'本段满绊目标为 '+who+'。':'本段没有可提前核验的满绊目标。')+
-    '目标全部满绊即收段。范围内自动换队，遇到梦火按下方设置处理。省下的局数不计入结算。':
+    '请在 BBC 设置满绊、满仓停止。手帐等待 BBC 自行停止，目标全部核实满绊后才提前收段。省下的局数不计入结算。':
     '沿用 BBC 的满绊设置。若 BBC 提前停止，手帐会保留已核实的结算。');
   if(finished)for(const id of ['first','last','segment'])ui('rot-'+id).disabled=true;
   text('rot-own-note',ui('rot-own').checked?
@@ -1269,7 +1269,7 @@ async function proceed(mode){
         if(mode==='auto')msg.push('需要时会临时同步 BBC 的从者，完成后还原。运行期间请勿编辑或另存脚本。');
       }
       msg.push(ownOnly?'仅核对自有编队。请自行确认助战适合当前脚本。':'同时核对助战从者和礼装。');
-      if(mode==='auto')msg.push(endOnCap?'本段目标全部满绊后，先停止 BBC，再按计划换队。需要梦火时按本次设置处理，未刷局数不计入结算。':'沿用 BBC 的满绊停止设置。');
+      if(mode==='auto')msg.push(endOnCap?'请在 BBC 设置满绊、满仓停止。运行期间手帐只观察，不因等待助战、补给或超时而停止 BBC。BBC 自行停止后，若本段目标已全部满绊，按计划收段。':'沿用 BBC 的满绊停止设置。');
       if(mode==='auto'){
         if(data.ack){
           let q=data.saved.reason||'请先核对实际战果。';
@@ -1278,7 +1278,7 @@ async function proceed(mode){
           if(!confirm(q)){report('未启动，保留原进度。');return;}
         }
         msg.push('第 '+first+' 至 '+lastRun+' 局，最多 '+count+' 局'+(data.ap?'，最多 '+fmt(count*data.ap)+' AP。':'。'));
-        msg.push('BBC 负责段内补给。换段回关 AP 不足时，手帐会按 BBC 选定的苹果自动补给，不使用圣晶石。不限苹果总数，请核对脚本、助战与补给设置。');
+        msg.push('BBC 负责段内补给。换段回关 AP 不足时，手帐优先使用 BBC 指定的苹果，按游戏默认用量确认。首选不可用时，仅在 BBC 允许时改用其他苹果，否则暂停。不会使用圣晶石。不限苹果总数，请核对脚本、助战与补给设置。');
         if(embers)msg.push(globalThis.emberUI.describe());
         msg.push(allowItems?'允许使用出击道具。手帐按方案开关茶壶，其他道具沿用游戏开关。请核对库存与授权。':'出击道具未授权。若开关开启且未确认库存为零，将暂停。');
         if(data.auto){

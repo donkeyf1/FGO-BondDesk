@@ -82,7 +82,10 @@ def _text(value):
         return '[未记录原始数据]'
     s = str(value)[:1800]
     if s.startswith('换段准备'):
-        return '换段准备'
+        phase=s.split('·',1)[-1].strip()
+        known={'确认牵绊等级提升奖励','确认已结算的经验页','领取已结算的报酬',
+               '确认已结算的牵绊页','战利品下一步','关闭连续出击提示','上次执行的关卡','地图上次挑战标记'}
+        return '换段准备 · '+phase if phase in known else '换段准备'
     if 'BBC 弹窗需处理' in s:
         return 'BBC 弹窗需处理'
     if 'BBC 未进入运行状态' in s:
@@ -202,9 +205,9 @@ def _save_frame(task):
     if time.monotonic() - ts > 30 or a.shape != (720, 1280, 3):
         return None
     if not page:
-        # 未识别为编队页时，只接受已识别的战斗或结算画面，避免保存其他应用。
-        import resultvision
-        if resultvision.detect_frame(a).get('kind') not in ('battle','loot','victory','repeat','support_lost','defeat'):
+        # 未识别为编队页时，只接受已识别的筛选窗口、战斗或结算画面，避免保存其他应用。
+        import filters, resultvision
+        if not filters.sv_dialog(a) and resultvision.detect_frame(a).get('kind') not in ('battle','loot','victory','repeat','support_lost','defeat'):
             return None
     import cv2
     ok, image = cv2.imencode('.png', a)

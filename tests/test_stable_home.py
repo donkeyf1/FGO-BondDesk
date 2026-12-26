@@ -71,6 +71,14 @@ class PortraitGuard(TestCase):
             self.act((1159,668),save=True)
         self.dev.run.assert_not_called()
 
+    def test_relocate_after_inertial_scroll(self):
+        b=self.a.copy()
+        b[406:605,170:600]=230
+        self.dev.peek.side_effect=[(None,b,'ce'),(None,b,'ce')]
+        with patch('cardlayout.size',return_value='中'),patch('cevision.first_choice',return_value=dict(x=486,y=599)):
+            self.act((486,507),'ce',card=('目标','available'))
+        self.dev.run.assert_called_once_with('shell','input','tap',486,599)
+
     def test_ce_scroll_guard_unchanged(self):
         self.dev.peek.return_value=(None,self.b,'ce')
         with self.assertRaisesRegex(RuntimeError,'仍在移动'):self.act((598,433),'ce',drag=True)

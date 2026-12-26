@@ -5,7 +5,6 @@ from functools import lru_cache
 from pathlib import Path
 import cv2
 import numpy as np
-import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 with np.load(ROOT / 'filters.npz', allow_pickle=False) as z:
@@ -144,14 +143,50 @@ def _sv_thumb(a):
     return int(rows[0])+89
 
 
+def _sv_headings(a):
+    # 部分列表在标题下另有一行提示，按钮区整体下移约 41 像素。
+    # 内容区可能刚好滚出第一行，职阶搜索向上扩大以便区分这种情况。
+    def locate(x,y,key,top):
+        t=REF[key]
+        h,w=t.shape
+        patch=cv2.cvtColor(a[top:y+h+50,x-13:x+w+13],cv2.COLOR_BGR2GRAY)
+        _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(patch,t,cv2.TM_CCOEFF_NORMED))
+        return ((u-13,v+top-y) if score>=.78 else None),round(score,3)
+    rare,s1=locate(587,116,'rare',93)
+    cls,s2=locate(606,272,'svclass',180)
+    return rare,cls,s1,s2
+
+
+SV_LABELS=(0,4,5,8,10,14,15,17)
+
+
+def _sv_grid(a):
+    # 标题被遮挡或文字有差异时，以星级和三行职阶按钮的文字独立定位。
+    if not sv_dialog(a):return None
+    gray=cv2.cvtColor(a,cv2.COLOR_BGR2GRAY)
+    hits=[]
+    for i in SV_LABELS:
+        x,y=CELLS[i]
+        tpl=REF['svLabel'+str(i)]
+        h,w=tpl.shape
+        left=x-w//2
+        top=y-h//2
+        patch=gray[top-23:top+h+46,left-13:left+w+13]
+        _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(patch,tpl,cv2.TM_CCOEFF_NORMED))
+        if score>=.83:hits.append((i,u-13,v-23))
+    if len(hits)<6 or len({i//5 for i,x,y in hits})<4:return None
+    if not aligned(*[(x,y) for i,x,y in hits]):return None
+    return tuple(int(v) for v in np.median([(x,y) for i,x,y in hits],axis=0))
+
+
 def _sv_state(a):
-    rare=_title(a,587,116,'rare',13,23)
-    cls=_title(a,606,272,'svclass',13,23)
+    rare,cls,s1,s2=_sv_headings(a)
     thumb=_sv_thumb(a)
-    detail=f'稀有度 {rare}，职阶 {cls}，滑块 {thumb}'
-    check(aligned(rare,cls) and thumb is not None and 96<=thumb<=122,
+    detail=f'稀有度 {rare}（{s1}），职阶 {cls}（{s2}），滑块 {thumb}'
+    shift=cls if aligned(rare,cls) and -23<=cls[1]<=46 else _sv_grid(a)
+    check(shift is not None and thumb is not None and 96<=thumb<=122,
           '未定位筛选顶部分组，'+detail)
-    dx,dy=cls
+    dx,dy=shift
     selected_ids=set()
     for i,(x,y) in enumerate(CELLS):
         x+=dx
@@ -162,7 +197,7 @@ def _sv_state(a):
             selected_ids.add(i)
         elif not all(((s[:,:,0].astype('int16')-s[:,:,2]>70)&(s[:,:,0]>125)).mean()>.82 for s in strips):
             raise RuntimeError(f'筛选按钮 {i+1} 颜色不明确，'+detail)
-    return cls,selected_ids
+    return shift,selected_ids
 
 
 class Menu:
@@ -249,11 +284,22 @@ class _Unstable(RuntimeError):
 
 
 def _top(menu):
-    # 只有滚动条确实未到顶时才拖动，防止把标题不匹配当成未滚到顶部。
+    # 滑块接近顶部时仍可能遮住稀有度。此时只在已识别的从者筛选窗口补做一次回顶。
     last=None
-    for _ in range(7):
+    for _ in range(9):
         pos=_sv_thumb(menu.a)
-        if pos is None or pos<=122:return
+        if pos is None:return
+        if pos<=122:
+            rare,cls,s1,s2=_sv_headings(menu.a)
+            if aligned(rare,cls):return
+            if _sv_grid(menu.a) is not None:
+                menu.dev.log('从者筛选标题缺失，改用星级和三行职阶按钮定位。')
+                return
+            if (rare is None and 96<=pos and sv_dialog(menu.a)
+                    and getattr(menu,'kind',None)=='sv'):
+                menu.dev.log(f'滑块 {pos} 但未找到稀有度，职阶位移 {cls}，匹配分数 {s1}/{s2}，重新回顶。')
+                menu.scroll(True)
+            return
         if last is not None and pos>=last-2:
             raise _Unstable(f'筛选滑块未向顶部移动，位置 {pos}')
         last=pos

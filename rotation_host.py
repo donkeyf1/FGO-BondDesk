@@ -101,7 +101,7 @@ class Jobs:
         diagnostics.message(msg)
         with self.lock:
             self.logs.append(time.strftime('%H:%M:%S')+'  '+str(msg)[:1000])
-            if self.busy and str(msg).startswith(('准备第','换段准备','BBC 正在','BBC 已选完','BBC 已接管','正在选择第','已向 BBC','已逐位','正在核对','已核对 BBC 连续')):
+            if self.busy and str(msg).startswith(('BBC 仍在运行','BBC 正在处理行动力','本段目标已满绊','准备第','换段准备','BBC 正在','BBC 已选完','BBC 已接管','正在选择第','已向 BBC','已逐位','正在核对','已核对 BBC 连续')):
                 self.line=str(msg)[:140]
     def register(self,d):
         session=d.get('session','')

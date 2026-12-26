@@ -74,15 +74,15 @@ class Interrupt(TestCase):
         self.addCleanup(ctx.close)
         stub=lambda *a,**kw:ctx.enter_context(patch.object(*a,**kw))
         active=dict(device_running=True,battle_settings=dict(battle_type_index=0,run_times=left))
-        idle=dict(device_running=not stopped)
+        idle=dict(device_running=not stopped,battle_settings=active['battle_settings'])
         self.commit=Mock()
         self.dev=Mock(expected={})
         self.dev.snap.return_value=(None,modal(),None)
         self.stop=stub(bridge,'stop')
         stub(bridge,'start_batch',side_effect=lambda n,c,send,**kw:send())
-        stub(bridge,'state',side_effect=[active]*len(frames)+[idle]*20)
+        stub(bridge,'state',side_effect=[active]*max(1,len(frames)-1)+[idle]*20)
         stub(watch.rv,'detect_frame',side_effect=[
-            dict(kind=k,proof=k in ('victory','loot'),evidence=k) for k in frames])
+            dict(kind=k,proof=k in ('victory','loot'),evidence=k) for k in (frames if len(frames)>1 else ['unknown']+frames)])
         self.tested=stub(inv,'detect',side_effect=[True,second])
         ctx.enter_context(patch('time.sleep'))
 
@@ -93,14 +93,14 @@ class Interrupt(TestCase):
         self.setup_frames(['unknown'],3)
         with self.assertRaises(inv.Full) as exc:self.launch(3)
         self.assertEqual(exc.exception.won,0)
-        self.stop.assert_called_once()
+        self.stop.assert_not_called()
         self.commit.assert_not_called()
 
     def test_committed_credit_survives_full(self):
         self.setup_frames(['battle','loot','unknown'],2)
         with self.assertRaises(inv.Full) as exc:self.launch(3)
         self.assertEqual(exc.exception.won,1)
-        self.stop.assert_called_once()
+        self.stop.assert_not_called()
         self.commit.assert_called_once_with(1,'loot')
         self.assertEqual(self.tested.call_count,2)
 
@@ -108,13 +108,13 @@ class Interrupt(TestCase):
         self.setup_frames(['battle','loot','unknown'],0)
         self.assertEqual(self.launch(1).won,1)
         self.commit.assert_called_once_with(1,'loot')
-        self.stop.assert_called_once()
+        self.stop.assert_not_called()
 
     def test_no_handoff_during_unverified_battle(self):
         self.setup_frames(['battle','unknown'],3)
         with self.assertRaisesRegex(RuntimeError,'无法核实'):self.launch(3)
         self.commit.assert_not_called()
-        self.stop.assert_called_once()
+        self.stop.assert_not_called()
 
     def test_untrusted_counter(self):
         self.setup_frames(['unknown'],2)
@@ -123,9 +123,11 @@ class Interrupt(TestCase):
 
     def test_stop_not_confirmed(self):
         self.setup_frames(['unknown'],3,stopped=False)
-        with self.assertRaisesRegex(RuntimeError,'未能确认 BBC 已停止'):self.launch(3)
+        self.dev.snap.side_effect=[self.dev.snap.return_value,RuntimeError('画面不可读')]
+        with self.assertRaisesRegex(RuntimeError,'画面不可读'):self.launch(3)
+        self.tested.assert_not_called()
         self.commit.assert_not_called()
-        self.stop.assert_called_once()
+        self.stop.assert_not_called()
 
     def test_dialog_changed_before_stop(self):
         self.setup_frames(['unknown'],3,second=False)

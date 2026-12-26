@@ -207,14 +207,17 @@ def selfcheck():
     assert numpy.array_equal(frameio.parse('PNG',png)[1],test)
     import filters,gear
     assert {'header','close','skill','title','done','pot','off','on','tea'}<=gear.REF.keys()
+    assert all('svLabel'+str(i) in filters.REF for i in filters.SV_LABELS)
     assert len(filters.index())>100 and {'header','emblem','emblem_sword','bond','on','off'}<=filters.REF.keys()
     assert 'decide' in lantern.CONTROLS
+    import cardlayout
+    assert all(t.shape==(48,48,3) for t in cardlayout.icons().values())
     import components,emulators,bbc_assist
     assert emulators.serial('localhost:7555')=='127.0.0.1:7555' and components.TAG and bbc_assist.CURRENT
     assert 'export-check' in (cfg.WEB/'index.html').read_text('utf-8')
     assert 'quest' not in navigation.REF
     assert {'recoverHeader','apClose','apCancel','apDecide','apRow','apGold','apSilver',
-            'apAmountHeader','apAmountCancel','apAmountDecide','apOne','apMin_copper','apMin_silver'}<=navigation.REF.keys()
+            'apAmountHeader','apAmountCancel','apAmountDecide','fruit_copper','fruit_blue','fruit_gold','fruit_silver','fruit_stone','friendTitle','friendEnd','friendApply','expHeading','bondMessage','resultTitle'}<=navigation.REF.keys()
     assert questguard.same_marker(((881,211),245),((881,211),247))
     assert not questguard.same_marker(((881,211),245),((881,310),247))
     try:check_server=App(0)

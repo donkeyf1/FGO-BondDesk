@@ -408,6 +408,10 @@ def _bd_script_release(token):
 CommandDispatcher.HANDLERS.update(bond_script_status=_bd_script_info,bond_script_bind=_bd_script_bind,
                                   bond_script_touch=_bd_script_touch,bond_script_release=_bd_script_release)
 '''
+# 已安装的助战版使用旧接口指纹，仍允许连接。新副本等待 BBC 自行完成选人。
+TIMED_EXTENSION=EXTENSION
+EXTENSION=''.join(line for line in TIMED_EXTENSION.splitlines(True) if not line.lstrip().startswith(('cancel=_bd_thread.Timer(', 'cancel.', 'if cancel.is_alive():')))
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 def resolve(maa):
@@ -460,7 +464,7 @@ def prepare(maa=None,base=None):
 def compatible(layout,s):
     exe,version,_,_=resolve(layout)
     # The server may come from a newer verified kit used with the same BBC.
-    return (s.get('adapter') in {fingerprint(layout,exe,sha,ext) for sha in SERVERS for ext in (EXTENSION,TEAM_EXTENSION,LEGACY_EXTENSION)}
+    return (s.get('adapter') in {fingerprint(layout,exe,sha,ext) for sha in SERVERS for ext in (EXTENSION,TIMED_EXTENSION,TEAM_EXTENSION,LEGACY_EXTENSION)}
             and s.get('bbcVersion')==version and all(s.get(k) is True for k in
             ('devicesApi','continueBond','supportApi','settingsApi')))
 

@@ -108,6 +108,16 @@ class JournalTest(unittest.TestCase):
             dg.finish(True)
         self.assertFalse(self.api('info')['image'])
 
+    def test_verified_filter_dialog_can_be_saved_only_with_consent(self):
+        for enabled in (False,True):
+            self.api('set',enabled=enabled)
+            dg.start('team',self.plan,1,2)
+            with patch('filters.sv_dialog',return_value=True):
+                dg.recognition(self.frame,None,'RAW')
+                dg.finish(True)
+            self.assertEqual(bool(self.api('info')['image']),enabled)
+            self.assertFalse(any(x.endswith('.png') for x in self.archive()))
+
     def test_retention_and_allowlist(self):
         with self.assertRaises(ValueError):
             self.api('set',enabled='yes')

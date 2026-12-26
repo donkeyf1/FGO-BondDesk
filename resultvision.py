@@ -142,12 +142,44 @@ def _loot_evidence(frame, templates):
                 next_center=(1111, 641))
 
 
+def friend_prompt(frame):
+    """国服好友申请页。只比对固定标题和按钮，不读取玩家资料。"""
+    if getattr(frame,'shape',())!=(720,1280,3):return None
+    from navigation import REF
+    def hit(key,x,y):
+        ref=REF[key]
+        h,w=ref.shape[:2]
+        roi=frame[y-4:y+h+4,x-4:x+w+4]
+        _,score,_,(dx,dy)=cv2.minMaxLoc(cv2.matchTemplate(roi,ref,_NCC))
+        if score<.92 or cv2.absdiff(roi[dy:dy+h,dx:dx+w],ref).mean()>24:return 0.
+        return score
+    end=hit('friendEnd',289,589)
+    if not end:return None
+    title=hit('friendTitle',447,167)
+    if not title:return None
+    apply=hit('friendApply',811,590)
+    if apply:
+        return dict(_reply('friend','已核对好友申请标题、结束与申请好友按钮',min(end,title,apply)),
+                    close_center=(330,616),apply_center=(949,616))
+    return None
+
+
+def bond_reward(frame):
+    """国服牵绊升级奖励可能遮挡旧的蓝色结算标题，另核对两处静态文字。"""
+    if getattr(frame,'shape',())!=(720,1280,3):return False
+    from navigation import REF,search
+    return (search(frame,(686,312,990,375),REF['bondMessage'])[0]>.87
+            and search(frame,(516,22,768,80),REF['resultTitle'])[0]>.83)
+
+
 def detect_frame(frame: np.ndarray) -> dict:
     """识别 OpenCV BGR 截图，可直接复用已经解码的帧。"""
     if (not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3
             or frame.dtype != np.uint8 or frame.shape[0] < 360
             or abs(frame.shape[1] / frame.shape[0] - 16/9) > .025):
         return _reply("unknown", "需要完整的 16∶9 横屏画面")
+    if prompt:=friend_prompt(frame):return prompt
+    if bond_reward(frame):return dict(_reply('victory','已识别战斗结果与牵绊等级提升奖励',1.,True),bond_reward=True)
     from apguard import panel
     if panel(frame) in ('list','confirm','amount'):
         return _reply("ap","出现行动力回复窗口",1.)

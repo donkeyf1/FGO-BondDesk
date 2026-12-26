@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 import frameio
 import diagnostics
+import cardlayout
 import vision
 import cevision as ce
 import filters
@@ -138,6 +139,7 @@ class Device:
         self.own_only=False
         self.mutable=()
         self.expected=None
+        self.bbc_active=False
         self.capture=frameio.Capture(lambda *args:frameio.adb_read(ADB,SERIAL,*args),cancelled)
         self._noticed=set()
 
@@ -178,7 +180,13 @@ class Device:
         deadline=time.monotonic()+limit
         while True:
             frame=self.snap()
-            if frame[2] in pages:return frame
+            if frame[2] in pages:
+                if frame[2] in cardlayout.TARGET:
+                    if not cardlayout.size(frame[1]) and time.monotonic()<deadline:
+                        time.sleep(.18)
+                        continue
+                    return cardlayout.prepare(self,frame)
+                return frame
             require(time.monotonic()<deadline,'未识别预期界面。请核对当前画面、弹窗和 COST。')
             time.sleep(.25)
 
@@ -199,6 +207,26 @@ class Device:
             _,a,now=self.peek()
             require(page==now,'核对卡面时页面发生变化，未点击。')
         raise RuntimeError('卡面核验未完成。')
+
+    def stable_list(self,old,a,page):
+        """只等同一列表停稳。预览变动、退出列表或玩家暂停时不使用旧坐标。"""
+        original=old
+        for attempt in range(7):
+            if page=='sv':
+                steady=list_still(a,old)
+            else:
+                require((cv2.absdiff(a[182:346,75:1040],original[182:346,75:1040]).max(2)>40).mean()<.036,
+                        '礼装预览仍在移动或已改变，未点击。')
+                steady=(cv2.absdiff(a[365:703,90:1210],old[365:703,90:1210]).max(2)>40).mean()<.036
+            if steady:return a
+            if not attempt:self.log('列表滑动尚未结束，等待画面停稳后重新定位。')
+            require(not self.cancelled(),'已请求暂停。')
+            time.sleep(.24)
+            self.guard()
+            old=a
+            _,a,now=self.peek()
+            require(now==page,'等待列表停稳时已切换页面，未点击。')
+        raise RuntimeError('卡片列表仍在移动，请检查画面。')
 
     def act(self,frame,where,expect,*,save=False,drag=False,delay=.83,target=None,card=None):
         self.guard()
@@ -224,16 +252,20 @@ class Device:
                     and ce.transfer_dialog(old) and ce.transfer_dialog(a)
                     and all((cv2.absdiff(a[y:y+39,224:1056],old[y:y+39,224:1056]).max(2)>32).mean()<.006
                             for y in (257,387)), '礼装转移对象或弹窗发生变化，未确认。')
+        if now in cardlayout.TARGET:
+            a=self.stable_list(old,a,now)
+            require(cardlayout.size(a)==cardlayout.size(old)==cardlayout.TARGET[now],
+                    '卡片尺寸在操作前发生变化，已停止选卡。')
         if now=='sv':
             if drag:
                 require(filters.button(a,'sv') is True,'筛选已关闭，停止从者列表滑动。')
-            require(list_still(a,old),'从者列表仍在移动，请核实筛选和位置。')
             if target:
                 hit=locate(a,target)
-                require(hit and abs(hit[0]-x)<=2 and abs(hit[1]-y)<=2,'目标从者位置变化，未点击。')
+                require(hit,'列表已停稳，目标从者已移出可见范围。')
+                x,y=hit
             elif not drag:
                 require(where==(87,40),'未核对待选从者。')
-        elif now not in HOME and now!='arrange':
+        elif now not in HOME and now!='arrange' and now not in cardlayout.TARGET:
             roi=np.s_[185:620,230:1040]
             require((cv2.absdiff(a[roi],old[roi]).max(axis=2)>40).mean()<.036,
                     '卡面或列表仍在移动，请等画面稳定再操作。')
@@ -241,8 +273,9 @@ class Device:
             require(now in ('ce','reward') and not drag and not save,'当前不在礼装选择列表。')
             name,mode=card
             hit=ce.first_choice(cv2.imencode('.png',a)[1].tobytes(),name,mode)
-            require(hit and hit['x']==x and hit['y']+(65 if mode in ('current','remove') else 0)==y,
-                    '礼装位置、满破或占用状态发生变化。')
+            require(hit,'礼装已移出列表，或满破、占用状态发生变化。')
+            x,y=hit['x'],ce.click_y(hit,mode in ('current','remove'))
+            require(85<=x<=1200 and 370<=y<=704,'礼装定位超出列表，未点击。')
         if drag:
             if now in ('ce','reward'):
                 require(x==598 and y in (433,588),'礼装列表滑动超出范围。')
@@ -334,4 +367,4 @@ class Device:
                         break
                 if not scroll_thumb(page[1]):break
             self.log(f'筛选列表未找到目标，滑动 {pages} 次，末次滑块 {scroll_thumb(page[1])}。')
-        raise RuntimeError(f'筛选后未找到从者 {sid}，请检查是否持有、八列显示、识别图库及本关编成限制。')
+        raise RuntimeError(f'筛选后未找到从者 {sid}，请检查是否持有、识别图库及本关编成限制。')

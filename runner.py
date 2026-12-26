@@ -537,7 +537,7 @@ def remove_original(dev,page,crowned):
         page=menu.apply(False,filters.dialog)
         hit=ce.remove_button(page[1])
     require(hit is not None,'无法唯一确认当前礼装的「卸除」按钮。请检查筛选或遮挡，未点击其他卡片。')
-    point=(hit['x'],hit['y']+65)
+    point=(hit['x'],ce.click_y(hit,True))
     changed=dev.act(page,point,(kind,),card=('', 'remove'))
     preview=ce.preview_ce(changed[0])
     require(preview.get('recognized') and preview.get('empty') is True
@@ -553,7 +553,7 @@ def choose_card(dev,page,before,after,crowned):
         return remove_original(dev,page,crowned)
     check_preview(page,before)
     page,h=find_card(dev,page,before,after)
-    point=(h['x'],h['y'] if after else h['y']+65)
+    point=(h['x'],ce.click_y(h,not after))
     page=dev.act(page,point,(kind,),card=(after or before,'available' if after else 'current'))
     return confirm_selection(dev,page,h,after,crowned)
 

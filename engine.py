@@ -231,11 +231,10 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
             apple=validate(cfg,initial=(cancelled,log))
             dev.refill_apple=apple
             early=bundle.get('_end_on_cap',False)
-            # Defer BBC's untargeted stop only while the planner owns the batch.
-            keep_full=bridge.check_bond_mode(cfg,early)
+            # 满绊是否停机由 BBC 自己决定，手帐只在其已停止时核实目标。
             if early:
-                log('本段满绊目标全部达成即收段，只记录实际结算。')
-            log(f'BBC 负责连续出击和段内补给。换段回关时手帐使用 BBC 启动时选定的{navigation.apguard.FRUIT[apple]}。')
+                log('BBC 自行停止后核实满绊目标，运行中仅记录实际结算。')
+            log(f'BBC 负责连续出击和段内补给。换段优先使用{navigation.apguard.FRUIT[apple]}。' + ('允许使用其他苹果。' if cfg.get('allowOtherApple') in (1,True,'1') else '首选不可用时暂停。'))
             entry=dev.snap()[1]
             if navigation.apguard.panel(entry):
                 raise RuntimeError('启动时已有行动力回复窗口，无法核对来源。'+navigation.apguard.STOP)
@@ -308,7 +307,8 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
                         elif info and info['next']==first and info['state'] in ('ready','done') and not info['pending']:
                             _,a,page=dev.snap()
                             screen=navigation.rv.detect_frame(a)
-                            if page!='confirm' and screen['kind'] in ('victory','loot','repeat') and screen['proof']:
+                            if page!='confirm' and ((screen['kind'] in ('victory','loot','repeat') and screen['proof'])
+                                    or (first>1 and screen['kind']=='friend')):
                                 navigation.back_to_team(dev,bundle['quest'],step,cfg)
                             elif (page!='confirm' and bundle.get('_session') and info['state'] in ('ready','done')
                                   and navigation.last_quest(a,bundle['quest'])):
@@ -364,23 +364,32 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
                         prior={i-start+1:rows for i,rows in bundle.get('_score_history',{}).items()
                                if max(step['start'],start-5)<=i<start and rows}
                         try:
-                            tracker=watch.launch(dev,n,log,commit,cancelled,score_base=base,keep_full=keep_full,
+                            tracker=watch.launch(dev,n,log,commit,cancelled,score_base=base,
                                                  prior=prior,order=order,detector=detector)
                         except overflow.Full as full:
                             require(start+full.won==number and not bridge.state()['device_running'],'满仓时局数或 BBC 状态不确定。')
                             sent=False
                             interrupted=True
-                        except BaseException:
-                            if keep_full:
-                                try:bridge._request('bond_continue_finish')
-                                except Exception as exc:log(f'请核对 BBC 的满绊设置，{exc}')
-                            raise
-                        if keep_full:bridge._request('bond_continue_finish')
                     if interrupted:
                         cleanup()
                         returned=True
                         cfg=base_cfg
                         continue
+                    if detector and getattr(tracker,'needs_cap_check',False):
+                        import lantern
+                        require(start+tracker.won==number and start<number<=end and not cancelled(),
+                                '结算与目标段不一致，未核对等级。')
+                        cfg=after_batch(cfg)
+                        dev.expected=cfg
+                        sent=False
+                        save(bundle,number,last,'paused','已记录本批结算，正在核对目标等级。')
+                        try:
+                            navigation.back_to_team(dev,bundle['quest'],step,cfg,stop_at_list=True)
+                        except overflow.Full:
+                            cleanup()
+                        lantern.check_caps(dev,bundle['quest'],step,goals)
+                        returned=True
+                        tracker.capped=True
                     reached=bool(detector and tracker.capped and start<number<=step['end'])
                     require(number==start+tracker.won and (number==end+1 or reached),
                             'BBC 结束时核实局数与本段不符。')
@@ -406,7 +415,7 @@ def run(mode,bundle,first,last,serial,log,cancelled,progress,ack=False,lanterns=
                         cfg=after_batch(cfg)
                         dev.expected=cfg
                         require(bridge.settings()['apple_type']==apple,'BBC 补给设置发生变化。')
-                        on_list=False
+                        on_list=returned
                         if manage and overflow.detect(dev.snap()[1]):
                             cleanup()
                             on_list=True

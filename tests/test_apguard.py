@@ -1,11 +1,16 @@
 from unittest import TestCase
 from unittest.mock import Mock, patch, call
 import numpy as np
+import cv2
 import apguard as ap
 import bridge
 import navigation as nav
 import watch
 
+
+def icon(a,y,kind):
+    t=cv2.resize(nav.REF['fruit_'+kind],None,fx=3,fy=3)
+    a[y-25:y-25+len(t),318:318+len(t[0])]=t
 
 def screen(kind):
     a=np.zeros((720,1280,3),np.uint8)
@@ -16,6 +21,7 @@ def screen(kind):
     if kind=='list':
         paste('apClose',572,591)
         for y in (147,294,441):paste('apRow',455,y+48)
+        for y,k in [(147,'stone'),(294,'gold'),(441,'silver')]:icon(a,y,k)
         paste('apGold',452,276)
         paste('apSilver',452,423)
     if kind=='confirm':
@@ -68,11 +74,10 @@ class Refill(TestCase):
             nav.back_to_team(self.dev,{'ap':40},{},{},verified_list=True)
         self.dev.run.assert_not_called()
 
-    def test_do_not_adopt_existing_confirmation_or_overfill(self):
-        for a,cost,prev in [(self.b,40,None),(self.a,40,ap.Submitted('blue',1,ap._stock(self.a,294))),(self.a,None,None)]:
-            with self.assertRaises(RuntimeError):ap.replenish(self.dev,a,cost,prev)
+    def test_do_not_adopt_existing_confirmation_or_quartz(self):
+        with self.assertRaises(RuntimeError):ap.replenish(self.dev,self.b)
         self.dev.refill_apple='colorful'
-        with self.assertRaises(RuntimeError):ap.replenish(self.dev,self.a,40)
+        with self.assertRaises(RuntimeError):ap.replenish(self.dev,self.a)
         self.dev.run.assert_not_called()
 
     def test_confirm_ignores_unreadable_body_and_changing_ap(self):
@@ -83,7 +88,7 @@ class Refill(TestCase):
             changed[190:435,425:870]=255
             self.frames(self.a,self.b,changed)
             self.dev.run.reset_mock()
-            result=ap.replenish(self.dev,self.a,40)
+            result=ap.replenish(self.dev,self.a)
             self.assertEqual((result.apple,result.count),(kind,1))
             self.assertEqual(self.dev.run.call_args_list,[
                 call('shell','input','tap',610,row+28),
@@ -97,38 +102,85 @@ class Refill(TestCase):
             self.frames(self.a,self.b,changed)
             self.dev.run.reset_mock()
             with self.assertRaisesRegex(RuntimeError,'窗口已变化'):
-                ap.replenish(self.dev,self.a,40)
+                ap.replenish(self.dev,self.a)
             self.dev.run.assert_called_once_with('shell','input','tap',610,322)
 
     def test_no_retry_if_missing_confirm(self):
-        with self.assertRaisesRegex(RuntimeError,'库存不足'):ap.replenish(self.dev,self.a,40)
+        with self.assertRaisesRegex(RuntimeError,'未出现所选苹果'):ap.replenish(self.dev,self.a)
         self.dev.run.assert_called_once_with('shell','input','tap',610,322)
 
-    def test_resubmit_requires_new_stock_on_list_and_has_fixed_gain_bound(self):
+    def test_default_quantity_with_multiple_copper_and_no_text_or_ap(self):
         self.dev.refill_apple='copper'
         self.settings.return_value={'apple_type':'copper'}
-        self.read.side_effect=None
-        self.read.return_value=[('其它',1),('赤铜果实',1),('其它',1)]
-        self.frames(self.a,self.b,self.b)
-        first=ap.replenish(self.dev,self.a,20)
-        self.assertFalse(first.enough(20))
-        self.dev.run.reset_mock()
-        self.assertIsNone(ap.replenish(self.dev,self.a,20,first))
-        self.dev.run.assert_not_called()
-        updated=self.a.copy()
-        updated[286:302,868:877]=255
-        self.frames(updated,self.b,self.b)
-        second=ap.replenish(self.dev,updated,20,first)
-        self.assertTrue(second.enough(20))
-        self.assertEqual(second.count,2)
+        a=self.a.copy()
+        a[103:562]=0
+        for y,k in [(172,'silver'),(319,'blue'),(467,'copper')]:icon(a,y,k)
+        a[103:392]//=3
+        self.assertEqual(ap._rows(a),[])
+        self.assertEqual(list(ap.choices(a)),['copper'])
+        self.frames(a,self.b,self.b)
+        result=ap.replenish(self.dev,a)
+        self.assertEqual(result.apple,'copper')
+        self.assertLess(abs(self.dev.run.call_args_list[0].args[-1]-495),18)
         self.assertEqual(self.dev.run.call_count,2)
-        with self.assertRaises(RuntimeError):ap.replenish(self.dev,updated,20,second)
-        self.assertEqual(self.dev.run.call_count,2)
-        self.assertTrue(ap.Submitted('blue',1,None).enough(40))
+        self.read.assert_not_called()
 
-    def test_unchanged_popup_and_list_time_out_without_double_tap(self):
+    def test_missing_preferred_respects_bbc_and_never_uses_stone(self):
+        a=self.a.copy()
+        a[237:368]//=3
+        self.assertEqual(ap.choices(a),{'silver':441})
+        for flag in (0,1,'0','1',None):
+            self.dev.guard.return_value={'allowOtherApple':flag}
+            self.dev.run.reset_mock()
+            self.frames(a,a,a,self.b,self.b)
+            if flag in (1,'1'):
+                self.assertEqual(ap.replenish(self.dev,a).apple,'silver')
+                self.assertIn(call('shell','input','tap',610,469),self.dev.run.call_args_list)
+            else:
+                with self.assertRaisesRegex(RuntimeError,'未允许其他苹果'):ap.replenish(self.dev,a)
+                self.dev.run.assert_not_called()
+        a[380:546]//=3
+        self.dev.guard.return_value={'allowOtherApple':1}
+        self.frames(a,a,a,a)
+        self.dev.run.reset_mock()
+        with self.assertRaisesRegex(RuntimeError,'未找到可用苹果'):ap.replenish(self.dev,a)
+        self.assertFalse(any('tap' in c.args for c in self.dev.run.call_args_list))
+
+    def test_preferred_below_fold_beats_visible_fallback(self):
+        self.dev.guard.return_value={'allowOtherApple':1}
+        self.settings.return_value={'apple_type':'copper'}
+        self.dev.refill_apple='copper'
+        a=self.a.copy()
+        icon(a,441,'copper')
+        self.frames(self.a,a,a,self.b,self.b)
+        self.assertEqual(ap.replenish(self.dev,self.a).apple,'copper')
+
+    def test_unavailable_primary_does_not_override_disabled_fallback_during_confirm(self):
+        a=self.a.copy()
+        a[237:368]//=3
+        self.frames(a,a,a,self.b,self.b)
+        self.dev.guard.side_effect=[{'allowOtherApple':1}]*6+[{'allowOtherApple':0}]
+        with self.assertRaisesRegex(RuntimeError,'已禁用其他苹果'):ap.replenish(self.dev,a)
+        self.assertNotIn(call('shell','input','tap',840,564),self.dev.run.call_args_list)
+
+    def test_map_after_refill_reenters_quest_once(self):
         q=np.zeros_like(self.a)
-        self.frames(q,self.a,self.a,self.b,self.b,self.b,self.a,self.a)
+        support=q.copy()
+        self.frames(q,self.a,self.a,self.b,self.b,q,q,support)
+        with patch.object(nav,'targets'),patch.object(nav,'select_support') as assist, \
+             patch.object(nav,'_action',return_value=('上次执行的关卡',(810,211))), \
+             patch.object(nav,'assist_page',side_effect=lambda a:a is support), \
+             patch.object(nav,'checked_card',return_value=(q,(810,211))) as checked:
+            nav.back_to_team(self.dev,{},{},{},verified_list=True)
+            self.assertEqual(checked.call_count,2)
+            assist.assert_called_once()
+        self.assertEqual(self.dev.run.call_args_list,[
+            call('shell','input','tap',810,211),call('shell','input','tap',610,322),
+            call('shell','input','tap',840,564),call('shell','input','tap',810,211)])
+
+    def test_unchanged_popup_times_out_without_double_tap(self):
+        q=np.zeros_like(self.a)
+        self.frames(q,self.a,self.a,self.b,self.b,self.b,self.b,self.b,self.b,self.b)
         with patch.object(nav,'targets'),patch.object(nav,'assist_page',return_value=False), \
              patch.object(nav,'_action',return_value=('上次执行的关卡',(810,211))), \
              patch.object(nav,'checked_card',return_value=(q,(810,211))), \
@@ -142,11 +194,11 @@ class Refill(TestCase):
     def test_cancel_or_bbc_changed_before_confirmation(self):
         self.frames(self.a,self.b,self.b)
         self.settings.side_effect=[{'apple_type':'gold'}]*3+[{'apple_type':'silver'}]
-        with self.assertRaisesRegex(RuntimeError,'设置发生变化'):ap.replenish(self.dev,self.a,40)
+        with self.assertRaisesRegex(RuntimeError,'设置发生变化'):ap.replenish(self.dev,self.a)
         self.dev.run.assert_called_once_with('shell','input','tap',610,322)
         self.dev.cancelled.return_value=True
         self.dev.run.reset_mock()
-        with self.assertRaisesRegex(RuntimeError,'暂停'):ap.replenish(self.dev,self.a,40)
+        with self.assertRaisesRegex(RuntimeError,'暂停'):ap.replenish(self.dev,self.a)
         self.dev.run.assert_not_called()
 
     def test_short_bbc_refill_does_not_stop_or_credit_a_run(self):
@@ -162,16 +214,21 @@ class Refill(TestCase):
         commit.assert_called_once_with(1,'loot')
         self.dev.run.assert_not_called()
 
-    def test_bbc_owns_active_refill_but_timeout_stops_it(self):
-        state=dict(device_running=True,battle_settings=dict(battle_type_index=0,run_times=2))
+    def test_long_waits_never_stop_or_credit_without_battle(self):
+        state=dict(device_running=True,battle_settings=dict(battle_type_index=0,run_times=1))
         commit=Mock()
+        log=Mock()
+        frames=[dict(kind=k,proof=k=='loot',evidence=k) for k in ('ap','ap','unknown','unknown','battle','loot','loot','loot')]
         with patch.object(bridge,'start_batch',side_effect=lambda n,c,send,**kw:send()), \
-             patch.object(bridge,'state',return_value=state),patch.object(watch,'stop_owned') as stop, \
-             patch.object(watch.time,'monotonic',side_effect=[0,2,14,27]), \
-             self.assertRaisesRegex(RuntimeError,'25 秒'):
-            watch.launch(self.dev,2,Mock(),commit,lambda:False)
-        stop.assert_called_once()
-        commit.assert_not_called()
+             patch.object(bridge,'state',side_effect=[state]*7+[dict(device_running=False)]), \
+             patch.object(watch,'stop_owned') as stop,patch.object(watch.rv,'detect_frame',side_effect=frames), \
+             patch.object(watch.time,'monotonic',side_effect=[0,1,28,150,500,580,620,710,740]):
+            self.assertEqual(watch.launch(self.dev,1,log,commit,lambda:False).won,1)
+        self.assertIn('25 秒',str(log.call_args_list))
+        self.assertIn('145 秒',str(log.call_args_list))
+        self.assertIn('8 分钟',str(log.call_args_list))
+        stop.assert_not_called()
+        commit.assert_called_once_with(1,'loot')
         self.dev.run.assert_not_called()
 
     def test_all_four_kinds_scroll_and_reject_stone_without_ocr(self):
@@ -197,7 +254,7 @@ class Refill(TestCase):
                     actions.append(call('shell','input','swipe',725,503,725,153,520))
                 else:
                     self.frames(top,self.b,self.b)
-                result=ap.replenish(self.dev,top,40)
+                result=ap.replenish(self.dev,top)
                 self.assertEqual(result.apple,kind)
                 actions.extend([call('shell','input','tap',610,y+28),call('shell','input','tap',840,564)])
                 self.assertEqual(self.dev.run.call_args_list,actions)
@@ -205,7 +262,7 @@ class Refill(TestCase):
         self.dev.run.reset_mock()
         self.frames(top,top)
         with self.assertRaisesRegex(RuntimeError,'未找到 BBC 指定的赤铜果实'):
-            ap.replenish(self.dev,top,40)
+            ap.replenish(self.dev,top)
         self.dev.run.assert_called_once_with('shell','input','swipe',725,503,725,153,520)
 
     def test_duplicate_icon_never_picks(self):
@@ -233,14 +290,15 @@ class Refill(TestCase):
             moved[275:325,400:445]=0
             changed=good.copy()
             changed[350:390,735:795]=0
-            with patch.object(ap,'_find',return_value=294):
-                for first,last in [(popup('stone'),good),(good,moved),(good,changed),(good,popup('gold'))]:
+            with patch.object(ap,'choices',return_value={k:294}):
+                for first,last in [(popup('stone'),good),(good,popup('gold'))]:
                     self.dev.run.reset_mock()
-                    self.frames(self.a,first,last)
-                    with self.assertRaises(RuntimeError):ap.replenish(self.dev,self.a,40)
+                    self.frames(self.a,first,*([last]*15) if first is good else [first]*15)
+                    with self.assertRaises(RuntimeError):ap.replenish(self.dev,self.a)
                     self.dev.run.assert_called_once_with('shell','input','tap',610,322)
-                self.dev.run.reset_mock()
-                self.frames(self.a,good,good)
-                self.assertEqual(ap.replenish(self.dev,self.a,40).count,1)
-                self.assertEqual(self.dev.run.call_args_list,[
-                    call('shell','input','tap',610,322),call('shell','input','tap',840,582)])
+                for last in (moved,changed,good):
+                    self.dev.run.reset_mock()
+                    self.frames(self.a,good,last)
+                    self.assertEqual(ap.replenish(self.dev,self.a).count,1)
+                    self.assertEqual(self.dev.run.call_args_list,[
+                        call('shell','input','tap',610,322),call('shell','input','tap',840,582)])

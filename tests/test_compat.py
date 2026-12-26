@@ -123,6 +123,67 @@ class Filter(TestCase):
         menu.apply.assert_not_called()
         menu.scroll.assert_not_called()
 
+    def test_extra_intro_row_moves_class_and_star_buttons(self):
+        menu=Mock(active=False,kind='sv')
+        menu.a=self.frame(0,41,set())
+        def tap(point):
+            choices={(828,400):{8},(265,244):{0,8}}
+            menu.a=self.frame(0,41,choices[point])
+        menu.tap.side_effect=tap
+        menu.apply.side_effect=lambda active,check:active and check(menu.a)
+        with patch.object(f,'Menu',return_value=menu),patch.object(f,'options',return_value=({0,8},'骑兵 ★5')):
+            self.assertTrue(f.servants(Mock(),None,'id'))
+        menu.scroll.assert_not_called()
+        self.assertEqual(f.selected(menu.a),{0,8})
+
+    def test_small_scrollbar_displacement_requires_return_to_top(self):
+        for pos in (107,115,116):
+            with self.subTest(top=pos):
+                menu=Mock(active=False,kind='sv')
+                menu.a=self.frame(0,0,set())
+                menu.a[94:175,525:1160]=0
+                menu.a[pos:pos+44,1128:1145]=255
+                menu.a[245:317,582:682]=0
+                self.assertEqual(f._sv_thumb(menu.a),pos)
+                def scroll(top):
+                    self.assertTrue(top)
+                    menu.a=self.frame(0,0,set())
+                menu.scroll.side_effect=scroll
+                f._top(menu)
+                menu.scroll.assert_called_once_with(True)
+                self.assertEqual(f._sv_state(menu.a),((0,0),set()))
+                menu.tap.assert_not_called()
+
+    def test_wrong_dialog_or_persistent_missing_titles_cannot_apply(self):
+        menu=Mock(active=False,kind='sv')
+        menu.a=self.frame(0,0,set())
+        menu.a[95:159,540:771]=0
+        menu.a[251:318,540:771]=0
+        with patch.object(f,'Menu',return_value=menu),patch.object(f,'options',return_value=({8},'骑兵')):
+            with self.assertRaisesRegex(RuntimeError,'匹配|未进入全列表'):
+                f.servants(Mock(),None,'id')
+        self.assertEqual(menu.scroll.call_count,2)
+        menu.tap.assert_called_once_with((222,635))
+        menu.apply.assert_not_called()
+        menu.a[610:665,980:1128]=0
+        menu.scroll.reset_mock()
+        f._top(menu)
+        menu.scroll.assert_not_called()
+
+    def test_grid_text_can_replace_both_missing_titles(self):
+        for dy in (0,41):
+            a=self.frame(0,dy,{0,8})
+            a[116+dy:153+dy,587:692]=0
+            a[272+dy:311+dy,606:674]=0
+            for i in f.SV_LABELS:
+                x,y=f.CELLS[i]
+                label=f.REF['svLabel'+str(i)]
+                h,w=label.shape
+                a[y+dy-h//2:y+dy+h//2,x-w//2:x+w//2]=label[:,:,None]
+            self.assertEqual(f._sv_state(a),((0,dy),{0,8}))
+            a[182+dy:221+dy,160:1112]=0
+            self.assertIsNone(f._sv_grid(a))
+
     def test_shifted_grid_and_short_thumb(self):
         for dx,dy in [(8,15),(-6,-13)]:
             a=self.frame(dx,dy,{1,10})

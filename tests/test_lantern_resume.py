@@ -62,6 +62,90 @@ class NameGuard(TestCase):
         dev.run.assert_not_called()
 
 
+class SuccessReceipt(TestCase):
+    def test_thin_digits_need_two_matching_recrops(self):
+        weak=[('11/11',.529),('11/12',1)]
+        good=[('11/11',.987),('11/12',.999)]
+        wrong=[('11/11',.98),('11/13',.97)]
+        with patch.object(lantern,'ispage',return_value=True):
+            with patch.object(lantern,'read',side_effect=[weak,good+good]):
+                lantern.completed(None,12)
+            for initial,extra in ((weak,good+wrong),(weak,wrong+good),(wrong,good+good),
+                                  ([weak[0],wrong[1]],good+good)):
+                with patch.object(lantern,'read',side_effect=[initial,extra]),self.assertRaises(RuntimeError):
+                    lantern.completed(None,12)
+
+    def test_full_confirmation_only_once_after_animation_and_low_score(self):
+        from contextlib import ExitStack
+        profile='b'*24
+        feed=dict(id=1,name='测试',level=12,afterRun=20)
+        dev=Mock()
+        dev.cancelled.return_value=False
+        dev.snap.return_value=(None,'stable',None)
+        weak=[('11/11',.529),('11/12',1)]
+        good=[('11/11',.99),('11/12',.99)]
+        with TemporaryDirectory() as folder,ExitStack() as stack:
+            def mock(name,**kw):
+                return stack.enter_context(patch.object(lantern,name,**kw))
+            stack.enter_context(patch.object(lantern.pd,'DATA',Path(folder)))
+            stack.enter_context(patch('time.sleep'))
+            mock('target',return_value=(135,260))
+            mock('same',return_value=True)
+            mock('popup')
+            mock('inspect',return_value=(12000000,40000000))
+            mock('ispage',return_value=True)
+            mock('read',side_effect=[weak,good+good,[('28,000,000',.99)]])
+            self.assertEqual(lantern.spend(dev,feed,profile,'plan'),12000000)
+            self.assertEqual(lantern.pd.feed_record(profile,1,12)['state'],'done')
+            with self.assertRaises(RuntimeError):
+                lantern.spend(dev,feed,profile,'plan')
+            taps=[c.args[-2:] for c in dev.run.call_args_list]
+            self.assertEqual(taps,[(180,403),(135,260),(1140,667),(841,590),(639,661)])
+
+    def test_different_receipt_cannot_be_completed(self):
+        dev=Mock()
+        f=dict(id=1,level=12,afterRun=25)
+        for state in ('sending','done'):
+            with patch.object(lantern.pd,'feed_record',return_value=dict(state=state,plan='other',afterRun=25)),self.assertRaises(RuntimeError):
+                lantern.finish_spend(dev,f,'profile','plan',12000000,50000000)
+        dev.run.assert_not_called()
+        dev.snap.assert_not_called()
+
+
+class AnimatedOpen(TestCase):
+    def test_pulsing_label_must_still_match_its_own_button(self):
+        import numpy as np
+        import cv2
+        x,y,t=lantern.CONTROLS['open']
+        h,w=t.shape[:2]
+        for scale in (.94,1.,1.04,1.08):
+            a=np.zeros((720,1280,3),np.uint8)
+            b=cv2.resize(t,None,fx=scale,fy=scale)
+            u,v=b.shape[:2]
+            i,j=x+(w-v)//2,y+(h-u)//2
+            a[j:j+u,i-250:i-250+v]=b
+            self.assertFalse(lantern.ispage(a,'open'))
+            a[j:j+u,i:i+v]=b
+            self.assertTrue(lantern.ispage(a,'open'))
+            self.assertFalse(lantern.ispage(a,'title','select','open','cost'))
+
+    def test_animation_retries_reading_but_only_taps_once(self):
+        dev=Mock()
+        dev.cancelled.return_value=False
+        dev.snap.side_effect=[(None,x,None) for x in [True,False,True,True]]
+        with patch('time.sleep'):
+            lantern.press(dev,bool,(1140,667))
+        dev.run.assert_called_once_with('shell','input','tap',1140,667)
+
+    def test_changed_target_never_tapped(self):
+        dev=Mock()
+        dev.cancelled.return_value=False
+        dev.snap.side_effect=[(None,True,None),(None,False,None)]
+        with self.assertRaises(RuntimeError):
+            lantern.press(dev,bool,(1140,667),0)
+        dev.run.assert_not_called()
+
+
 class Overnight(TestCase):
     def test_unattended_dialog_survives_idle_and_resets_deadline(self):
         jobs=host.Jobs()

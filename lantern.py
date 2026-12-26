@@ -27,7 +27,15 @@ def read(a,boxes,*,details=False):
 def grade(a,name):
     x,y,t=CONTROLS[name]
     h,w=t.shape[:2]
-    return navigation.search(a,(x-7,y-7,x+w+7,y+h+7),t)[0]
+    area=(x-7,y-7,x+w+7,y+h+7)
+    score=navigation.search(a,area,t)[0]
+    # 「开放」文字会周期性放大。只在原按钮区域内匹配动画，不放宽阈值。
+    if name=='open' and score<=.88:
+        for scale in (1.07,.94):
+            variant=cv2.resize(t,None,fx=scale,fy=scale)
+            score=max(score,navigation.search(a,area,variant)[0])
+            if score>.88:break
+    return score
 
 def ispage(a,*keys):
     return all(grade(a,n)>.88 for n in keys)
@@ -85,10 +93,15 @@ def wait(dev,test,seconds=PAGE_WAIT,*,label='梦火页面'):
         time.sleep(.38)
 
 def press(dev,test,xy,seconds=PAGE_WAIT):
-    a=wait(dev,test,seconds)
-    dev.guard()
-    _,b,_=dev.snap()
-    require(test(b),'梦火页面已改变，停止点击。')
+    deadline=time.monotonic()+seconds
+    while True:
+        wait(dev,test,max(0,deadline-time.monotonic()))
+        dev.guard()
+        _,b,_=dev.snap()
+        if test(b):break
+        require(time.monotonic()<deadline,'梦火页面持续变化，未点击。')
+        time.sleep(.3)
+    require(not dev.cancelled(),'已暂停。')
     dev.run('shell','input','tap',*xy)
     time.sleep(.8)
 
@@ -162,7 +175,17 @@ def popup(a,b,price,owned):
 
 def completed(a,level):
     require(ispage(a,'success','arrows'),'未识别到成功页。')
-    levels(read(a,[[675,345,796,410],[675,520,796,585]]),level)
+    # 11/11 的笔画很窄，原框可能给出正确内容但低分。只在成功页另取两个框核对。
+    original=read(a,[[675,345,796,410],[675,520,796,585]])
+    if len(original)==2 and min(q for _,q in original)>.80:
+        levels(original,level)
+        return
+    expected=(f'{level-1}/{level-1}',f'{level-1}/{level}')
+    require(len(original)==2 and all(q<=.80 or v.replace(' ','')==wanted
+            for (v,q),wanted in zip(original,expected)),'成功页等级与本次开放不一致。')
+    more=read(a,[[669,350,801,403],[669,525,801,578],[665,350,804,405],[665,525,804,580]])
+    levels(more[:2],level)
+    levels(more[2:],level)
 
 def spend(dev,f,profile,plan):
     sid,level,at=f['id'],f['level'],f['afterRun']
@@ -176,7 +199,7 @@ def spend(dev,f,profile,plan):
     page=lambda a:ispage(a,'title','select','open','cost')
     chosen=wait(dev,page,label='开放详情')
     price,owned=inspect(chosen,f)
-    dev.log(f"已核对{f['name']}，上限升至 Lv.{level}，消耗 1 个梦火、{price:,} 量子。")
+    dev.log(f"已核对{f['name']}，准备开放至 Lv.{level}，预计消耗 1 个梦火、{price:,} 量子。")
     press(dev,lambda a:page(a) and same(chosen,a,[(32,155,329,552),(138,619,280,646),(389,223,1061,306),
                 (390,424,555,607),(528,623,892,708)]),(1140,667))
     prompt=lambda a:ispage(a,'popup','question','decide','cancel')
@@ -188,6 +211,16 @@ def spend(dev,f,profile,plan):
     require(not dev.cancelled(),'已暂停。')
     pd.record(profile,sid,level,'sending',plan,at)
     dev.run('shell','input','tap',841,590)
+    finish_spend(dev,f,profile,plan,price,owned)
+    return price
+
+def finish_spend(dev,f,profile,plan,price,owned):
+    # 这里只核实已提交的消费，绝不点击「开放」或「决定」。
+    sid,level,at=f['id'],f['level'],f['afterRun']
+    receipt=pd.feed_record(profile,sid,level)
+    require(receipt.get('state')=='sending' and receipt.get('plan')==plan
+            and receipt.get('afterRun')==at,'梦火回执与本次提交不符。')
+    menu=lambda a:ispage(a,'title','empty','back')
     result=lambda a:ispage(a,'success','arrows')
     success=wait(dev,result,65,label='开放成功页')
     completed(success,level)
@@ -196,7 +229,6 @@ def spend(dev,f,profile,plan):
     require(qp(read(end,[[695,672,890,711]])[0])==owned-price,'量子扣减未能复核，请核对梦火实际使用结果。')
     pd.record(profile,sid,level,'done',plan,at)
     dev.log(f"{f['name']} 已开放 Lv.{level}，成功页和量子扣减均已核验。")
-    return price
 
 def route(dev):
     press(dev,lambda a:ispage(a,'main'),(1188,651))
@@ -229,6 +261,47 @@ def to_list(dev,bundle,step,cfg,initial):
             return
         if ispage(a,'main') and navigation.last_quest(a,bundle['quest']):return
     navigation.back_to_team(dev,bundle['quest'],step,cfg,stop_at_list=True)
+
+def capped_level(a,member,level):
+    """只读取已选中的从者及当前上限，不检查材料，也不触碰开放按钮。"""
+    require(ispage(a,'title','select','open','cost'),'未识别牵绊详情页。')
+    require(10<=level<15,'不能从开放列表核实这个目标等级。')
+    size=min(164,max(48,len(member['name'])*9+16))
+    values=read(a,[[196-size,620,196+size,646],[45,618,347,647],
+                   [437,234,565,296],[892,234,1018,296]])
+    check_name(a,member,values[:2])
+    levels(values[2:4],level+1)
+
+
+def check_caps(dev,quest,step,goals):
+    """BBC 停在牵绊奖励或经验页、漏掉 MAX 时，通过可开放名单复核。此路径没有消费操作。"""
+    members=[s for s in step['slots'] if s.get('id') and int(s['id']) in goals]
+    require(goals and len(members)==len(goals) and all(10<=lv<15 for lv in goals.values()),
+            '未捕获全部目标的满绊标记，无法从可开放名单核实，请核对结算。')
+    def on_map(a):
+        return ispage(a,'main') and navigation.last_quest(a,quest)
+    def verify_map():
+        a=wait(dev,on_map,label='原关卡列表')
+        navigation.checked_card(dev,quest,a,on_map(a),main=lambda b:ispage(b,'main'))
+    verify_map()
+    route(dev)
+    menu=lambda a:ispage(a,'title','empty','back')
+    people=lambda a:ispage(a,'title','list','list2')
+    page=lambda a:ispage(a,'title','select','open','cost')
+    press(dev,menu,(180,403))
+    for index,member in enumerate(members):
+        if index:press(dev,page,(245,41))
+        a=wait(dev,people,label='可开放从者列表')
+        sid=int(member['id'])
+        point=target(a,sid)
+        press(dev,lambda b:people(b) and target(b,sid)==point,point)
+        chosen=wait(dev,page,label='牵绊详情')
+        capped_level(chosen,member,goals[sid])
+        dev.log(f"{member['name']} 已在游戏中核实 {goals[sid]}/{goals[sid]}，未使用梦火。")
+    press(dev,page,(88,41))
+    press(dev,lambda a:ispage(a,'strength','back'),(88,41))
+    verify_map()
+
 
 def handle(dev,bundle,events,session):
     """强化前后都用同一套回关核验，避免把转场画面当作关卡变化。"""

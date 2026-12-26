@@ -25,7 +25,7 @@ def panel(a):
 
 
 def _rows(a):
-    # 以消耗说明为行锚，滚动后也只读取完整可见的道具名。
+    # 单个消耗说明是可选定位点。多枚消耗、数字缺失或动画遮挡时仍按图标查找。
     from navigation import REF
     scores=cv2.matchTemplate(a[174:554,447:681],REF['apRow'],cv2.TM_CCOEFF_NORMED)
     rows=[]
@@ -50,117 +50,130 @@ def _icon(a,y):
     if scores[0][0]<26 and scores[1][0]-scores[0][0]>14:return scores[0][1]
 
 
-def _find(a,apple):
+def choices(a):
+    """以可用道具图标为准。固定文字仅帮助居中，数量及 AP 不参与判断。"""
     from navigation import REF,search
-    rows=_rows(a)
-    require(rows,'未识别到完整的行动力回复列表。'+STOP)
+    known=_rows(a)
+    found={}
+    def add(kind,y):
+        if kind not in FRUIT:return
+        previous=found.get(kind)
+        require(previous is None or abs(previous-y)<55,'补给列表出现重复果实，未选择。'+STOP)
+        if previous is None:found[kind]=y
+    for y in known:
+        kind=_icon(a,y)
+        if not kind:
+            # 金银果实有流光，可用亮色名称兜底。灰色禁用行不参与。
+            for key,name in [('gold','apGold'),('silver','apSilver')]:
+                if (a[y-12:y+12,585:645].mean()>140 and
+                        search(a,(445,y-24,585,y+25),REF[name])[0]>.93):
+                    kind=key
+                    break
+        add(kind,y)
+    # 赤铜等道具在缺口较大时会显示「消耗 2/3/4 个」，旧的整行说明模板会失配。
+    # 扫描左侧固定图标列，取连续匹配区间的中点，允许列表有少量滚动偏移。
+    for y in range(132,478,6):
+        if any(abs(y-v)<60 for v in found.values()):continue
+        kind=_icon(a,y)
+        if kind not in FRUIT:continue
+        band=[z for z in range(y,min(y+49,478),6) if _icon(a,z)==kind]
+        if len(band)>=2:add(kind,band[len(band)//2])
+    return found
+
+
+def _find(a,apple):
     require(apple in FRUIT,'只能选择 BBC 指定的苹果。')
-    icons={y:_icon(a,y) for y in rows}
-    hits=[y for y in rows if icons[y]==apple]
-    require(len(hits)<=1,'补给列表出现重复果实，未选择。'+STOP)
-    if hits:return hits[0]
-    rows=[y for y in rows if icons[y] is None]
-    if not rows:return None
-    if apple in ('gold','silver'):
-        tpl=REF['apGold' if apple=='gold' else 'apSilver']
-        hits=[y for y in rows if search(a,(445,y-24,585,y+25),tpl)[0]>.93]
-    else:
-        from lantern import read
-        result=read(a,[[448,y-25,585,y+19] for y in rows])
-        hits=[y for y,(name,score) in zip(rows,result) if name==FRUIT[apple] and score>=.86]
-    require(len(hits)<=1,'补给列表出现重复果实，未选择。'+STOP)
-    return hits[0] if hits else None
+    return choices(a).get(apple)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True)
 class Submitted:
     apple: str
-    count: int
-    stock: object
-
-    def enough(self, cost):
-        # 固定回复量只用于阻止多点，百分比果实不猜测玩家的 AP 上限。
-        return self.count * {'blue':40,'copper':10}.get(self.apple,0) >= cost
-
-
-def _stock(a,row):
-    # 同种果实列表右侧的持有量。仅比较图像，防止回包前重复点旧列表。
-    return cv2.cvtColor(a[row-18:row+18,785:890],cv2.COLOR_BGR2GRAY)
-
-
-def _stock_changed(before,after):
-    # 对齐滚动产生的少量偏移。相同数字在有轻微偏移时也视为未更新。
-    crop=before[3:-3,3:-3]
-    _,_,(x,y),_=cv2.minMaxLoc(cv2.matchTemplate(after,crop,cv2.TM_SQDIFF))
-    h,w=crop.shape
-    return (cv2.absdiff(crop,after[y:y+h,x:x+w])>70).sum()>35
-
-
-def _single(a,apple):
-    from navigation import REF,search
-    return (_icon(a,137)==apple and search(a,(734,349,796,392),REF['apOne'])[0]>.93
-            and any(search(a,(398,276,448,326),REF['apMin_'+k])[0]>.9 for k in ('copper','silver')))
+    count: int  # 提交次数，仅用于诊断，实际消耗数量由游戏决定。
 
 
 def _same(a,b,kind):
     if panel(b)!=kind:return False
-    # 确认框来自本次选中的果实，复查标题及两个按钮即可，不比较 AP 数字或正文。
     if kind=='confirm':return True
     if kind=='amount':
-        apple=_icon(a,137)
-        return apple in FRUIT and _single(a,apple) and _single(b,apple)
-    diff=cv2.absdiff(a[112:568,300:973],b[112:568,300:973])
-    return diff.mean()<4 and (diff.max(axis=2)>40).mean()<.004
+        fruit=_icon(a,137)
+        return fruit in FRUIT and _icon(b,137)==fruit
+    return kind=='list'
 
 
 def _check(dev,apple):
     require(not dev.cancelled(),'已请求暂停。')
-    dev.guard()
+    cfg=dev.guard()
     require(bridge.settings().get('apple_type')==apple,'BBC 补给设置发生变化，停止回关补给。')
     require(not dev.cancelled(),'已请求暂停。')
+    return isinstance(cfg,dict) and cfg.get('allowOtherApple') in (1,True,'1')
 
 
-def _press(dev,a,apple,kind,*action):
+def _press(dev,a,apple,kind,*action,chosen=None):
     _check(dev,apple)
     b=dev.snap()[1]
     require(_same(a,b,kind),'行动力回复窗口已变化，未继续点击。'+STOP)
-    _check(dev,apple)
+    if kind=='list' and chosen:
+        row=_find(b,chosen)
+        require(row and abs(row+28-action[-1])<=18,'果实所在行已移动，未点击。'+STOP)
+    other=_check(dev,apple)
+    require(not chosen or chosen==apple or other,'BBC 已禁用其他苹果，停止补给。')
     dev.run('shell','input',*action)
 
 
-def replenish(dev,a,cost,previous=None):
-    """仅确认本次选果后出现的弹窗。列表尚未更新时返回 None，等待游戏响应。"""
+def _scroll(dev,a,apple,bottom):
+    y1,y2=(503,153) if bottom else (153,503)
+    _press(dev,a,apple,'list','swipe',725,y1,725,y2,520)
+    time.sleep(1)
+    a=dev.snap()[1]
+    require(panel(a)=='list','滚动后补给列表已变化。'+STOP)
+    return a
+
+
+def choose(dev,a,apple,allow_other):
+    # 先遍历首选所在页。在确认首选用尽后，才按游戏列表顺序寻找其他可用苹果。
+    visible=choices(a)
+    if apple in visible:return a,apple,visible[apple]
+    lower=apple in ('blue','copper')
+    if lower or allow_other or any(f in visible for f in ('blue','copper')):
+        a=_scroll(dev,a,apple,lower)
+        visible=choices(a)
+        if apple in visible:return a,apple,visible[apple]
+    if not allow_other:
+        raise RuntimeError(f'未找到 BBC 指定的{FRUIT[apple]}，BBC 未允许其他苹果，已暂停。'+STOP)
+    if lower:
+        a=_scroll(dev,a,apple,False)
+        visible=choices(a)
+    for page in range(2):
+        if apple in visible:return a,apple,visible[apple]
+        for fallback in FRUIT:
+            if fallback in visible:
+                dev.log(f'{FRUIT[apple]}不可用，BBC 允许其他苹果，改用{FRUIT[fallback]}。')
+                return a,fallback,visible[fallback]
+        if page==0:
+            a=_scroll(dev,a,apple,True)
+            visible=choices(a)
+    raise RuntimeError('未找到可用苹果，绝不使用圣晶石。'+STOP)
+
+
+def replenish(dev,a,*,previous=None):
+    """只确认本次点选的苹果，沿用游戏默认用量。由后续游戏画面决定是否还需要补给。"""
     apple=getattr(dev,'refill_apple',None)
-    require(apple in FRUIT and type(cost) is int and 1<=cost<=100,
-            '本次未能核实 BBC 果实类型或关卡消耗。'+STOP)
-    if previous is not None:
-        require(isinstance(previous,Submitted) and previous.apple==apple and not previous.enough(cost),
-                '已提交补给，无法继续选择。'+STOP)
+    require(apple in FRUIT,'本次未能核实 BBC 果实类型。'+STOP)
     require(panel(a)=='list','未确认补给列表，不接管已有的确认框。'+STOP)
-    _check(dev,apple)
-    if previous is None:dev.log(f'换段回关 AP 不足，核对 BBC 所选的{FRUIT[apple]}。')
-    row=_find(a,apple)
-    if not row and apple in ('copper','blue'):
-        _press(dev,a,apple,'list','swipe',725,503,725,153,520)
-        time.sleep(1)
-        a=dev.snap()[1]
-        require(panel(a)=='list','滚动后补给列表已变化。'+STOP)
-        row=_find(a,apple)
-    require(row,f'未找到 BBC 指定的{FRUIT[apple]}，不会改用其他道具。'+STOP)
-    stock=_stock(a,row)
-    if previous is not None and not _stock_changed(previous.stock,stock):
-        return None
-    _press(dev,a,apple,'list','tap',610,row+28)
-    for _ in range(8):
+    allow_other=_check(dev,apple)
+    if previous is None:dev.log(f'换段回关 AP 不足，优先使用 BBC 所选的{FRUIT[apple]}。')
+    a,chosen,row=choose(dev,a,apple,allow_other)
+    _press(dev,a,apple,'list','tap',610,row+28,chosen=chosen)
+    for _ in range(14):
         time.sleep(.35)
         require(not dev.cancelled(),'已请求暂停。')
         b=dev.snap()[1]
         kind=panel(b)
-        if kind in ('confirm','amount'):break
-    else:raise RuntimeError('未出现补给确认框，可能库存不足，不重复选择。'+STOP)
-    if kind=='amount':
-        require(_single(b,apple),'果实种类或使用数量未核实为指定果实 1 个，未确认。'+STOP)
-    _press(dev,b,apple,kind,'tap',840,582 if kind=='amount' else 564)
-    dev.log(f'已按 BBC 设置点击「决定」使用{FRUIT[apple]}，等待游戏返回，不重复确认。')
+        if kind=='confirm':break
+        if kind=='amount' and _icon(b,137)==chosen:break
+    else:raise RuntimeError('未出现所选苹果的确认框，不重复选择。'+STOP)
+    _press(dev,b,apple,kind,'tap',840,582 if kind=='amount' else 564,chosen=chosen)
+    dev.log(f'已确认{FRUIT[chosen]}，沿用游戏默认用量，等待回关。')
     time.sleep(1.4)
-    return Submitted(apple,1 if previous is None else previous.count+1,stock)
+    return Submitted(chosen,1 if previous is None else previous.count+1)

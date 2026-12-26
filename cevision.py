@@ -1,6 +1,6 @@
 """国服 16∶9 概念礼装识别。仅读取截图与规划器本地图库，所有坐标按 1280×720 返回。
 
-列表支持标准 8 列，翻页后重新核实目标所在行。队伍栏只识别当前露出的那张图，冠位栏会轮显。
+列表支持中图 7 列与小图 8 列，翻页后重新核实目标所在行。队伍栏只识别当前露出的那张图，冠位栏会轮显。
 未确认的图案或满破标记返回未知，不能按空槽或未满破解释。
 """
 import json
@@ -10,6 +10,7 @@ from pathlib import Path
 
 import cv2
 import frameio
+import cardlayout
 import numpy as np
 
 
@@ -166,12 +167,45 @@ def _list_page(frame):
     return True
 
 
+# 中图每列约 160.3px，小图 139.7px。只变换列表区域，不移动预览、筛选和决定。
+_RATIO = 139.7 / 160.3
+_TO_SMALL = np.float32([[_RATIO, 0, 158-166*_RATIO], [0, _RATIO, 21-15*_RATIO]])
+
+
+def _list_pixels(frame):
+    if cardlayout.size(frame) != '中':
+        return frame
+    view = frame.copy()
+    view[360:] = cv2.warpAffine(frame[360:], _TO_SMALL, (1280, 360))
+    # 第八列不存在，不把滚动条、右侧装饰当作卡片。
+    view[360:, 1061:] = 0
+    return view
+
+
+def _to_screen(hits, medium):
+    if not medium:
+        return hits
+    result = []
+    for hit in hits:
+        x = round(166 + (hit['x']-158)/_RATIO)
+        y = round(375 + (hit['y']-381)/_RATIO)
+        if x > 1160 or not 405 <= y <= 613:
+            continue
+        result.append(dict(hit, x=x, y=y, remove_y=round(375 + (hit['y']+65-381)/_RATIO)))
+    return result
+
+
+def click_y(hit, remove=False):
+    return hit.get('remove_y', hit['y']+65) if remove else hit['y']
+
+
 def scan_ce(data: bytes) -> list[dict]:
     """列出当前首屏匹配到的礼装。available 只表示卡面可见且无装备标识。"""
     frame = _screen(data)
     if not _list_page(frame):
         return []
-    return _scan_rows(frame, _ROWS)
+    view = _list_pixels(frame)
+    return _to_screen(_scan_rows(view, _ROWS), view is not frame)
 
 
 def _scan_rows(frame, rows):
@@ -231,21 +265,30 @@ _REMOVE_TEXT=np.unpackbits(np.frombuffer(bytes.fromhex(
 
 
 def remove_button(frame):
-    # 仅在礼装列表固定列寻找完整白色按钮。相邻列歧义时禁止猜测。
+    # 在原图上找白色按钮，避免缩小后再二值化丢失笔画。中图各列存在一像素取整差。
     if not _list_page(frame):return None
-    ink=(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)<146).astype(np.uint8)
+    medium=cardlayout.size(frame)=='中'
+    centers=([round(166+i*160.3) for i in range(7)] if medium else [x+59 for x in _COLS])
+    ink=(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)<146).astype(np.float32)
+    glyph=_REMOVE_TEXT.astype(np.float32)
+    templates=([cv2.resize(glyph,(w,h)) for w in (50,51) for h in (26,27)] if medium else [glyph])
     found=[]
-    for x in _COLS:
-        scores=cv2.matchTemplate(ink[378:666,x+32:x+86],_REMOVE_TEXT,_NCC)
-        for _ in range(2):
-            _,score,_,(u,v)=cv2.minMaxLoc(scores)
-            if score<.79:break
-            scores[max(0,v-20):v+21,:]=-1
-            cx,cy=x+54+u,389+v
-            left=frame[cy-9:cy+10,cx-47:cx-25]
-            right=frame[cy-9:cy+10,cx+25:cx+47]
-            if any((band.min(axis=2)>155).mean()<.88 for band in (left,right)):continue
-            found.append(dict(x=cx,y=cy-65,current=True))
+    for x in centers:
+        for tpl in templates:
+            h,w=tpl.shape
+            x0=x-w//2-5
+            scores=cv2.matchTemplate(ink[378:706 if medium else 666,x0:x0+w+10],tpl,_NCC)
+            for _ in range(2):
+                _,score,_,(u,v)=cv2.minMaxLoc(scores)
+                if score<.79:break
+                scores[max(0,v-20):v+21,:]=-1
+                cx,cy=x+u-5,378+v+h//2
+                if any(abs(cx-hit['x'])<=3 and abs(cy-click_y(hit,True))<=3 for hit in found):continue
+                edge,inner=(54,30) if medium else (47,25)
+                left=frame[cy-9:cy+10,cx-edge:cx-inner]
+                right=frame[cy-9:cy+10,cx+inner:cx+edge]
+                if any((band.min(axis=2)>155).mean()<.88 for band in (left,right)):continue
+                found.append(dict(x=cx,y=cy-(75 if medium else 65),remove_y=cy,current=True))
     return found[0] if len(found)==1 else None
 
 
@@ -269,9 +312,11 @@ def find_ce(data: bytes, name: str) -> list[dict]:
     frame=_screen(data)
     if not _list_page(frame):
         return []
+    source=frame
+    frame=_list_pixels(frame)
     rows=_locate_rows(frame,bare)
     rows=[next((r for r in _ROWS if abs(r-y)<=2),y) for y in rows]
-    matches=_scan_rows(frame,rows or _ROWS)
+    matches=_to_screen(_scan_rows(frame,rows or _ROWS),frame is not source)
     return [hit for hit in matches if hit["name"] == bare
             and (bare == name.strip() or hit["mlb"] is True)]
 
@@ -368,6 +413,8 @@ class ExistingCard:
     def current_hit(self,frame):
         if not self.matches_preview(frame):return None
         # 只有当前装备同时满足原卡面、四颗突破星及白色卸除按钮才允许卸除。
+        source=frame
+        frame=_list_pixels(frame)
         patch=cv2.resize(self.art,(119,54))[4:39,12:101]
         hits=[]
         for x in _COLS:
@@ -385,6 +432,7 @@ class ExistingCard:
                     if _diamonds(card)!=4:continue
                     hits.append(dict(x=x+59,y=y+46,current=True))
                     break
+        hits=_to_screen(hits,frame is not source)
         return hits[0] if len(hits)==1 else None
 
 

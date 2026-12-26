@@ -102,13 +102,94 @@ class ContinueBond(TestCase):
         self.assertEqual(page.SS['fullFriendshipStop'], 1)
 
     @patch('bridge._request')
-    def test_compatibility(self, request):
-        self.assertFalse(bridge.check_bond_mode(self.page.SS, False))
-        self.assertFalse(bridge.check_bond_mode({'fullFriendshipStop': 0}, True))
-        request.assert_not_called()
-        request.return_value = {'version': 1}
-        with self.assertRaises(RuntimeError):
-            bridge.check_bond_mode(self.page.SS, True)
-        request.return_value = self.handlers['bond_assist_status']()
-        self.assertTrue(bridge.check_bond_mode(self.page.SS, True))
+    def test_normal_start_respects_bbc_stop_settings(self, request):
+        for value in (0,1):
+            cfg=dict(fullFriendshipStop=value,servant_0_name='A',servant_1_name='B',servant_2_name='C')
+            request.reset_mock()
+            request.return_value=dict(battle_type_index=0,run_times=3)
+            with patch.object(bridge,'bbc_idle',return_value=cfg):
+                bridge.start_batch(3,cfg)
+            self.assertEqual([c.args[0] for c in request.call_args_list],['get_settings','start_battle'])
+            self.assertEqual(cfg['fullFriendshipStop'],value)
 
+
+class PassiveBBC(TestCase):
+    def setUp(self):
+        self.dev=Mock(expected={})
+        self.dev.cancelled.return_value=False
+        self.dev.snap.return_value=(None,None,None)
+        self.enterContext(patch('time.sleep'))
+        self.sent=self.enterContext(patch.object(bridge,'start_batch',side_effect=lambda n,c,send,**kw:send()))
+        self.stop=self.enterContext(patch.object(bridge,'stop'))
+        self.state=self.enterContext(patch.object(bridge,'state'))
+        self.active=dict(device_running=True,battle_settings=dict(battle_type_index=0,run_times=2))
+
+    def test_ocr_error_does_not_interrupt_active_bbc(self):
+        self.state.return_value=self.active
+        self.dev.snap.side_effect=RuntimeError('截图失败')
+        with self.assertRaisesRegex(RuntimeError,'截图失败'):
+            watch.launch(self.dev,2,Mock(),Mock(),lambda:False)
+        self.stop.assert_not_called()
+        self.assertTrue(self.dev.bbc_active)
+
+    def test_transient_io_and_late_counter(self):
+        import frameio
+        down=frameio.CaptureError([frameio.Attempt("RAW",0,"返回为空")])
+        one=dict(self.active,battle_settings=dict(battle_type_index=0,run_times=1))
+        self.state.side_effect=[bridge.ReadInterrupted("timeout"),self.active,one,one,one,one,
+                                dict(one,device_running=False)]
+        self.dev.snap.side_effect=[down]+[(None,None,None)]*6
+        commit=Mock()
+        with patch.object(watch.rv,"detect_frame",side_effect=[frame(k) for k in
+                ("battle","unknown","unknown","loot","battle","loot")]),patch.object(
+                watch.time,"monotonic",side_effect=[0,1,4,18,19,32,42]):
+            tracker=watch.launch(self.dev,2,Mock(),commit,lambda:False)
+        self.assertEqual(tracker.won,2)
+        self.assertEqual(commit.call_count,2)
+        self.sent.assert_called_once()
+        self.stop.assert_not_called()
+
+    def test_missing_result_needs_battle_counter_and_followup(self):
+        for saw_battle in (False,True):
+            track=watch.Evidence(3)
+            update=watch.Handoff()
+            settings=dict(battle_type_index=0,run_times=3)
+            if saw_battle:track.accept(frame("battle"))
+            self.assertFalse(update.sample(track,settings,frame("unknown"),0))
+            settings.update(run_times=2)
+            self.assertFalse(update.sample(track,settings,frame("unknown"),5))
+            self.assertFalse(update.sample(track,settings,frame("unknown"),35))
+            self.assertEqual(update.sample(track,settings,frame("friend"),36),saw_battle)
+            self.assertFalse(update.sample(track,settings,frame("friend"),37))
+            self.assertEqual(track.won,int(saw_battle))
+
+    def test_user_pause_is_honored(self):
+        self.state.return_value=dict(device_running=False)
+        with self.assertRaisesRegex(RuntimeError,'已请求暂停'):
+            watch.launch(self.dev,2,Mock(),Mock(),Mock(side_effect=[False,False,True,True]))
+        self.stop.assert_called_once()
+        self.assertFalse(self.dev.bbc_active)
+
+    def test_no_close_or_setting_changes_while_busy(self):
+        self.state.side_effect=[self.active,dict(self.active,device_running=False)]
+        with patch.object(bridge,'slots_ready'),patch.object(bridge,'_request') as req,patch.object(bridge,'bbc_idle',side_effect=[{},dict(servant_2_name='A')]):
+            with self.assertRaisesRegex(RuntimeError,'通道断开'):
+                with bridge.temporary_team(self.dev,{},dict(servant_2_name='A')):
+                    self.dev.bbc_active=True
+                    raise RuntimeError('通道断开')
+            self.assertNotIn('bond_slots_release',[x.args[0] for x in req.call_args_list])
+        self.stop.assert_not_called()
+
+    def test_support_only_waits_for_bbc(self):
+        import navigation
+        self.dev.guard.return_value={}
+        self.dev.snap.return_value=(None,None,'confirm')
+        self.dev.peek.return_value=(None,None,'confirm')
+        self.state.return_value=dict(device_running=False)
+        with patch.object(bridge,'assist_ready'), patch.object(navigation,'assist_page',return_value=True), \
+             patch.object(navigation,'_check_capacity'),patch.object(navigation.rv,'detect_frame',return_value=frame('unknown')), \
+             patch.object(bridge,'_request',side_effect=[{},dict(state='working'),dict(state='done')]) as send:
+            self.assertEqual(navigation._select_support(self.dev,{},{})[2],'confirm')
+            self.assertEqual([x.args[0] for x in send.call_args_list],['bond_assist_select','bond_assist_status','bond_assist_status'])
+        self.assertNotIn('_bd_thread.Timer(',bbc_assist.EXTENSION)
+        self.assertFalse(self.dev.bbc_active)
