@@ -29,6 +29,7 @@ def clean(name):
 
 
 def parties(names,ids,src,dst,support):
+    import lantern
     result=[]
     for n,_ in (src,dst):
         if n==support or n not in range(1,7):return None
@@ -36,8 +37,16 @@ def parties(names,ids,src,dst,support):
         same=[clean(k) for k,v in names.items() if v==sid]
         if len(same)!=1 or not same[0]:return None
         if any(clean(k)==same[0] and v!=sid for k,v in names.items()):return None
-        result.append(same[0])
-    if result[0]==result[1]:return None
+        variants=lantern.stage_names(dict(id=sid,name=same[0]))
+        allowed={same[0]}
+        for name in variants:
+            alias=clean(name)
+            if not alias or any(clean(k)==alias and v!=sid for k,v in names.items()):continue
+            if any(other!=sid and any(clean(v)==alias for v in values)
+                   for other,values in lantern.CN_DISPLAY_NAMES.items()):continue
+            allowed.add(alias)
+        result.append(same[0] if len(allowed)==1 else tuple(sorted(allowed)))
+    if ids[src[0]-1]==ids[dst[0]-1]:return None
     return tuple(result)
 
 
@@ -82,13 +91,18 @@ def matches(a,expected,log=lambda _:None):
             log('转移弹窗识别行数不完整。')
             return False
         for i,((text,score),label) in enumerate(zip(result,labels)):
-            want=clean(label)
+            options=label if isinstance(label,tuple) else (label,)
+            allowed={clean(v) for v in options}
             actual=clean(text)
             if i==5:actual=actual.rstrip('?')
-            if not want or actual!=want:
-                log(f'转移弹窗{_FIELDS[i]}与预期不符，识别置信度 {score:.1%}。')
+            if not actual or actual not in allowed:
+                reason=('，预期 '+' / '.join(options)+'，读到 '+text[:48]) if i in (2,4) else ''
+                log(f'转移弹窗{_FIELDS[i]}与预期不符{reason}，识别置信度 {score:.1%}。')
                 return False
-            if .86<=score<=1:continue
+            want=actual
+            if .86<=score<=1:
+                if len(allowed)>1:log(f'转移弹窗{_FIELDS[i]}已按灵基名称核对：{text}。')
+                continue
             if i in (2,4) and .50<=score<.86 and _verify_brackets(a,boxes[i],want):
                 log(f'转移弹窗{_FIELDS[i]}的括号读数较低，已换范围逐字复核全名和称号。')
                 continue

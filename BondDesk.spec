@@ -3,9 +3,10 @@ from pathlib import Path
 p=Path(SPECPATH)
 media=[(str(p/name),'.') for name in ('gear.npz','controls.npz','filters.npz','grand_empty.npy','lantern.npz','embers.npz','ember_filter.npz','nav.npz','bond_ocr.py')]
 media.append((str(p/'web'),'web'))
+media.append((str(p/'widget_art'),'widget_art'))
 a=Analysis([str(p/'desktop.py')],pathex=[str(p)],binaries=[],datas=media,
    hiddenimports=['tkinter.filedialog','lantern','cv2','numpy'],hookspath=[],hooksconfig={},
-   runtime_hooks=[],excludes=['PIL','IPython','matplotlib','pandas','scipy','pytest','sphinx','notebook','win32com','torch','tensorflow','pytz','tornado','jupyter','numpy.tests','setuptools','pydoc','idlelib','onnxruntime','pip','PyQt5','PyQt6','PySide6'],noarchive=False,optimize=0)
+   runtime_hooks=[],excludes=['IPython','matplotlib','pandas','scipy','pytest','sphinx','notebook','win32com','torch','tensorflow','pytz','tornado','jupyter','numpy.tests','setuptools','pydoc','idlelib','onnxruntime','pip','PyQt5','PyQt6','PySide6'],noarchive=False,optimize=0)
 a.binaries=[item for item in a.binaries if 'opencv_videoio_ffmpeg' not in item[0].lower()]
 a.datas=[item for item in a.datas if '__pycache__' not in item[0] and not item[0].lower().endswith('.pyc')]
 pyz=PYZ(a.pure)

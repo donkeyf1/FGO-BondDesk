@@ -1,14 +1,34 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #rot-embers { display:grid; gap:7px; min-width:0; padding:9px 0; border-block:1px solid var(--line) }
 #rot-embers .rotation-row strong { font-size:14px }
-#rot-embers select { width:auto; max-width:100%; min-height:32px; padding:5px 9px; font-size:14px }
-#rot-embers .ember-options,#rot-embers .ember-stars,#rot-embers .ember-limit {
-  display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; font-weight:600; font-size:13px;
+#rot-embers .rotation-row { min-width:0; font-weight:600; font-size:13px }
+#rot-embers .ember-group {
+  display:grid; gap:6px; min-width:0; font-size:13px;
+  padding:9px 12px; border-radius:7px; background:var(--paper);
+  border:1px solid var(--line);
 }
-#rot-embers .ember-options { justify-content:space-between }
+#rot-embers .ember-checks { display:flex; flex-wrap:wrap; align-items:center; gap:6px 18px }
+#rot-embers .ember-checks .check { white-space:nowrap }
+#rot-embers .ember-group .note { font-size:13px }
+#rot-embers .train-box > .check { font-size:14px; font-weight:600 }
+#rot-embers .train-box > div > .check { margin-top:6px }
+#rot-embers #ember-risk { font-weight:600 }
+#rot-embers .train-box .note { margin-top:6px }
+#rot-embers .train-cap,#rot-embers .train-cap label { display:flex; flex-wrap:wrap; align-items:center; gap:5px 10px }
+#rot-embers .train-cap { margin-top:9px }
+#rot-embers .train-cap label { gap:6px; font-weight:600 }
+#rot-embers .train-cap .note { margin:0 }
+#rot-embers #ember-train-limit { width:6em; padding:5px 8px; font-variant-numeric:tabular-nums }
+#rot-embers #ember-train-limit[aria-invalid=true] { border-color:#ae3026 }
+#rot-embers .train-error { margin:5px 0 0; color:#ae3026 }
 #rot-embers .ember-warning {
   padding:9px 12px; border-left:3px solid #b76329; border-radius:5px; color:#803b12;
   font-size:13px; background:#fff3e4;
 }
 #rot-embers .ember-warning label { margin-top:5px }
-#rot-embers [hidden] { display:none }
+#rot-embers [hidden],#rot-stone-options[hidden] { display:none }
+#rot-embers .train-box {background:#eef6f6; color:inherit; border-left-color:var(--accent,#176b63)}
+#rot-embers .train-box input[type=number],#rot-estimates input,#rot-stone-limit {width:6em; padding:4px 6px}
+#rot-estimates .supply-stock {display:flex;gap:12px;flex-wrap:wrap}
+#rot-estimates summary {cursor:pointer;font-size:13px}
+#rot-spent {padding:10px;background:#eef6f6;border-radius:6px}

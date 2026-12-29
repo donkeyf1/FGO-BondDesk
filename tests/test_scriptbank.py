@@ -34,6 +34,69 @@ def other():
                 addFriend=1,fullFriendshipStop=0,gameCrushRestart=1,stuckRestart=1,dropImage='other.png')
 
 
+class OrdinarySupport(unittest.TestCase):
+    """用合成的单栏与三栏布局做识别回归，不依赖本机游戏图库。"""
+    def setUp(self):
+        import numpy as np
+        import navigation as nav
+        import runner
+        self.cfg = dict(base(), assistEquip=[['首选', '备选'], None, ['额外礼装']])
+        self.screen = np.zeros((720, 1280, 3), np.uint8)
+        rng = np.random.default_rng(1234)
+        tiles = {'普通助战从者': rng.integers(0,256,(26,48,3),np.uint8)}
+        for key in ('首选', '备选', '额外礼装'):
+            tiles[key] = rng.integers(0,256,(44,158,3),np.uint8)
+            tiles[key][27:39,139] = [[24,224,224],[40,248,247],[75,255,253],[117,255,253],
+                                     [163,255,255],[170,255,255],[148,222,222],[123,185,185],
+                                     [127,189,184],[163,227,170],[197,219,158],[209,210,153]]
+        for y in (298,498):
+            self.screen[y:y+26,250:298] = tiles['普通助战从者']
+        self.screen[327:371,51:209] = tiles['备选']
+        self.tiles = tiles
+        self.enterContext(patch.object(nav, 'assist_page', return_value=True))
+        self.enterContext(patch.object(nav, 'image', side_effect=lambda p:tiles[p.stem]))
+        self.enterContext(patch.object(runner, '_names', return_value={'甲':'111', '乙':'222'}))
+        self.enterContext(patch.object(nav, 'candidates', side_effect=lambda a, sid:
+            [(.95,51,200)] if sid=='111' else [(.96,51,400)]))
+
+    def test_only_matching_first_slot_changes_and_input_is_not_modified(self):
+        before = deepcopy(self.cfg)
+        out = scriptbank.ordinary_support(self.screen, self.cfg)
+        self.assertEqual(out, dict(before, assistMode='从者礼装', assistEquip=['备选',None,None],
+                                   noGrandRefresh=0))
+        out['skillsLevel'][0] = 0
+        self.assertEqual(self.cfg, before)
+        self.assertIs(scriptbank.ordinary_support(self.screen, out), out)
+
+    def test_not_another_servants_ce_or_grand_bonus(self):
+        other_row = dict(self.cfg, servant_0_name='乙')
+        self.assertIs(scriptbank.ordinary_support(self.screen, other_row), other_row)
+        self.screen[327:371,51:209] = self.tiles['额外礼装']
+        self.assertIs(scriptbank.ordinary_support(self.screen, self.cfg), self.cfg)
+
+    def test_no_ordinary_layout_or_no_mlb(self):
+        for box in [(298,324,250,298), (498,524,250,298), (350,370,186,198)]:
+            with self.subTest(box=box):
+                a = self.screen.copy()
+                y, bottom, x, right = box
+                a[y:bottom,x:right] = 0
+                self.assertIs(scriptbank.ordinary_support(a, self.cfg), self.cfg)
+        self.screen[298:324,250:298] = 0
+        self.screen[498:524,250:298] = 0
+        self.screen[228:272,221:379] = self.tiles['首选']
+        self.assertIs(scriptbank.ordinary_support(self.screen, self.cfg), self.cfg)
+
+    def test_unusable_configuration_or_resources_preserve_settings(self):
+        import navigation as nav
+        for equip in (None, [], [None,None,['备选']], [[],None,None], [['../备选'],None,None]):
+            cfg = dict(self.cfg, assistEquip=equip)
+            self.assertIs(scriptbank.ordinary_support(self.screen, cfg), cfg)
+        with patch.object(nav, 'assist_page', return_value=False):
+            self.assertIs(scriptbank.ordinary_support(self.screen, self.cfg), self.cfg)
+        with patch.object(nav, 'image', side_effect=RuntimeError('没有模板')):
+            self.assertIs(scriptbank.ordinary_support(self.screen, self.cfg), self.cfg)
+
+
 class Bank(unittest.TestCase):
     def setUp(self):
         temp=TemporaryDirectory()
@@ -124,6 +187,27 @@ class Bank(unittest.TestCase):
             self.addCleanup(p.stop)
         self.dev=NS(expected=self.original,cancelled=lambda:False,log=Mock())
 
+    def test_cap_columns_are_temporary_and_exclude_support(self):
+        self.setup_page()
+        cfg=dict(self.original,ignoreFriendship='3',fullFriendshipStop=0)
+        self.page.SS=deepcopy(cfg)
+        for target in range(1,6):
+            for names in ({},{'servant_2_name':'丁'}):
+                with bridge.temporary_team(self.dev,cfg,names,cap_column=target):
+                    self.assertEqual(self.page.SS['fullFriendshipStop'],1)
+                    self.assertEqual(self.page.SS['ignoreFriendship'],'12345'.replace(str(target),''))
+                    self.assertEqual(self.dev.expected,self.page.SS)
+                self.assertEqual(self.page.SS,cfg)
+        with bridge.temporary_team(self.dev,cfg,{},cap_column=[2,5]):
+            self.assertEqual(self.page.SS['ignoreFriendship'],'134')
+        self.assertEqual(self.page.SS,cfg)
+        for col in [0,6,True,'1',[1,1],[],[2,7]]:
+            self.assertFalse(self.handlers['bond_slots_bind'](
+                token='a'*32,expected=bridge.config_id(cfg),values={},cap_column=col)['success'])
+        self.assertFalse(self.handlers['bond_slots_bind'](
+                token='a'*32,expected=bridge.config_id(cfg),values={'ignoreFriendship':'12345'},cap_column=2)['success'])
+        self.assertEqual(self.page.SS,cfg)
+
     def test_disable_clear_ap(self):
         self.setup_page()
         self.assertEqual(bridge.disable_clear_ap(self.original),self.original)
@@ -158,6 +242,30 @@ class Bank(unittest.TestCase):
         self.assertEqual(self.ops.count('bond_slots_release'),2)
         self.assertEqual(self.ops.count('bond_script_release'),1)
         bridge.scripts_ready()
+
+    def test_reload_equal_dict_after_battle_and_stop_lag(self):
+        self.setup_page()
+        def finish(wait):
+            self.page.stopping=False
+        with patch('bridge.time.sleep',side_effect=finish):
+            with bridge.temporary_script(self.dev,self.original,self.load()) as active:
+                with bridge.temporary_team(self.dev,active,{'servant_2_name':'乙'},cap_column=3):
+                    self.page.SS=deepcopy(self.page.SS)
+                    self.page.stopping=True
+                self.assertEqual(self.page.SS,active)
+                self.page.SS=deepcopy(self.page.SS)
+        self.assertEqual(self.ops.count('bond_slots_release'),2)
+        self.assertEqual(self.page.SS,self.original)
+
+    def test_lease_is_not_owned_by_another_token(self):
+        self.setup_page()
+        with bridge.temporary_team(self.dev,self.original,{'servant_2_name':'丁'}):
+            release=self.handlers['bond_slots_release']
+            answer=release(token='x'*32)
+            self.assertFalse(answer['success'])
+            self.assertEqual(answer['reason'],'owner')
+            self.assertEqual(self.page.SS['servant_2_name'],'丁')
+        self.assertEqual(self.page.SS,self.original)
 
     def test_changed_script_stays_untouched(self):
         self.setup_page()

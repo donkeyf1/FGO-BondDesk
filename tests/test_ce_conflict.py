@@ -1,5 +1,6 @@
 """Synthetic cards only. No screenshots, player records or device interactions."""
 import unittest
+from collections import OrderedDict
 from unittest.mock import patch
 import numpy as np
 import cv2
@@ -22,6 +23,78 @@ def gallery(image):
         scaled=cv2.resize(image,(w,w))
         return [('A','1',scaled),('B','2',scaled[::-1].copy())]
     return generate
+
+
+class BannerCacheTests(unittest.TestCase):
+    def setUp(self):
+        isolated=patch.object(ce,'_banner_hits',OrderedDict())
+        isolated.start()
+        self.addCleanup(isolated.stop)
+        self.card=warned()[0][51:136]
+        self.crop=self.card[5:80,40:155]
+
+    def test_match_reusable_across_array_copies_but_not_result_mutation(self):
+        with patch.object(ce,'_gallery',gallery(warned()[0])), \
+             patch.object(ce,'_match_banner',wraps=ce._match_banner) as match:
+            first=ce._banner(self.crop,188)
+            self.assertEqual(first['name'],'A')
+            first['name']='changed'
+            second=ce._banner(self.crop.copy(),188)
+            self.assertEqual(second['name'],'A')
+            second.clear()
+            self.assertEqual(ce._banner(self.crop,188)['name'],'A')
+            self.assertEqual(match.call_count,1)
+
+    def test_gallery_size_shape_and_exact_pixels_are_distinct(self):
+        with patch.object(ce,'_match_banner',return_value={'id':'1'}) as match:
+            ce._banner(self.crop,188)
+            for name in ('PLANNER','MAA'):
+                with patch.object(ce,name,getattr(ce,name)/'other'):
+                    ce._banner(self.crop,188)
+            ce._banner(self.crop,157)
+            ce._banner(self.crop.reshape(115,75,3),188)
+            self.crop[-1,-1,-1]^=1
+            ce._banner(self.crop,188)
+            self.assertEqual(match.call_count,6)
+
+    def test_no_failure_cache_and_least_recent_hit_evicted(self):
+        with patch.object(ce,'_match_banner',side_effect=[None,{'id':'1'}]) as match:
+            self.assertIsNone(ce._banner(self.crop,188))
+            self.assertFalse(ce._banner_hits)
+            self.assertEqual(ce._banner(self.crop,188)['id'],'1')
+            self.assertEqual(match.call_count,2)
+        with patch.object(ce,'_BANNER_LIMIT',2),patch.object(ce,'_match_banner',return_value={'id':'2'}) as match:
+            ce._banner(self.crop,157)
+            ce._banner(self.crop,188)
+            ce._banner(self.crop[::-1],188)
+            self.assertEqual(len(ce._banner_hits),2)
+            self.assertEqual(ce._banner(self.crop,188)['id'],'1')
+            ce._banner(self.crop,157)
+            self.assertEqual(match.call_count,3)
+
+    def test_repeat_hits_do_not_cache_warning_or_limit_break(self):
+        with patch.object(ce,'_match_banner',return_value={'name':'A'}) as match, \
+             patch.object(ce,'_warning',side_effect=[False,False,True]), \
+             patch.object(ce,'_star',side_effect=[True,None,True]), \
+             patch.object(ce,'_sides',return_value=None):
+            self.assertTrue(ce._inspect_card(self.card,1)['mlb'])
+            self.assertIsNone(ce._inspect_card(self.card,2)['mlb'])
+            conflict=ce._inspect_card(self.card,3)
+            self.assertTrue(conflict['conflict'])
+            self.assertFalse(conflict['recognized'])
+            self.assertEqual(match.call_count,1)
+
+    def test_screen_accepts_only_native_bgr_arrays_without_decoding(self):
+        frame=np.zeros((720,1280,3),np.uint8)
+        frame[435:520,40:228]=self.card
+        png=cv2.imencode('.png',frame)[1].tobytes()
+        with patch.object(ce,'_gallery',gallery(warned()[0])):
+            expected=ce.inspect_ce(png,1)
+            with patch.object(ce.cv2,'imdecode',side_effect=AssertionError('不应重复解码')):
+                self.assertIs(ce._screen(frame),frame)
+                self.assertEqual(ce.inspect_ce(frame,1),expected)
+                for bad in (frame[:,1:],frame[:,:,0],frame.astype(np.float32),np.zeros((720,1280,4),np.uint8)):
+                    self.assertIsNone(ce._screen(bad))
 
 
 class WarningTests(unittest.TestCase):

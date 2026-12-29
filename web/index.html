@@ -22,11 +22,16 @@
   <link rel="stylesheet" href="rewards.css">
   <link rel="stylesheet" href="advanced.css">
   <link rel="stylesheet" href="embers.css">
+  <link rel="stylesheet" href="shelf.css">
+  <script defer src="shelf-data.js"></script>
+  <script defer src="shelf.js"></script>
   <script defer src="embers.js"></script>
   <script defer src="advanced.js"></script>
   <script defer src="bond-ce-names.js"></script>
   <script defer src="actions.js"></script>
   <script defer src="diagnostics.js"></script>
+  <link rel="stylesheet" href="custom-teams.css">
+  <script defer src="custom-teams.js"></script>
 </head>
 <body>
   <header class="masthead">
@@ -67,12 +72,28 @@
       <label class="check desk-switch"><input id="paper-auto" type="checkbox">自动同步</label>
       <button type="button" class="desk-link" id="paper-read">读取最新</button>
     </div>
+    <div id="paper-stock" hidden></div>
+    <div id="paper-source" hidden>
+      <div class="source-times">
+        <span>最新抓包时间 <b id="source-capture"></b></span>
+        <span>最新估算时间 <b id="source-estimate"></b></span>
+      </div>
+      <div class="source-current">
+        <span>当前使用</span><strong id="source-mode"></strong>
+        <bdi id="source-file"></bdi>
+        <details id="source-details" hidden>
+          <summary>估算记录</summary>
+          <div id="source-records"></div>
+        </details>
+      </div>
+      <div id="source-newer" hidden></div>
+    </div>
     <p class="desk-description" id="paper-text" role="status">选定目录后，自动读取新生成的 toplogin 文件。</p>
   </div>
 </section>
 <dialog class="desk-dialog" id="desk-about" aria-labelledby="desk-about-title">
   <div class="desk-dialog-head"><h2 id="desk-about-title">关于羁绊手帐</h2><button type="button" class="desk-close" id="about-close" aria-label="关闭关于">×</button></div>
-  <p class="note">FGO Bond Desk · Windows x64 · 1.0.3</p>
+  <p class="note">FGO Bond Desk · Windows x64 · 1.1.1-beta 测试版</p>
   <div class="desk-safety">
     <strong>桌面版开发与维护 · <span id="author-name">donkey</span></strong>
     <p><a id="author-video" href="https://www.bilibili.com/video/BV1ZCStznEpG/" target="_blank" rel="noopener noreferrer">在 B 站观看使用教程 ↗</a></p>
@@ -82,6 +103,18 @@
 </dialog>
 <dialog class="desk-dialog" id="desk-options" aria-labelledby="opt-title">
   <div class="desk-dialog-head"><h2 id="opt-title">应用设置</h2><button type="button" class="desk-close" id="desk-close" aria-label="关闭">×</button></div>
+  <section id="widget-settings" aria-label="周回小窗">
+    <div class="rotation-row">
+      <strong>周回小窗</strong>
+      <div class="actions">
+        <label class="check"><input type="checkbox" id="widget-visible" role="switch">显示桌面小窗</label>
+        <label class="check"><input type="checkbox" id="widget-topmost" role="switch" disabled>始终置顶</label>
+      </div>
+    </div>
+    <p>查看周回状态、运行时间和本方案收益。拖动小窗可调整位置，右键可关闭。设置自动保存。</p>
+    <p id="widget-warning" role="status" hidden></p>
+    <p id="widget-busy-note" hidden>周回期间只可调整小窗，其他设置在任务停止后可用。</p>
+  </section>
   <p class="note">只规划队伍可以跳过以下设置。自动周回请依次检查三项。首次启动助战版需约 400 MB。</p>
   <div class="desk-setting">
     <div><strong>登录数据目录</strong><p id="settings-folder">未设置</p></div>
@@ -120,16 +153,28 @@
     <p id="link-message" role="status"></p>
     <pre id="link-report" hidden></pre>
   </div>
+  <details class="desk-safety">
+    <summary><strong>高级选项 · AI 辅助操作与自动恢复（DeepSeek）</strong></summary>
+    <label class="check"><input id="ds-enabled" type="checkbox">周回卡住时，让 AI 判断画面并协助手帐恢复周回</label>
+    <p><strong>遇到异常时</strong>，手帐会先尝试自行处理。启用后，AI 可根据游戏画面建议等待、关闭提示、重连或重选助战。手帐核对页面后执行，再检查是否已恢复。</p>
+    <p><strong>常见场景</strong>包括助战失效、换队筛选卡住、礼装预览异常和战后无法回关。游戏闪退后会尝试重新登录，续接原战斗或回到原关卡。</p>
+    <p><strong>操作范围</strong>　BBC 选助战、战斗或处理种火期间，手帐仅在本机监测，不向 DeepSeek 发送游戏画面。BBC 停止后，手帐才会按需请求 AI 协助恢复。AI 不能决定新出击、碎石、喂梦火或变还。</p>
+    <p><strong>隐私与费用</strong>　默认关闭。启用后仅在异常恢复时向 DeepSeek 官方 API 发送关卡名、当前步骤和部分遮挡或裁剪的游戏截图，可能含昵称和库存，按 API 用量计费。报错截图可随诊断包导出。</p>
+    <label>DeepSeek API Key <input type="password" id="ds-key" autocomplete="off" spellcheck="false" maxlength="256" placeholder="留空沿用本机密钥"></label>
+    <p>密钥由 Windows 当前用户加密保存，也可使用环境变量 DEEPSEEK_API_KEY。无需启动 DeepSeek Harness。勾选后请点「保存 AI 设置」生效。</p>
+    <div class="desk-actions"><button type="button" id="ds-test">测试连接</button><button type="button" id="ds-save">保存 AI 设置</button><button type="button" id="ds-clear">关闭并清除本机密钥</button></div>
+    <p id="ds-message" role="status"></p>
+  </details>
   <div class="desk-safety" id="desk-diagnostics"><strong>运行日志与报错</strong>
-    <p class="note">本机保留近 7 天的诊断日志，不会自动上传。导出前请检查画面和队伍信息。</p>
-    <label class="check"><input type="checkbox" id="diag-details" disabled> 默认保留并导出最近 6 张报错局部图（编队、礼装、筛选、满仓）</label>
-    <label class="check"><input type="checkbox" id="diag-capture" disabled> 另存最近一次报错的完整游戏画面</label>
-    <div class="desk-actions"><button type="button" id="diag-export" disabled>导出报错 ZIP</button><label class="check"><input type="checkbox" id="diag-attach" disabled> 本次附上最近一张报错截图</label></div>
+    <p class="note">卡顿时自动记录，日志在本机保留近 7 天。解压 ZIP 后打开「故障索引.html」，可查看操作时间线、手帐点击位置和 BBC 状态。分享前请检查截图中的玩家信息。</p>
+    <label class="check"><input type="checkbox" id="diag-details" disabled> 默认保留并导出近 7 天报错局部图（编队、礼装、筛选、满仓）</label>
+    <label class="check"><input type="checkbox" id="diag-capture" disabled> 保存报错前的游戏画面和恢复截图（默认开启，可能含玩家信息）</label>
+    <div class="desk-actions"><button type="button" id="diag-export" disabled>导出报错 ZIP</button><label class="check"><input type="checkbox" id="diag-attach" disabled> 附上全部报错游戏画面（分享前请检查）</label></div>
     <p id="diag-status" role="status"></p>
   </div>
   <p class="note" id="desk-error" role="status"></p>
   <div class="desk-dialog-head"><button type="button" id="desk-forget" class="desk-link">清除本机账号缓存</button><button type="button" class="primary" id="desk-save">完成</button></div>
-  <p class="desk-foot">羁绊手帐 · Windows 正式版 1.0.3 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
+  <p class="desk-foot">羁绊手帐 · Windows 1.1.1-beta 测试版 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
 </dialog>
 <dialog class="desk-dialog" id="desk-picker" aria-labelledby="pick-title">
   <div class="desk-dialog-head"><h2 id="pick-title">选择历史数据</h2><button type="button" id="pick-close" class="desk-close" aria-label="关闭">×</button></div>
@@ -140,7 +185,7 @@
 
 <section class="rotation-strip" id="rot-current" hidden>
   <div class="rotation-row">
-    <div class="actions"><span class="rotation-tag" id="rot-global">周回助手</span><strong id="rot-title"></strong></div>
+    <div class="actions"><span class="rotation-tag" id="rot-global">周回助手</span><strong id="rot-title"></strong><span class="run-clock" id="rot-strip-clock" hidden>本次运行 <b id="rot-strip-elapsed">00:00:00</b></span></div>
     <div class="actions">
       <button id="rot-resume" type="button" hidden>查看上次方案</button>
       <button id="rot-stop" class="rotation-stop" type="button" hidden>立即暂停</button>
@@ -236,6 +281,20 @@
             <div id="supplemented-ces" class="check-list"></div>
           </section>
 
+          <details class="panel filters" id="ce-exclude">
+            <summary>排除礼装 <span id="ce-exclude-count"></span></summary>
+            <p class="note">勾选后，本关所有编队的自有和助战位都不再规划这张礼装，包括未满破、满破和冠位报酬提升。原有锁定暂时停用，取消勾选即可恢复。请重新计算方案。</p>
+            <div class="ce-ex-tools">
+              <input type="search" id="ce-ex-query" aria-label="搜索排除礼装" placeholder="搜索礼装名或 ID">
+              <select id="ce-ex-scope" aria-label="筛选礼装来源">
+                <option value="all">全部礼装</option><option value="mine">持有或附加</option>
+                <option value="out">已排除</option>
+              </select>
+              <button type="button" id="ce-ex-clear">全部恢复</button>
+            </div>
+            <div id="ce-ex-list" class="ce-ex-list"></div>
+            <p class="note">只影响重新计算的方案，不改动库存、已保存的周回或 BBC 助战筛选。</p>
+          </details>
           <section class="panel" aria-labelledby="ce-priority-title">
             <div class="section-top"><h2 id="ce-priority-title">礼装优先级</h2></div>
             <p class="note" id="ce-priority-note">拖动右侧手柄调整 +5% 羁绊礼装的顺序，也可用方向键上下移动。效果和 COST 相同时，自动选装优先使用靠前的礼装。</p>
@@ -260,7 +319,10 @@
 
         <div class="column">
           <section class="panel">
-            <div class="section-top"><h2>编成</h2><span class="note">点选从者或礼装可锁定</span></div>
+            <div class="section-top ct-entry">
+              <h2>编成</h2><span class="note">点选从者或礼装可锁定</span>
+              <button type="button" id="ct-open" aria-haspopup="dialog">自定义队伍</button>
+            </div>
             <div class="formation-controls">
               <select id="formation-select" aria-label="当前编辑的编队"></select>
               <button type="button" id="formation-copy">复制为新编队</button>
@@ -282,6 +344,7 @@
               <label>助战礼装范围<select id="region"><option value="CN">国服已收录</option><option value="ALL">所有已收录</option></select></label>
             </div>
             <div class="slots" id="slots"></div>
+            <p id="ce-conflict" class="error" role="alert" hidden></p>
             <p class="note slot-note" id="crown-note"></p>
             <details class="advanced" open>
               <summary>其他编成设置</summary>
@@ -332,10 +395,13 @@
 <section class="rotation-box" id="rot-box" aria-labelledby="rot-heading">
   <div class="rotation-row">
     <div class="actions"><h3 id="rot-heading">自动周回</h3><span class="rotation-tag" id="rot-state">连接中</span></div>
-    <strong id="rot-count">等待载入</strong>
+    <div class="actions"><span class="run-clock">本次运行 <b id="rot-elapsed">00:00:00</b></span><strong id="rot-count">等待载入</strong></div>
   </div>
   <p class="note" id="rot-quest"></p>
   <progress id="rot-meter" max="1" value="0" aria-label="本方案已核实的结算进度"></progress>
+  <details id="rot-config" open>
+    <summary>详细设置<span id="rot-config-range"></span></summary>
+    <div class="rot-config-body">
   <div class="rotation-details">
     <label>起始局<input type="number" id="rot-first" min="1" step="1" inputmode="numeric"></label>
     <label>结束局<input type="number" id="rot-last" min="1" step="1" inputmode="numeric" aria-describedby="rot-cap-note"></label>
@@ -357,6 +423,8 @@
       <summary>按编队切换 BBC 脚本<span id="rot-script-count" class="note"></span></summary>
       <div class="rotation-row"><p class="note">读取已选 BBC 目录下的 settings。编队可重复使用同一份脚本。</p>
       <button id="rot-script-refresh" type="button">刷新脚本</button></div>
+      <label class="check"><input type="checkbox" id="rot-match" checked>多队时自动匹配 BBC 脚本</label>
+      <p class="note">按脚本实际使用的自有从者及站位匹配，忽略助战姓名和未使用的占位。仅自动选择唯一匹配。手动选择优先，切换副本请核对脚本。</p>
       <div id="rot-script-list"></div><p class="note" id="rot-script-note" role="status"></p>
     </details>
     <div class="rotation-row"><strong>御主装备</strong><label class="check"><input type="checkbox" id="rot-master" checked>按 BBC 脚本切换御主服</label></div>
@@ -379,19 +447,43 @@
       </div>
       <p class="note" id="rot-slot-readout" role="status"></p>
     </div>
-    <p class="note">换段时自动进入游戏标记为「上次执行」的关卡，不再核对关卡名、难度或 AP。请勿在周回期间切换关卡。</p>
+    <p class="note">换段优先返回「上次执行」。没有标记时，按方案完整关卡名和难度在列表中查找。周回期间请勿切换关卡。</p>
     <p class="note" id="rot-remember"></p>
     <div class="rotation-row"><strong>出击道具</strong><label class="check"><input type="checkbox" id="rot-items" autocomplete="off">允许自动使用出击道具</label></div>
     <p class="note">开启后，按每段规划开关茶壶，库存不足时暂停。其他道具沿用游戏开关。未授权时，须关闭开关或确认库存为零。</p>
+    <div class="rotation-row"><strong>AP 补给</strong><label class="check"><input type="checkbox" id="rot-stone" autocomplete="off">本次允许使用圣晶石</label></div>
+    <div id="rot-stone-options" hidden>
+      <div class="rotation-row"><select aria-label="圣晶石补给策略" id="rot-strategy"><option value="after">全部苹果用完后碎石</option><option value="direct">直接碎石</option></select>
+      <label>本次碎石上限（个） <input type="number" min="1" max="9999" step="1" id="rot-stone-limit" autocomplete="off" placeholder="必填" style="width:6em"></label></div>
+      <p class="note">每次启动需重新确认，换队与补刷共用额度。BBC 请保留苹果设置，手帐分批控制碎石。用完额度后仍会刷完可用 AP。</p>
+    </div>
+    <details id="rot-estimates"><summary>补给估算 · 仅供参考</summary>
+      <div id="rot-stock-info" class="note"></div>
+      <button type="button" id="rot-stock-reset" hidden>填入最新库存</button>
+      <div class="rotation-row"><label>当前 AP <input type="number" min="0" id="rot-apnow" value="0" style="width:5em"></label><label>体力上限 <input type="number" min="1" max="999" id="rot-apmax" value="150" style="width:5em"></label></div>
+      <div class="rotation-row"><label>首选苹果 <select id="rot-pref"><option value="0">金</option><option value="1">银</option><option value="2">青铜</option><option value="3">赤铜</option></select></label>可按实际库存修改，空白表示未读取</div>
+      <div class="supply-stock">
+      <label>金 <input type="number" min="0" id="rot-stock0" style="width:5em" placeholder="0"></label><label>银 <input type="number" min="0" id="rot-stock1" style="width:5em" placeholder="0"></label><label>青铜 <input type="number" min="0" id="rot-stock2" style="width:5em" placeholder="0"></label><label>赤铜 <input type="number" min="0" id="rot-stock3" style="width:5em" placeholder="0"></label>
+      </div><p class="note">库存按最近抓包和之后的周回记录估算，当前 AP 请按游戏填写。未读取的库存按 0 估算，不含自然恢复、升级与额外补刷。</p>
+    </details>
+    <p class="note" id="rot-forecast"></p>
     <div id="rot-embers"></div>
     <div class="rotation-row"><strong>提前满绊</strong><label class="check"><input type="checkbox" id="rot-keep" checked aria-describedby="rot-keep-note">BBC 停止后核实满绊并提前收段</label></div>
-    <p id="rot-keep-note" class="note">请在 BBC 中设置满绊和满仓停止。手帐只在 BBC 停止后接手。</p>
-    <div class="rotation-row"><strong id="rot-due">梦火安排</strong><label class="check"><input type="checkbox" id="rot-auto" autocomplete="off">自动喂梦火并继续</label></div>
-    <div id="rot-budget" class="rotation-budget" hidden>
-      <label>本次最多使用（个）<input type="number" id="rot-limit" min="1" max="9999" step="1" value="1"></label>
+    <p id="rot-keep-note" class="note">新版助战版按本段目标临时开启满绊停止，全部达标后收段。满仓停止请在 BBC 设置。</p>
+    <div class="rotation-row"><strong id="rot-due">梦火安排</strong><label class="check"><input type="checkbox" id="rot-auto" autocomplete="off" aria-describedby="rot-lantern-stock rot-lantern-warn">自动喂梦火并继续</label></div>
+    <div class="rotation-lantern" id="rot-lantern" role="status" hidden>
+      <img src="items/item-1000.png" width="28" height="28" alt="">
+      <span id="rot-lantern-stock"></span>
+      <strong class="rotation-tag warn" id="rot-lantern-warn" hidden></strong>
+    </div>
+    <div id="rot-catch-options" hidden>
+      <label class="check"><input id="rot-catch" type="checkbox" checked>梦火前未满绊时，原队自动补刷</label>
+      <p class="note">原队交给 BBC 满绊停止，每批最多 10 局，旧助战版逐局补刷。可能超出局数及 AP 预算。沿用 BBC 苹果设置，不额外开茶壶。补刷单独计数，不占下一段局数。</p>
     </div>
     <p class="note" id="rot-feed-note">需要梦火时暂停提醒。连续出击和补给由 BBC 负责。</p>
   </div>
+    </div>
+  </details>
   <div class="rotation-footer">
     <button class="primary" id="rot-run" type="button" disabled>一键启动周回</button>
     <button id="rot-check" type="button" disabled>只读检查</button>
@@ -404,6 +496,7 @@
   </div>
   <p id="rot-status" class="rotation-status" role="status">正在连接本机助手…</p>
   <p id="rot-estimate" class="note" hidden></p>
+  <div id="rot-spent" hidden></div>
   <div id="rot-rewards" hidden></div>
   <details id="rot-logbox"><summary>运行日志</summary><pre id="rot-log" class="rotation-log">本次尚未执行任务。</pre></details>
 </section>
@@ -429,5 +522,50 @@
     <div class="section-top picker-bar"><h2 id="picker-title"></h2><button type="button" id="picker-close">关闭</button></div>
     <div class="picker-content" id="picker-content"></div>
   </dialog>
+<dialog id="ct-editor" class="ct-dialog" aria-labelledby="ct-title">
+ <div id="ct-body">
+  <div class="ct-bar"><div><h2 id="ct-title" tabindex="-1" autofocus>自定义队伍</h2><small id="ct-quest"></small></div>
+   <div id="ct-support-bar" role="group" aria-label="各段共用助战位"><span>助战位</span></div>
+   <button type="button" id="ct-new">新建</button><button type="button" id="ct-import">导入配队</button>
+   <input id="ct-file" type="file" accept=".json,application/json" hidden>
+   <button id="ct-save" type="button">保存配置文件</button><button id="ct-close" type="button" aria-label="关闭">×</button></div>
+  <div class="ct-layout">
+   <aside><div class="ct-caption">局数区间 <small id="ct-total"></small></div><div id="ct-list"></div>
+    <button type="button" id="ct-add">＋ 复制到末尾</button></aside>
+   <section>
+    <div class="ct-fields"><label>队伍名称<input id="ct-name" maxlength="60" type="text"></label>
+    <label>起始局<input id="ct-start" type="number" min="1" max="999999"></label>
+    <label>结束局<input id="ct-end" type="number" min="1" max="999999"></label>
+    <label>助战位置<select id="ct-assist"><option value="1">1 号位</option><option value="2">2 号位</option><option value="3">3 号位</option><option value="4">4 号位</option><option value="5">5 号位</option><option value="6">6 号位</option></select></label></div>
+    <div class="ct-line"><b id="ct-count"></b><button id="ct-fill" type="button">带入当前编成</button><button id="ct-remove" type="button">删除本段</button></div>
+    <div id="ct-grid"></div>
+    <p class="note">各段共用助战位。仅支持满破礼装，空栏会卸除原礼装，牵绊礼装保留。请核对持有、冠位、形象和 COST。</p>
+   </section>
+  </div>
+  <div class="ct-bottom"><div class="ct-line"><button id="ct-example" type="button">下载示例</button><button id="ct-guide" type="button">AI 编写说明与名称表</button></div>
+  <span id="ct-message" role="status"></span><button id="ct-apply" type="button" class="primary">应用到结果</button></div>
+ </div>
+</dialog>
+<dialog id="ct-picker" class="bd-picker" aria-labelledby="ct-target">
+ <div class="bd-top">
+  <div class="bd-line bd-between"><div class="bd-line"><strong id="ct-target">选择从者</strong><span id="ct-total-matches" class="bd-total"></span></div>
+   <button id="ct-back" type="button" class="bd-x" aria-label="关闭">×</button></div>
+  <div class="bd-line bd-find"><input type="search" id="ct-search" autocomplete="off" placeholder="搜索从者、别名或图鉴编号">
+   <label id="ct-only-label" class="bd-line"><input id="ct-only" type="checkbox">仅看持有</label></div>
+  <div class="bd-jobs" id="ct-jobs" role="group" aria-label="职阶"></div>
+  <div class="bd-ranks" id="ct-effects" role="group" aria-label="礼装效果"></div>
+  <div class="bd-line bd-between"><div class="bd-ranks" id="ct-ranks" role="group" aria-label="星级"></div>
+   <select id="ct-sort" aria-label="排序"></select></div>
+ </div>
+ <div class="bd-scroll" id="ct-scroll"><div id="ct-choices" class="bd-grid" aria-label="候选卡片"></div></div>
+ <div class="bd-chosen">
+  <div class="bd-line bd-between"><strong id="ct-placement"></strong><button class="bd-link" id="ct-clear" type="button"></button></div>
+  <div id="ct-selected" class="bd-choice bd-line" aria-live="polite"></div>
+ </div>
+ <div class="bd-line bd-between bd-end">
+  <span class="bd-hint" id="ct-pick-msg" role="status"></span>
+  <div class="bd-line"><button type="button" id="ct-cancel">取消</button><button type="button" class="bd-ok" id="ct-confirm">确认选择</button></div>
+ </div>
+</dialog>
 </body>
 </html>

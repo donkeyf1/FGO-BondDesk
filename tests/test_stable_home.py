@@ -22,6 +22,18 @@ class PortraitGuard(TestCase):
     def act(self,where=(134,475),page='edit',**kwargs):
         return self.dev.act((None,self.a,page),where,('dialog',),**kwargs)
 
+    def test_cross_page_earlier_first_sample_and_same_page_wait(self):
+        self.dev.peek.return_value=(None,self.a,'edit')
+        with patch.object(device.time,'sleep') as wait:
+            self.act(delay=1.3)
+            self.assertLess(wait.call_args.args[0],.5)
+            self.dev.wait.assert_called_once_with(('dialog',))
+            self.dev.peek.return_value=(None,self.a,'ce')
+            with patch('cardlayout.size',return_value='中'),patch('cevision.first_choice',return_value=dict(x=486,y=599)):
+                self.dev.act((None,self.a,'ce'),(480,599),('transfer','ce'),card=('目标','transfer'),delay=1.12)
+            wait.assert_called_with(1.12)
+            self.dev.wait.assert_called_with(('transfer','ce'))
+
     def test_border_highlight_only(self):
         b=self.a.copy()
         for x in device.CENTERS:
@@ -50,6 +62,25 @@ class PortraitGuard(TestCase):
         self.dev.peek.return_value=(None,self.b,'edit')
         with self.assertRaisesRegex(RuntimeError,'第 3 位'):self.act()
         self.assertEqual(self.dev.peek.call_count,4)
+        self.dev.run.assert_not_called()
+
+    def test_equipment_flash_only_when_lineup_and_equipment_unchanged(self):
+        first=self.a.copy()
+        first[253:285,1138:1168]=154
+        first[464,4]=127  # 页面边缘的粒子不属于礼装栏。
+        self.dev._after_ce=first
+        self.dev.peek.return_value=(None,self.a,'edit')
+        with patch('device.roster',return_value=list('123456')) as ids:
+            self.assertIs(self.dev.stable_home(first,self.a,'edit'),self.a)
+        self.assertEqual(ids.call_count,3)
+        self.assertIsNone(self.dev._after_ce)
+        for changed in (True,False):
+            self.dev._after_ce=first
+            current=self.a.copy()
+            if changed:current[462:490,1100:1140]=123
+            self.dev.peek.return_value=(None,current,'edit')
+            with patch('device.roster',side_effect=[list('123456'),list('123457')]*3),self.assertRaisesRegex(RuntimeError,'持续变化'):
+                self.dev.stable_home(first,current,'edit')
         self.dev.run.assert_not_called()
 
     def test_page_switch(self):

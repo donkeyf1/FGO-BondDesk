@@ -169,6 +169,7 @@ def legacy(port,confirm=None):
 
 class Peer:
     def __init__(self,port,session):
+        self.closing=False
         self.port=port
         self.session=session
         self.token=session.read_text('ascii')
@@ -212,6 +213,7 @@ class Peer:
     def busy(self):
         if self.modern:
             state=self.request('handover-status')
+            self.closing=isinstance(state,dict) and state.get('closing') is True
             return not isinstance(state,dict) or state.get('idle') is not True
         if int(self.version.rsplit('.',1)[1])>=21:
             state=self.request('install-state')

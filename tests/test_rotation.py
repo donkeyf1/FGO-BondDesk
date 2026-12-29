@@ -208,5 +208,121 @@ class PassiveBBC(TestCase):
              patch.object(bridge,'_request',side_effect=[{},dict(state='working'),dict(state='done')]) as send:
             self.assertEqual(navigation._select_support(self.dev,{},{})[2],'confirm')
             self.assertEqual([x.args[0] for x in send.call_args_list],['bond_assist_select','bond_assist_status','bond_assist_status'])
-        self.assertNotIn('_bd_thread.Timer(',bbc_assist.EXTENSION)
+        pick=bbc_assist.EXTENSION.split('def _bd_pick():',1)[1].split('def _bd_abort():',1)[0]
+        self.assertNotIn('_bd_thread.Timer(',pick)
+        self.assertNotIn('_bd_thread.Timer(',bbc_assist.EXTENSION.split('def _bd_ember_drag(',1)[0])
         self.assertFalse(self.dev.bbc_active)
+
+
+class GrandEntry(TestCase):
+    def setUp(self):
+        import navigation as nav
+        import numpy as np
+        self.nav=nav
+        self.quest=dict(name='冠位钻研战〔Berserker〕 Ⅰ',ap=40)
+        self.target='冠位钻研战〔狂战士〕i'
+        self.point=nav.questguard.NamedPoint((932,191))
+        self.a=np.zeros((720,1280,3),np.uint8)
+        self.a[550:579,345:932]=222
+        self.a[104:132,818:821]=240
+        self.dev=Mock()
+        self.dev.cancelled.return_value=False
+        self.dev.snap.return_value=(None,self.a.copy(),None)
+        self.labels=['冠位钻研战〔狂战士〕｜','是否挑战该关卡？','取消','任务开始','AP消耗：40','风暴罐消耗：1']
+        def read(*args,**kwargs):
+            output=[(s,[.99]*len(s)) for s in self.labels]
+            output[0][1][-1]=.34
+            return output
+        self.ocr=self.enterContext(patch('lantern.read',side_effect=read))
+        self.enterContext(patch.object(nav.apguard,'panel',return_value=None))
+        self.enterContext(patch('time.sleep'))
+
+    def test_card_origin_and_map_marker_must_agree(self):
+        target=self.nav.duel_entry_target
+        self.assertEqual(target(self.a,self.point,self.quest),self.target)
+        for other in ({'name':'其他关卡'},dict(self.quest,ap=90),{},None):
+            self.assertFalse(target(self.a,self.point,other))
+        with patch.object(self.nav.questguard,'scan',return_value=[(self.target,932,191,True)]):
+            self.assertEqual(target(self.a,(879,164),self.quest),self.target)
+            self.assertFalse(target(self.a,(879,352),self.quest))
+
+    def test_caster_vii_ap_prompt_is_not_a_purchase_or_another_level(self):
+        import cv2
+        nav=self.nav
+        self.a[104:132,818:821]=0
+        for x in (807,823):
+            cv2.line(self.a,(x,105),(815,130),(240,240,240),2)
+        self.a[104:132,827:830]=240
+        self.a[104:132,832:834]=240
+        self.dev.snap.return_value=(None,self.a.copy(),None)
+        self.labels=['冠位钻研战〔魔术师〕V','是否挑战该关卡？','取消','回复AP','风暴罐消耗：1',
+                     '当前AP不足，无法开始该关卡。','40']
+        target=nav.questguard.grand_dialog_title('冠位钻研战〔Caster〕 Ⅶ')
+        self.assertEqual(target,('魔术师','vii'))
+        for other in (None,('魔术师','vi'),('魔术师','v'),('狂战士','vii')):
+            self.assertFalse(nav.grand_prompt(self.dev,self.a,other))
+        for index,s in [(3,'确定'),(4,'圣晶石消耗：1'),(5,'当前风暴罐不足')]:
+            old=self.labels[index]
+            self.labels[index]=s
+            self.assertFalse(nav.grand_prompt(self.dev,self.a,target))
+            self.labels[index]=old
+        self.dev.run.assert_not_called()
+        self.assertEqual(nav.grand_prompt(self.dev,self.a,target),'回复AP')
+        self.dev.run.assert_called_once_with('shell','input','tap',837,563)
+        self.labels[3],self.labels[5]='任务开始',''
+        self.assertEqual(nav.grand_prompt(self.dev,self.a,target),'任务开始')
+        self.labels[6]='50'
+        self.assertFalse(nav.grand_prompt(self.dev,self.a,target))
+
+    def test_labels_difficulty_cost_and_stale_frame(self):
+        check=self.nav.confirm_duel_entry
+        self.assertFalse(check(self.dev,self.a,self.target+'i'))
+        self.ocr.assert_not_called()
+        for i,wrong in enumerate(['冠位钻研战〔狂战士〕Ⅱ','是否恢复行动力？','返回','开始任务','AP消耗：50','圣晶石消耗：1']):
+            old=self.labels[i]
+            self.labels[i]=wrong
+            self.assertFalse(check(self.dev,self.a,self.target))
+            self.labels[i]=old
+        changed=self.a.copy()
+        changed[274:290,700:780]=255
+        self.dev.snap.return_value=(None,changed,None)
+        self.assertFalse(check(self.dev,self.a,self.target))
+        self.dev.snap.return_value=(None,self.a,'confirm')
+        self.assertFalse(check(self.dev,self.a,self.target))
+        self.dev.snap.return_value=(None,self.a,None)
+        self.dev.cancelled.return_value=True
+        with self.assertRaisesRegex(RuntimeError,'暂停'):
+            check(self.dev,self.a,self.target)
+        self.dev.run.assert_not_called()
+
+    def test_single_stroke_recognized_as_corner_quote_in_live_popup(self):
+        self.labels[0]='冠位钻研战〔狂战士〕「'
+        check=self.nav.confirm_duel_entry
+        self.assertFalse(check(self.dev,self.a,self.target+'i'))
+        self.assertFalse(check(self.dev,self.a,self.target.replace('狂战士','剑士')))
+        self.dev.run.assert_not_called()
+        self.assertTrue(check(self.dev,self.a,self.target))
+        self.dev.run.assert_called_once_with('shell','input','tap',837,563)
+
+    def test_only_once_after_verified_click_and_never_on_stop_at_list(self):
+        nav=self.nav
+        card,support=object(),object()
+        self.enterContext(patch.object(nav,'targets'))
+        self.enterContext(patch.object(nav,'_check_capacity'))
+        self.enterContext(patch.object(nav,'assist_page',side_effect=lambda a:a is support))
+        self.enterContext(patch.object(nav,'_action',side_effect=lambda a,*args,**kw:
+            ('上次执行的关卡',self.point) if a is card else None))
+        self.enterContext(patch.object(nav,'checked_card',return_value=(card,self.point)))
+        self.enterContext(patch.object(nav,'scroll_list',return_value=False))
+        self.enterContext(patch.object(nav.rv,'detect_frame',return_value={'kind':'unknown'}))
+        pick=self.enterContext(patch.object(nav,'select_support'))
+        self.dev.snap.side_effect=[(None,im,None) for im in (self.a,card)]
+        nav.back_to_team(self.dev,self.quest,{},{},stop_at_list=True,verified_list=True)
+        self.dev.run.assert_not_called()
+        self.ocr.assert_not_called()
+        self.dev.snap.side_effect=[(None,im,None) for im in (card,self.a,self.a,self.a,support)]
+        nav.back_to_team(self.dev,self.quest,{},{},verified_list=True)
+        self.assertEqual([op.args for op in self.dev.run.call_args_list],
+                         [('shell','input','tap',932,191),('shell','input','tap',837,563)])
+        self.ocr.assert_called_once()
+        pick.assert_called_once()

@@ -11,8 +11,11 @@ with np.load(Path(__file__).with_name('embers.npz'),allow_pickle=False) as data:
 
 def policy(o):
     if o is None:return dict(mode='stop',stars=[4],limit=63,authorized=False)
+    if type(o)==dict and o.get('nativeBBC') is True:
+        import bbc_embers
+        return bbc_embers.policy(o)
     require(type(o) is dict and set(o)=={'mode','stars','limit','authorized'} and
-            o['mode'] in ('stop','store','sell','both') and type(o['stars']) is list and
+            o['mode'] in ('stop','store','sell','both','train') and type(o['stars']) is list and
             1<=len(o['stars'])<=2 and all(type(s) is int and s in (4,5) for s in o['stars']) and
             len(set(o['stars']))==len(o['stars']) and type(o['limit']) is int and o['limit'] in (63,105,0)
             and type(o['authorized']) is bool,'种火设置无效。')
@@ -113,10 +116,17 @@ def preview(a,expected):
 
 def wait(dev,test,what,seconds=12):
     stop=time.monotonic()+seconds
+    tried=0
     while True:
         require(not dev.cancelled(),'已请求暂停。')
         a=dev.snap()[1]
         if test(a):return a
+        if tried<3 and seconds>=8 and time.monotonic()>=stop:
+            import ds_recovery
+            tried+=1
+            if ds_recovery.fallback(dev,a,'种火页面'):
+                stop=time.monotonic()+10
+                continue
         require(time.monotonic()<stop,'种火处理暂停，未确认'+what+'。请核对游戏画面。')
         time.sleep(.24)
 
@@ -129,30 +139,138 @@ def click(dev,test,x,y,what,delay=.85):
     time.sleep(delay)
 
 
+def red_frame(a):
+    x,y=point(0)
+    b,g,r=a[y-36:y+36,x-61:x-48].astype('int16').transpose(2,0,1)
+    return ((r>155)&(r-g>75)&(r-b>65)).mean(axis=0).max()>.65
+
+
+def _can_delegate(dev):
+    import device
+    if not isinstance(dev,device.Device):return False
+    require(getattr(dev,'active',True) and (not getattr(dev,'observer',None) or dev.confirmed),
+            '未授权实操，未向 BBC 发送种火操作。')
+    return not dev.cancelled()
+
+
+def native_prepare(dev,kind,action):
+    """仅调用 BBC 独立的列表入口和小图切换，由调用方按新画面接续。"""
+    import bridge
+    if not _can_delegate(dev) or getattr(dev,'no_ember_prepare',False):return False
+    cfg=dev.guard()
+    if dev.cancelled():return False
+    try:
+        r=bridge._request('bond_ember_prepare',dict(kind=kind,action=action,expected=bridge.config_id(cfg)))
+    except RuntimeError as exc:
+        if '未能完成 bond_ember_prepare' not in str(exc):raise
+        dev.no_ember_prepare=True
+        dev.log('当前 BBC 无法使用种火导航接口，本次沿用手帐导航。')
+        return False
+    dev.guard()
+    steps=r.get('steps',[])
+    label='切换小图' if action=='small' else '进入灵基变还' if kind=='sell' else '进入保管室'
+    dev.log(f'BBC 搓丸子 · {label} · '+('已识别目标页' if r.get('ready') else '按当前画面继续')+
+            f' · {len(steps)} 次操作。')
+    return True
+
+
+def native_drag(dev,valid,count):
+    import bridge,device
+    if not _can_delegate(dev) or valid not in (store,sell) or getattr(dev,'no_ember_drag',False):return False
+    cfg=dev.guard()
+    if dev.cancelled():return False
+    try:
+        r=bridge._request('bond_ember_drag',dict(kind='store' if valid is store else 'sell',
+                         count=count,expected=bridge.config_id(cfg)))
+    except RuntimeError as exc:
+        if '未能完成 bond_ember_drag' not in str(exc):raise
+        r={'detail':'接口不可用'}
+    dev.guard()
+    time.sleep(.36)
+    image=dev.snap()[1]
+    require(valid(image),'BBC 拖选后未返回原列表，未提交。')
+    if r.get('drag') is True:
+        dev.log(f'已调用 BBC 搓丸子红框拖选，目标 {count} 张。')
+        return True
+    dev.no_ember_drag=True
+    dev.log('BBC 拖选未完成，切换手帐选择。'+str(r.get('detail',''))[:50])
+    return any(selected(image,*point(i)) for i in range(21))
+
+
+def block_select(dev,valid,a,expected):
+    x,y=point(0)
+    if red_frame(a):return False
+    dev.guard()
+    require(not dev.cancelled(),'已请求暂停。')
+    native=native_drag(dev,valid,len(expected))
+    if not native:
+        if vars(dev).get('observer') and hasattr(dev,'active'):return False
+        local_drag(dev,valid,x,y,expected)
+    return verify_drag(dev,valid,expected)
+
+def local_drag(dev,valid,x,y,expected):
+    try:
+        dev.run('shell','input','motionevent','DOWN',x,y)
+        time.sleep(.85)
+        held=dev.snap()[1]
+        if valid(held) and red_frame(held) and not dev.cancelled():
+            x,y=point(len(expected)-1)
+            dev.run('shell','input','motionevent','MOVE',x,y)
+            time.sleep(.3)
+    finally:
+        dev.run('shell','input','motionevent','UP',x,y)
+
+def verify_drag(dev,valid,expected):
+    time.sleep(.32)
+    require(not dev.cancelled(),'已请求暂停。')
+    b=dev.snap()[1]
+    require(valid(b),'拖选后已离开种火列表。')
+    seen={i for i in range(21) if selected(b,*point(i))}
+    require(seen<=set(range(len(expected))),'拖选超过目标数量，未提交。')
+    if len(seen)==len(expected):
+        dev.log(f'红框拖选已核实 {len(expected)} 张种火。')
+        return b
+    dev.log(f'拖选命中 {len(seen)}/{len(expected)}，仅补选未选中的种火。')
+    return False
+
+
 def select_batch(dev,valid,expected):
     require(0<len(expected)<=21,'未核验到符合条件的经验卡。')
-    def verify(a,n):
-        if not valid(a):return False
-        return all(selected(a,*point(i))==(i<n) for i in range(21))
-    dev.guard()
+    target=set(range(len(expected)))
+    def marked(a):
+        return {i for i in range(21) if selected(a,*point(i))}
+    a=wait(dev,lambda b:valid(b) and empty(b) and not marked(b),'种火未选状态',4)
+    require(cards(a,(4,5))[:len(expected)]==expected,'种火卡面或星级已变化。')
+    if len(expected)>1:
+        result=block_select(dev,valid,a,expected)
+        if result is not False:return result
     for i,rank in enumerate(expected):
-        if i and i%7==0:dev.guard()
+        if i%7==0:dev.guard()
+        a=dev.snap()[1]
+        require(valid(a) and grid(a)==7,'种火列表已改变。')
+        seen=marked(a)
+        require(set(range(i))<=seen<=target,'选中位置已改变，未提交。')
+        if i in seen:continue
         x,y=point(i)
-        a=wait(dev,lambda b:verify(b,i),'种火选中状态',4)
-        require((i or empty(a)) and rarity(a,x,y)==rank,'种火卡面、星级或初始选中数变化。')
+        require(rarity(a,x,y)==rank and not dev.cancelled(),'待选种火位置或星级已变化。')
         dev.run('shell','input','tap',x,y)
         time.sleep(.2)
-    return wait(dev,lambda a:verify(a,len(expected)),'种火已选状态')
+        wait(dev,lambda b:valid(b) and selected(b,x,y),'种火选中状态',4)
+    return wait(dev,lambda b:valid(b) and marked(b)==target,'种火已选状态',4)
 
+
+def _show_sale(dev,expected):
+    require(1<=len(expected)<=18 and all(n in (4,5) for n in expected),'变还清单必须为 1–18 张四、五星种火。')
+    a=select_batch(dev,sell,expected)
+    require(near(a,1219,567,'sellZero',.96),'稀有魔力棱镜数量不为零或无法辨认，已停止。')
+    click(dev,lambda b:sell(b) and near(b,1219,567,'sellZero',.96) and
+          all(selected(b,*point(i))==(i<len(expected)) for i in range(21)),1150,668,'灵基变还列表')
 
 def sell_batch(dev,settings,expected):
     opts=policy(settings)
     require(opts['mode'] in ('sell','both') and opts['authorized'] and
             all(n in opts['stars'] for n in expected),'本次未授权变还这些种火。')
-    a=select_batch(dev,sell,expected)
-    require(near(a,1219,567,'sellZero',.96),'稀有魔力棱镜数量不为零或无法辨认，已停止。')
-    click(dev,lambda b:sell(b) and near(b,1219,567,'sellZero',.96) and
-          all(selected(b,*point(i))==(i<len(expected)) for i in range(21)),1150,668,'灵基变还列表')
+    _show_sale(dev,expected)
     click(dev,lambda a:preview(a,expected),840,629,'逐张核验种火的最终变还清单',1.75)
 
 
@@ -168,6 +286,9 @@ def layout(dev,valid,target=7,*,lantern_list=False):
     label='梦火' if lantern_list else '种火'
     initial=grid(wait(dev,lambda b:safe(b) and grid(b),label+'列表尺寸'))
     old=initial
+    if target==7 and initial!=target and not lantern_list and valid in (store,sell):
+        if native_prepare(dev,'sell' if valid is sell else 'store','small'):
+            old=grid(wait(dev,lambda b:safe(b) and grid(b),'BBC 调整后的列数',5))
     for _ in range(3):
         if old==target:
             wait(dev,lambda b:safe(b) and grid(b)==target,label+'列表排列稳定')
@@ -185,7 +306,7 @@ def ratios(a,boxes):
     out=[]
     for value,confidence in rows:
         m=re.fullmatch(r'(\d{1,4})/(\d{1,4})',value.replace(' ',''))
-        require(m and confidence>=.97,'未能准确读取种火数量，请人工核对。')
+        require(m and confidence>=.97,f'种火数量读取失败，区域 {len(out)+1}，置信度 {confidence:.3f}。')
         out.append(tuple(map(int,m.groups())))
     require(len(out)==len(boxes),'无法读取种火容量。')
     return out
@@ -198,37 +319,134 @@ def capacity(a,count=0):
     return space
 
 
+def read_space(dev,a,count=0):
+    import lantern,re
+    from collections import Counter
+    for attempt in range(3):
+        if attempt:
+            time.sleep(.35)
+            dev.guard()
+            a=dev.snap()[1]
+            require(store(a) and (empty(a) if not count else
+                    all(selected(a,*point(i))==(i<count) for i in range(21))),
+                    '保管室页面或选中卡片发生变化。')
+        try:
+            return capacity(a,count)
+        except RuntimeError as exc:
+            dev.log(f'保管室数量复读 {attempt+1}，改用多个区域交叉核对。{exc}')
+        boxes=[(487,106,589,153),(1091,580,1220,612)]
+        try:
+            rows=lantern.read(a,[(x-r,y+d,u+r,v-d) for x,y,u,v in boxes
+                                  for r,d in [(0,0),(3,-2),(0,4),(-3,2)]])
+        except RuntimeError:
+            continue
+        def votes(group):
+            counts=Counter()
+            for value,score in group:
+                match=re.fullmatch(r'([0-9]{1,4})/([0-9]{1,4})',value.replace(' ',''))
+                if match and score>=.88:counts[tuple(map(int,match.groups()))]+=1
+            return [pair for pair,n in counts.items() if n>=2]
+        top,bottom=votes(rows[:4]),votes(rows[4:])
+        # 已满时顶部只有三个字符，宽框会混入相邻文字。仅在下方已交叉确认 0 格时缩窄复核。
+        if not count and not top and len(bottom)==1 and bottom[0][0]==0 and empty(a):
+            try:
+                small=votes(lantern.read(a,[(501,109,575,150),(503,111,573,148),(507,112,569,147)]))
+                if small==[(0,0)]:top=small
+            except RuntimeError:
+                continue
+        if len(top)==len(bottom)==1:
+            n,left=top[0]
+            space,total=bottom[0]
+            if n==count and left==space and count<=space<=total and total>0:
+                dev.log(f'保管室两处读数一致，已选 {count}，剩余 {space}。')
+                return space
+        # No selected cards. A stable free-space label alone can guide
+        # selection, but never infer zero space or authorize a sale from it.
+        if count and not top and len(bottom)==1 and bottom[0][0]==count and bottom[0][1]>=count:
+            if all(selected(a,*point(i))==(i<count) for i in range(21)):
+                dev.log(f'按逐张选择标记和保管室余量核对 {count} 张。')
+                return count
+        if not count and not top and len(bottom)==1 and empty(a):
+            space,total=bottom[0]
+            if 0<space<=total:
+                dev.log(f'按保管室余量 {space} 选择，提交前复核选中数量。')
+                return space
+    raise RuntimeError('保管室多次读数不一致，未提交或改用变还。')
+
+
+def stored_space(dev,expected):
+    # 入库已提交且已关闭成功回执，只重读，不重放按钮操作。
+    for attempt in range(2):
+        a=wait(dev,lambda b:store(b) and empty(b),'入库后列表')
+        try:
+            observed=read_space(dev,a) if expected==0 else capacity(a)
+            require(observed==expected,f'保管室余量 {observed}，预期 {expected}。')
+            return True
+        except RuntimeError as exc:
+            if attempt:
+                dev.log(f'已收到入库成功回执，余量未核实（预期 {expected}）。{exc} 本次不再整理或变还，继续周回。')
+                return False
+            time.sleep(.45)
+
+
 def archive_batch(dev,expected,space):
     require(0<len(expected)<=space,'保管室空间不足。')
     a=select_batch(dev,store,expected)
-    require(capacity(a,len(expected))==space,'保管室数据发生变化。')
+    require(read_space(dev,a,len(expected))==space,'保管室数据发生变化。')
     click(dev,lambda b:store(b) and near(b,1120,645,'decision',.86) and
           all(selected(b,*point(i))==(i<len(expected)) for i in range(21)),1150,668,'保管室存入列表')
     click(dev,lambda a:all(near(a,x,y,k) for x,y,k in [(202,75,'moveTitle'),(395,334,'move'),
           (791,578,'execute'),(397,579,'stop')]),836,601,'从持有栏位移入保管室')
     click(dev,lambda a:near(a,202,75,'moveTitle') and near(a,373,355,'stored') and
           near(a,586,578,'closeStored'),640,604,'入库成功回执',1.25)
-    a=wait(dev,lambda b:store(b) and empty(b),'入库后列表')
-    require(capacity(a)==space-len(expected),'保管室余量与预期不符，已暂停。')
+    return stored_space(dev,space-len(expected))
+
+
+def qp_limit(a):
+    return all(near(a,x,y,k) for x,y,k in (
+        (565,29,'prompt'),(486,176,'qpCap'),(482,252,'qpLoss'),
+        (300,538,'receipt'),(558,539,'qpEnhance'),(879,537,'qpYes')))
+
+
+def sold_page(a):
+    return (near(a,565,29,'prompt') and near(a,587,606,'receipt') and
+            (near(a,526,216,'sold') or near(a,524,160,'soldHigh')))
 
 
 def sell_receipt(dev):
-    click(dev,lambda a:near(a,565,29,'prompt') and near(a,526,216,'sold') and
-          near(a,587,606,'receipt'),640,629,'变还成功回执',1.45)
+    # Only reached after sell_batch validated all selected embers and submitted the list.
+    a=wait(dev,lambda b:sold_page(b) or qp_limit(b),'变还回执或量子上限提示')
+    if qp_limit(a):
+        dev.log('量子已达上限，按已核验的种火清单继续变还，不再获得量子。')
+        click(dev,qp_limit,925,559,'量子上限确认',.45)
+    click(dev,sold_page,640,629,'变还成功回执',.55)
     return wait(dev,lambda a:sell(a) and empty(a),'变还后列表')
 
 
 def branch(dev,kind):
     import lantern
+    require(kind in ('sell','store'),'未知的种火处理类型。')
     dest='storeBtn' if kind=='sell' else 'formationBtn'
-    click(dev,lambda a:lantern.ispage(a,'main'),1188,650,'关卡列表菜单')
-    click(dev,lambda a:lantern.ispage(a,'menu','menuClose') and
-          (near(a,763,617,dest) if kind=='sell' else near(a,257,618,dest)),
-          809 if kind=='sell' else 308,598,'菜单中的商店或编队')
+    valid=sell if kind=='sell' else store
+    def menu(a):
+        return lantern.ispage(a,'menu','menuClose') and near(a,763 if kind=='sell' else 257,617,dest)
+    def entry(a):
+        return (near(a,951,9,'shopTitle') and near(a,949,321,'shop') if kind=='sell' else
+                near(a,1150,7,'formation') and near(a,927,598,'archiveBtn'))
+    wait(dev,lambda a:lantern.ispage(a,'main'),'关卡列表菜单')
+    page=None
+    if native_prepare(dev,kind,'open'):
+        page=wait(dev,lambda a:valid(a) or entry(a) or menu(a) or lantern.ispage(a,'main'),
+                  'BBC 导航后的种火入口',6)
+        if valid(page):return valid
+    if page is None or not entry(page):
+        if page is None or not menu(page):
+            click(dev,lambda a:lantern.ispage(a,'main'),1188,650,'关卡列表菜单')
+        click(dev,menu,809 if kind=='sell' else 308,598,'菜单中的商店或编队')
     if kind=='sell':
-        click(dev,lambda a:near(a,951,9,'shopTitle') and near(a,949,321,'shop'),1018,342,'灵基变还入口')
+        click(dev,entry,1018,342,'灵基变还入口')
         return sell
-    click(dev,lambda a:near(a,1150,7,'formation') and near(a,927,598,'archiveBtn'),930,612,'灵基保管室入口')
+    click(dev,entry,930,612,'灵基保管室入口')
     return store
 
 
@@ -243,7 +461,7 @@ def clean_list(dev,kind,opts,remaining):
     import ember_filter
     valid=store if kind=='store' else sell
     a=wait(dev,lambda b:valid(b) and empty(b),'已清空选择的从者列表',24)
-    space=capacity(a) if kind=='store' else 9999
+    space=read_space(dev,a) if kind=='store' else 9999
     if not space:return 0,True
     original=layout(dev,valid)
     done=0
@@ -270,10 +488,14 @@ def clean_list(dev,kind,opts,remaining):
             if original!=7:layout(dev,valid,original)
             return done,False
         if near(a,307 if kind=='store' else 303,415,'none'):break
-        expected=cards(a,ranks)[:min(space,remaining-done,18)]
+        expected=cards(a,ranks)[:min(space,remaining-done,21 if kind=='store' else 18)]
         require(expected,'未能核实经验值卡面与星级，不执行。')
         if kind=='store':
-            archive_batch(dev,expected,space)
+            if archive_batch(dev,expected,space) is False:
+                done+=len(expected)
+                ember_filter.reset(dev,kind,valid)
+                if original!=7:layout(dev,valid,original)
+                return done,False
             space-=len(expected)
         else:
             sell_batch(dev,opts,expected)
@@ -287,6 +509,11 @@ def clean_list(dev,kind,opts,remaining):
     return done,not space
 
 
+def completed_targets(dev):
+    # engine.run 每次手动启动都会新建 Device。自动换段、补给和重启 BBC 共用同一个。
+    return vars(dev).setdefault('_completed_training',set())
+
+
 def handle(dev,bundle,step,cfg):
     import bridge,lantern,navigation,overflow
     opts=policy(bundle.get('_embers'))
@@ -297,18 +524,38 @@ def handle(dev,bundle,step,cfg):
     lantern.to_list(dev,bundle,step,cfg,True)
     quest=bundle['quest']
     def verify():
-        def location(a):return lantern.ispage(a,'main') and navigation.last_quest(a,quest)
+        def location(a):return lantern.ispage(a,'main') and navigation.seek_quest(dev,a,quest)
         a=wait(dev,location,'原关卡列表',32)
         navigation.checked_card(dev,quest,a,location(a),main=lambda b:lantern.ispage(b,'main'))
     verify()
+    if opts.get('nativeBBC'):
+        import bbc_embers
+        return bbc_embers.process(dev,opts,bundle.get('_training') or [],verify)
     total=0
     max_cards=opts['limit'] or 9999
-    for kind in (('store','sell') if opts['mode']=='both' else (opts['mode'],)):
+    if bundle.get('_training'):
+        import training
+        for target in bundle['_training']:
+            if total>=max_cards:break
+            if (target['id'],target['level']) in completed_targets(dev):
+                dev.log(f"{target['name']} 本轮已达到强化目标或等级上限，跳过。")
+                continue
+            total+=training.one(dev,target,opts['stars'],max_cards-total,preview_only=False)
+            verify()
+    order={'both':('store','sell'),'train':()}.get(opts['mode'],(opts['mode'],))
+    for kind in order:
+        if total>=max_cards:break
+        if kind=='store' and opts['mode']=='both' and vars(dev).get('_storage_full'):
+            dev.log('本轮已确认保管室满，直接变还剩余种火。')
+            continue
         valid=branch(dev,kind)
         n,full=clean_list(dev,kind,opts,max_cards-total)
         total+=n
         leave(dev,kind,valid)
         verify()
+        if kind=='store' and full and opts['mode']=='both':
+            dev._storage_full=True
+            dev.log('保管室已满，本次自动执行不再尝试存放。')
         if total>=max_cards or not full:break
     require(total>0,'没有可处理的指定星级种火或保管室已满，已暂停。')
     dev.log(f'本次共处理 {total} 张种火，已核对原关卡，继续未结算局。')

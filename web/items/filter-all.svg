@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="gold" x2=".8" y2="1">
+      <stop stop-color="#fff7b5"/><stop offset=".42" stop-color="#efc44d"/><stop offset=".72" stop-color="#ad7622"/><stop offset="1" stop-color="#ffed93"/>
+    </linearGradient>
+    <g id="facet" stroke="#523611" stroke-width=".75" stroke-linejoin="round">
+      <path d="m24 24-5-10 5-7 5 7z" fill="#fff6b8"/>
+      <path d="m24 24 5-10-5-7z" fill="#da9c24"/>
+      <path d="m24 24 5-10 5 0-1 5z" fill="#755219"/>
+    </g>
+  </defs>
+  <path d="M24 1 47 24 24 47 1 24Z" stroke="#473419" stroke-width="1.5" fill="url(#gold)"/>
+  <path d="M24 4 44 24 24 44 4 24Z" stroke="#ffefa3" stroke-width="1.3" fill="#573c17"/>
+  <use href="#facet"/><use href="#facet" transform="rotate(90 24 24)"/>
+  <use href="#facet" transform="rotate(180 24 24)"/><use href="#facet" transform="rotate(270 24 24)"/>
+  <path d="m24 19 5 5-5 5-5-5z" fill="#fff4b7" stroke="#604008"/>
+</svg>

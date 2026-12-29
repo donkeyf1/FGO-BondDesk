@@ -157,6 +157,10 @@ def friend_prompt(frame):
     if not end:return None
     title=hit('friendTitle',447,167)
     if not title:return None
+    blocked=hit('friendLimit',445,279)
+    if blocked and hit('friendDisabled',815,591):
+        return dict(_reply('friend','对方收到的好友申请已达上限',min(title,end,blocked)),
+                    close_center=(330,616),limit_reached=True)
     apply=hit('friendApply',811,590)
     if apply:
         return dict(_reply('friend','已核对好友申请标题、结束与申请好友按钮',min(end,title,apply)),
@@ -164,12 +168,67 @@ def friend_prompt(frame):
     return None
 
 
+# 只保留奖励框固定的 LV 和金色箭头的 4×4 分块轮廓，不采集立绘、昵称、等级数字。
+_LEVEL_MARK=np.array([int(v,16) for v in (
+    "00000000000000000"
+    "00000000000000000"
+    "00000000000000000"
+    "000b0003800280000"
+    "000b0000b00910000"
+    "000b0000730a00000"
+    "000b0000084400000"
+    "000b332009b008000"
+    "00023330012002000"
+    "00000000000000000"
+    "00000000000000000"
+)],np.float32).reshape(11,17)
+_LEVEL_ARROW=np.array([int(v,16) for v in (
+    "000000000000000"
+    "000000000000000"
+    "0000b9100000000"
+    "0000fff80000000"
+    "0004b8efe700000"
+    "000b5007efe6000"
+    "00efd0000cffd00"
+    "001c5004bff9000"
+    "0004a4dffa10000"
+    "0000fffb2000000"
+    "0000bb400000000"
+    "000010000000000"
+    "000000000000000"
+    "000000000000000"
+    "000000000000000"
+)],np.float32).reshape(15,15)
+
+
+def _gold_shape(frame,x,y,ref):
+    h,w=ref.shape
+    b,g,r=cv2.split(frame[y:y+4*h,x:x+4*w])
+    mask=((r>185)&(g>134)&(b<110)).astype(np.float32)
+    small=cv2.resize(mask,(w,h),interpolation=cv2.INTER_AREA)
+    return cv2.matchTemplate(small,ref,cv2.TM_CCOEFF_NORMED)[0,0]>.80
+
+
 def bond_reward(frame):
-    """国服牵绊升级奖励可能遮挡旧的蓝色结算标题，另核对两处静态文字。"""
+    """立绘可能覆盖整个战斗结果标题。改核对右侧奖励框的固定文字及两处独立图形。"""
     if getattr(frame,'shape',())!=(720,1280,3):return False
     from navigation import REF,search
-    return (search(frame,(686,312,990,375),REF['bondMessage'])[0]>.87
-            and search(frame,(516,22,768,80),REF['resultTitle'])[0]>.83)
+    score,x,y=search(frame,(686,312,990,375),REF['bondMessage'])
+    if score<=.87:return False
+    if search(frame,(516,22,768,80),REF['resultTitle'])[0]>.83:return True
+    dx,dy=x-698,y-324
+    return bool(score>.90 and abs(dx)<=8 and abs(dy)<=8
+                and _gold_shape(frame,836+dx,396+dy,_LEVEL_MARK)
+                and _gold_shape(frame,1000+dx,384+dy,_LEVEL_ARROW))
+
+
+def bond_summary(frame):
+    """国服牵绊结算。标题、牵绊区和底部点击提示同时存在，允许背景动画改变颜色。"""
+    if getattr(frame,'shape',())!=(720,1280,3):return False
+    from navigation import REF,search
+    if search(frame,(516,22,768,80),REF['resultTitle'])[0]<.82:return False
+    from stagegoals import bond_page
+    return bond_page(frame) and search(frame,(508,610,770,685),REF['takeRewards'])[0]>.70
 
 
 def detect_frame(frame: np.ndarray) -> dict:
@@ -242,6 +301,8 @@ def detect_frame(frame: np.ndarray) -> dict:
             if status>1300 and heading>3000 and 65<gray.mean()<145 and gray.std()<16:
                 return dict(_reply("friend","已向该玩家发送好友申请，按钮已置灰",end),
                             close_center=(x,y), already_sent=True)
+    if bond_summary(frame):
+        return dict(_reply("victory","已核对战斗结果、从者牵绊区与点击提示",1.,True),bond_summary=True)
     if score := match("title"):
         return _reply("victory", "识别到蓝色“战斗结果”标题", score, True)
     if score := match("bond"):

@@ -1,5 +1,7 @@
 """仅在内存中取帧。诊断只保留固定分类、字节数和实际尺寸。"""
 from dataclasses import dataclass
+import os
+import socket
 import struct
 import subprocess
 import time
@@ -61,6 +63,67 @@ def adb_read(adb,transport,*args,timeout=4):
     return subprocess.check_output([str(adb),'-s',transport,*map(str,args)],timeout=timeout,
            creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),stderr=subprocess.PIPE)
 
+
+FOCUS=('shell','dumpsys','window')
+_BOOT=('shell','cat','/proc/sys/kernel/random/boot_id')
+_SERVICES={FOCUS:'shell:dumpsys window', COMMANDS['PNG']:'exec:screencap -p',
+           COMMANDS['RAW']:'exec:screencap'}
+
+
+def _local_read(transport,service):
+    """通过本机现有 ADB 服务只读取帧，连接仅供本次读取，不跨帧排队。"""
+    deadline=time.monotonic()+3
+    with socket.create_connection(('127.0.0.1',5037),timeout=.45) as sock:
+        with sock.makefile('rb') as stream:
+            for name in ('host:transport:'+transport,service):
+                data=name.encode('ascii')
+                sock.sendall(f'{len(data):04x}'.encode('ascii')+data)
+                if stream.read(4)!=b'OKAY':raise OSError('本机 ADB 服务未就绪')
+            parts=[]
+            size=0
+            while True:
+                remaining=deadline-time.monotonic()
+                if remaining<=0:raise TimeoutError()
+                sock.settimeout(remaining)
+                part=stream.read1(256*1024)
+                if not part:break
+                size+=len(part)
+                if size>4*1024*1024:raise OSError('单帧过大')
+                parts.append(part)
+            if not parts:raise OSError('读取为空')
+            return b''.join(parts)
+
+
+class LocalReader:
+    """仅批量换队使用。先核对配置的 adb 和本机服务指向同一次开机的实例。"""
+    def __init__(self):
+        self.bound=None
+        self.disabled=False
+
+    def read(self,adb,transport,args):
+        import emulators as em
+        if self.disabled or args not in _SERVICES:return None
+        if not self.bound:
+            self.disabled=True
+            if (not em.serial(transport) or transport!=transport.strip() or not adb.is_absolute()
+                    or not adb.is_file() or any(os.environ.get(key) for key in
+                        ('ADB_SERVER_SOCKET','ANDROID_ADB_SERVER_ADDRESS','ANDROID_ADB_SERVER_PORT'))):
+                return None
+            try:
+                key=em.marker(adb_read(adb,transport,*_BOOT,timeout=2).decode('ascii'))
+                if not key or key!=em.marker(_local_read(transport,'shell:cat '+_BOOT[-1]).decode('ascii')):
+                    return None
+            except (OSError,UnicodeError,subprocess.SubprocessError):
+                return None
+            self.bound=(adb,transport)
+            self.disabled=False
+        if self.bound!=(adb,transport):return None
+        try:
+            return _local_read(transport,_SERVICES[args])
+        except OSError:
+            self.disabled=True
+            return None
+
 def parse(mode,data):
     if not data:return None,None,'返回为空',()
     if mode=='RAW':
@@ -92,6 +155,7 @@ class Capture:
         self.cancelled=cancelled
         self.preferred='PNG'
         self.fast=True
+        self._latency={}
         self.attempts=()
 
     def check(self):
@@ -112,6 +176,7 @@ class Capture:
             data=None
             size=()
             frame=None
+            started=time.perf_counter()
             try:
                 data=self.read(*COMMANDS[mode])
                 self.check()
@@ -126,7 +191,15 @@ class Capture:
             if frame is None:
                 if mode=='RAW':self.fast=False
                 continue
+            # 已取得的完整帧原样复用。不发额外探测；仅在同一设备实测快过本地编码开销时改用 RAW。
+            elapsed=time.perf_counter()-started
+            self._latency[mode]=.6*self._latency.get(mode,elapsed)+.4*elapsed
             if not peek or i:self.preferred=mode
+            if self.fast and 'PNG' in self._latency and 'RAW' in self._latency and not i:
+                if self._latency['RAW']+.065 < self._latency['PNG']:
+                    self.preferred='RAW'
+                elif self._latency['RAW']>self._latency['PNG']+.08:
+                    self.preferred='PNG'
             if raw is None and not peek:
                 try:ok,encoded=cv2.imencode('.png',frame)
                 except cv2.error:ok=False

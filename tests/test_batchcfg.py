@@ -79,6 +79,8 @@ class Switch(TestCase):
         self.mock(runner.ce,'_gallery',return_value=[])
         self.mock(runner,'faces')
         self.mock(runner,'roster',side_effect=lambda *args:self.game[:])
+        # 本组只模拟普通单栏队伍，设备返回的帧没有真实截图。
+        self.mock(runner,'_crowns',return_value=set())
         def read(dev,frame,ids,*args,**kw):
             return frame,{(i,'ce'):'' for i in range(2,7)},set()
         self.mock(runner,'read_cards',side_effect=read)

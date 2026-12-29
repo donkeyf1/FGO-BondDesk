@@ -5,7 +5,9 @@ const {readFileSync}=require('node:fs')
 const source=readFileSync(require('node:path').resolve(__dirname,'../web/actions.js'),'utf8')
 const body=source.slice(source.indexOf('function equipmentNotes(plan,first,last)'),source.indexOf('async function pause()'))
 const make=new Function('options', [
-  "const calls=[],el={},account=options.account,personName=String,plan={steps:options.steps||[]},view={key:'plan',rec:{plan},canFeed:options.canFeed},desk={};",
+  "const globalThis={emberUI:options.emberUI};",
+  "const BDShelf={validTargets:()=>true,roster:()=>new Map()};",
+  "const calls=[],el={},account=options.account,paper=options.paper,personName=String,plan={steps:options.steps||[]},view={key:'plan',rec:{plan,profile:'a',stamp:200},canFeed:options.canFeed},desk={};",
   "const ui=id=>el[id]??={value:'127.0.0.1:7555',checked:false};",
   "const text=(id,x)=>{ui(id).label=x},visiblePlan=()=>plan,accountOk=()=>true,number=()=>1;",
   "const localStorage={setItem(){},getItem(){return null}},worker=false,refreshRange=()=>{},report=()=>{},fmt=String;",
@@ -14,7 +16,7 @@ const make=new Function('options', [
   "const call=async(op,d)=>{calls.push(op);",
   " if(op==='ensure-bbc'){if(options.stale)view.stale=true; return {ready:!options.offline,started:true,note:'waiting'}}",
   " if(op==='detect-device')return {serial:'emulator-5554'};",
-  " if(op==='prepare'){options.req=d;return {ticket:'abc',events:[],title:'test',ownOnly:false,endOnCap:false,ack:!!options.pending,saved:{next:1},fixedSlots:options.mismatch?null:d.fixedSlots,locked:options.locked??[1,2],supportSlot:1}}",
+  " if(op==='prepare'){options.req=d;return {ticket:'abc',auto:d.autoFeed,events:options.events??[],training:d.training,title:'test',ownOnly:false,endOnCap:false,ack:!!options.pending,saved:{next:1},fixedSlots:options.mismatch?null:d.fixedSlots,locked:options.locked??[1,2],supportSlot:1}}",
   " if(op==='run')return {busy:true};throw Error(op)};",
   "const confirm=()=>{calls.push('review');return false};",
   "const confirmRotation=async(data,msg)=>{options.lines=msg;calls.push('confirm');return !options.cancel};",
@@ -24,6 +26,21 @@ const make=new Function('options', [
   body,
   "return {proceed,calls,el,get warning(){return warning},get processing(){return processing}}"
 ].join('\n'))
+
+test('梦火库存不足只警告，旧版数量字段不参与启动',async()=>{
+  for(const lanterns of [0,null,1]){
+    const account={rotation:{profile:'a',stamp:200,resources:{lanterns}}}
+    const options={account,canFeed:true,events:[{name:'从者',afterRun:0,level:11,id:1}]}
+    const app=make(options)
+    app.el['rot-auto']={checked:true}
+    await app.proceed('auto')
+    assert.equal(options.req.autoFeed,true)
+    assert.equal('limit' in options.req,false)
+    assert.equal(app.calls.at(-1),'run',app.warning)
+    assert.match(options.lines.join(' '),/本次需要 1 个梦火/)
+    assert.equal(options.lines.some(s=>s.includes('库存预计不足')),lanterns===0)
+  }
+})
 
 test('automatic start checks BBC before device discovery and confirms before run',async()=>{
   const app=make({})
@@ -36,6 +53,44 @@ test('manual device still starts BBC, cancel never issues a run',async()=>{
   await app.proceed('auto')
   assert.deepEqual(app.calls,['ensure-bbc','prepare','confirm'])
   assert.equal(app.processing,false)
+})
+test('missing native sale or training consent stops before launching BBC',async()=>{
+  for(const train of [true,false]){
+    const opts={emberUI:{
+      options:()=>({mode:train?'train':'sell',nativeBBC:true,limit:0,stars:[4,5],authorized:false}),
+      training:()=>train?[{id:1,level:80}]:[]
+    }}
+    const app=make(opts)
+    await app.proceed('auto')
+    assert.deepEqual(app.calls,[])
+    assert.match(app.warning,train?/允许 BBC 自动强化/:/允许 BBC 自动变还/)
+  }
+})
+test('inventory policy is sent only in automatic mode and shown in its confirmation',async()=>{
+  const policy={mode:'both',nativeBBC:true,limit:0,stars:[4],storeStars:[5],authorized:true,qpOverflow:false}
+  for(const mode of ['auto','check','team']){
+    const opts={emberUI:{options:()=>policy,training:()=>[],describe:()=>'BBC 变还一至四星种火'}}
+    const app=make(opts)
+    await app.proceed(mode)
+    assert.equal(opts.req.embers,mode==='auto'?policy:undefined)
+    if(mode==='auto')assert.ok(opts.lines.includes('BBC 变还一至四星种火'))
+  }
+})
+test('周回确认展示满仓强化总额和游戏星级，非周回模式不发送强化设置',async()=>{
+  const policy={mode:'train',nativeBBC:true,limit:0,stars:[4,5],authorized:false,trainLimit:7,trainAuthorized:true}
+  const team=[{id:1,level:60,name:'A'},{id:2,level:90,name:'B'}]
+  for(const mode of ['auto','team','check']){
+    const opts={emberUI:{options:()=>policy,training:()=>team,describe:()=>'每次满仓整份强化名单合计最多用 7 张。'}}
+    const app=make(opts)
+    app.el['ember-train']={checked:true}
+    await app.proceed(mode)
+    assert.equal(app.calls.at(-1),'run',app.warning)
+    assert.deepEqual(opts.req.training,mode==='auto'?team:[])
+    assert.deepEqual(opts.req.embers,mode==='auto'?policy:undefined)
+    if(mode==='auto'){
+      assert.match(opts.lines.join(' '),/最多用 7 张.*按游戏内自动配置选择种火星级.*不影响存放和已授权的贩卖/)
+    }
+  }
 })
 test('review of unresolved progress cannot be skipped',async()=>{
   const app=make({pending:true})

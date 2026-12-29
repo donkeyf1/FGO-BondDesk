@@ -1,4 +1,5 @@
 """Per-stage bond caps. Planned run numbers and actual victories are distinct."""
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import cv2
 import frameio
@@ -73,25 +74,132 @@ def bond_page(frame):
         frame[139:225, 52:225], templates(rv.MAA, 'jbup'), .85)
 
 
+def _reward_owner(line,step):
+    import lantern, re, unicodedata
+    text,scores=line
+    if len(text)!=len(scores):return None
+    name=re.fullmatch(r'从者币\s*\((.+)\)\s*[×xX✕]\s*\d+\s*获得',unicodedata.normalize('NFKC',text).strip())
+    if not name:return None
+    key=lantern.normal_name(name[1])
+    confidence=[v for c,v in zip(text,scores) if c.isalnum()]
+    if not key or min(confidence or [0])<.85:return None
+    owners={int(s['id']) for s in step['slots'] if s.get('id') and
+            any(lantern.normal_name(n)==key for n in (s['name'],*lantern.stage_names(s)))}
+    if len(owners)==1:return owners.pop()
+
+
+def _reward_readings(frame,step,*,calibrate):
+    """分别返回原满绊检查的证据和可用于校准的 (id, level)。"""
+    import lantern
+    try:
+        if not rv.bond_reward(frame):return None,None
+        boxes=[[905,386,981,441],[1063,378,1191,447],[700,497,1231,550]]
+        if calibrate:
+            # 从者币行透出底层的金色 NEXT，白字版放到空闲区域，与原图一次送入 OCR。
+            frame=frame.copy()
+            coins=frame[497:550,700:1248]
+            frame[:53,:548]=np.where(coins.min(axis=2,keepdims=True)>=100,coins,0)
+            # 长名会贴近右侧，收窄上下留白能保留罗马数字等细笔画。两框只用于校准。
+            boxes.extend([[0,0,531,53],[0,7,548,46]])
+        old,new,line,*clean=lantern.read(frame,boxes,details=True)
+        if not all(txt.isdigit() and len(txt)==len(scores) and min(scores)>=.9 for txt,scores in (old,new)):return None,None
+        level=int(new[0])
+        if level not in range(11,16) or int(old[0])+1!=level:return None,None
+        sid=_reward_owner(line,step)
+        if sid:return (sid,level),(sid,level)
+        # 白字版补读不能新增提前满绊、收段或梦火触发条件。
+        matches={sid for row in clean if (sid:=_reward_owner(row,step))}
+        if len(matches)==1:return None,(matches.pop(),level)
+    except (RuntimeError,ValueError,TypeError,KeyError,IndexError,AttributeError,cv2.error):
+        pass
+    return None,None
+
+
+def reward_level(frame,step):
+    """从升绊奖励中读取本队唯一对应的自有从者和实际等级。"""
+    return _reward_readings(frame,step,calibrate=True)[1]
+
+
+def reward_target(frame,step,goals):
+    """只有原有的满绊目标才可提供提前收段证据。"""
+    reading=_reward_readings(frame,step,calibrate=False)[0] if goals else None
+    if reading and goals.get(reading[0])==reading[1]:return reading[0]
+
+
+class LevelRecorder:
+    """单批、单线程的离线读图任务。记录校准点，不接触设备或修改结算计数。"""
+    def __init__(self, step, start, extra, record, log):
+        self.step, self.start, self.extra = step, start, extra
+        self.record, self.log = record, log
+        self.seen = set()
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='bond-level')
+
+    def capture(self, won, frame):
+        # 战斗线程可能已经进入下一局。提交时固定局号和图像，补刷始终归前一局。
+        number = self.start-1 if self.extra else self.start+won-1
+        return self.pool.submit(self._read, number, frame.copy())
+
+    def _read(self, number, frame):
+        try:
+            strict, reading = _reward_readings(frame, self.step, calibrate=True)
+        except Exception:
+            self.log('升绊奖励识别失败，保留原进度。')
+            return None
+        if reading and (number, reading) not in self.seen:
+            sid, level = reading
+            try:
+                saved = self.record(number, sid, level)
+            except Exception as exc:
+                self.log(f'第 {number} 局升绊校准记录写入失败（{type(exc).__name__}），保留原进度。')
+            else:
+                self.seen.add((number, reading))
+                if saved is not False:
+                    self.log(f'第 {number} 局升绊校准 · 从者 {sid} 已达 Lv.{level}。')
+        return strict
+
+    def close(self):
+        self.pool.shutdown(wait=True)
+
+
 class CapDetector:
-    """Require MAX in every target column on two samples of the same victory."""
+    """Each target needs two consecutive MAX readings in a single victory."""
     def __init__(self, step, order, goals):
         own = [s for s in step['slots'] if s['id']]
-        self.indices = [order[i] for i, s in enumerate(own) if int(s['id']) in goals]
+        self.by_column = {order[i]:int(s['id']) for i,s in enumerate(own) if int(s['id']) in goals}
+        self.step,self.goals=step,goals
+        self.indices = list(self.by_column)
+        self.confirmed = set()
+        self.streaks = {i:0 for i in self.indices}
         require(goals and len(self.indices) == len(goals), '本段满绊目标无法定位。')
         self.refs = templates(rv.MAA, 'jbMax')
         templates(rv.MAA, 'jbup')
         self.hits = 0
 
+    def reward(self,frame,log,*,reading=None):
+        if len(self.confirmed)<len(self.indices):
+            if reading is None:
+                sid=reward_target(frame,self.step,self.goals)
+            else:
+                # 旧流程此处会同步识别。与后台校准共享同一帧的读数，不重复调用 OCR。
+                pair=reading.result()
+                sid=pair[0] if pair and self.goals.get(pair[0])==pair[1] else None
+            if sid and sid not in self.confirmed:
+                self.confirmed.add(sid)
+                member=next(s for s in self.step['slots'] if s.get('id') and int(s['id'])==sid)
+                log(f"{member['name']} 升至 Lv.{self.goals[sid]}，升绊奖励已确认满绊。")
+        return len(self.confirmed)==len(self.indices)
+
     def see(self, frame):
+        if self.hits==0:
+            for i in self.indices:self.streaks[i]=0
         if not bond_page(frame):
             self.hits = 0
             return False
+        self.hits += 1
         for i in self.indices:
             x = 85 + int(222.6*i)
-            if not matches(frame[481:567, x+3:x+217], self.refs):
-                self.hits = 0
-                return False
-        self.hits += 1
-        return self.hits >= 2
+            hit=matches(frame[481:567, x+3:x+217], self.refs)
+            self.streaks[i]=self.streaks[i]+1 if hit else 0
+            if self.streaks[i]>=2:self.confirmed.add(self.by_column[i])
+        return len(self.confirmed)==len(self.indices)
 

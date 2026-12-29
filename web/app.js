@@ -1,4 +1,4 @@
-/* BondDesk, Windows 桌面版。新增本机同步和周回联动。基于 fgo-bond-planner 1.14.6，AGPL-3.0。 */
+/* BondDesk, Windows 桌面版。新增本机同步和周回联动。基于 fgo-bond-planner 1.14.9，AGPL-3.0。 */
 /* bond-rotation-link v1 */
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 'use strict';
@@ -32,6 +32,7 @@ const exclusionRarities = new Set();
 const exclusionClasses = new Set();
 const exclusionClassId = (classId) => [33, 38, 40].includes(classId) ? 33 : classId;
 const supplementedCEs = new Set();
+const excludedCEIds = new Set();
 let cePriorityKeys = [];
 const fixed15Ids = new Set();
 const manualLanterns = new Map();
@@ -171,6 +172,7 @@ function savePlannerCache(saveQuest = true) {
         ({...draft, locked: draft.locked.map((slot) => ({...slot}))})), activeFormation,
         recollectionGrandDefaults: presets.get(quest)?.mashPaladin ? true : undefined,
         fixed15Ids: [...fixed15Ids], excludedServants: [...excludedServants], supplementedCEs: [...supplementedCEs],
+        excludedCEIds: [...excludedCEIds],
         exclusionRarities: [...exclusionRarities], exclusionClasses: [...exclusionClasses],
         manualLanterns: [...manualLanterns.values()], lanternCatchUpIds: [...lanternCatchUpIds]});
     }
@@ -215,6 +217,9 @@ function openQuestProfile(key) {
   manualLanterns.clear();
   lanternCatchUpIds.clear();
   supplementedCEs.clear();
+  excludedCEIds.clear();
+  $('ce-ex-query').value = '';
+  $('ce-ex-scope').value = 'all';
   excludedServants.clear();
   exclusionRarities.clear();
   exclusionClasses.clear();
@@ -236,6 +241,7 @@ function openQuestProfile(key) {
     if (maxLevel < 15) fixed15Ids.delete(entry.id);
   }
   for (const key of list(saved.supplementedCEs)) if (realCEExists(key)) supplementedCEs.add(key);
+  for (const id of list(saved.excludedCEIds)) if (ceInfo.has(id)) excludedCEIds.add(id);
   for (const id of importedCardIds()) supplementedCEs.delete(`${id}:1`);
   for (const id of list(saved.excludedServants)) if (personInfo.has(id)) excludedServants.add(id);
   for (const rank of list(saved.exclusionRarities)) if (Number.isInteger(rank) && rank >= 0 && rank <= 5) exclusionRarities.add(rank);
@@ -309,6 +315,7 @@ function activeStageSlot() {
 
 function currentPlanFingerprint() {
   return plannerData.hashFingerprint({
+    plannerRevision: 2,
     questKey: $('quest').value,
     config: configFromForm(),
     account: accountForPlan(),
@@ -442,7 +449,10 @@ function editFormation(action) {
 
 function updateRunButton() {
   const busy = Boolean(worker) || updatingGameData;
-  $('run').disabled = busy || !canPlan();
+  const issue = formationCEConflict();
+  $('ce-conflict').textContent = issue;
+  $('ce-conflict').hidden = !issue;
+  $('run').disabled = busy || !canPlan() || !!issue;
   $('update-quests').disabled = $('update-team').disabled = busy || !cacheReady;
 }
 
@@ -581,7 +591,11 @@ function chooseCard(title, automaticText, selected, initialCatalog, sources, onC
       const text = element('span');
       text.append(element('strong', card.name), element('small', card.detail));
       button.append(text);
-      button.onclick = () => onChoice(card);
+      if (card.blocked) {
+        button.disabled = true;
+        button.title = card.blocked;
+        text.append(element('small', card.blocked));
+      } else button.onclick = () => onChoice(card);
       return button;
     });
     list.replaceChildren(...(automaticText ? [auto] : []), ...rows);
@@ -685,11 +699,44 @@ function pickServant(slot, index) {
   });
 }
 
+function formationCELocks(stock, draft, editIndex, editField) {
+  const check = stock.reservations();
+  let issue = '';
+  for (const [i, slot] of draft.locked.slice(0, draft.size).entries()) {
+    for (const field of slot.grand ? ['ce', 'rewardCe'] : ['ce']) {
+      if (i === editIndex && field === editField) continue;
+      const key = slot[field];
+      if (!key || otherCEByKey.has(key) || excludedCE(key)) continue;
+      const [id, level] = key.split(':').map(Number);
+      const ce = ceInfo.get(id);
+      if (!ce) continue;
+      const conflict = check(ce, level, i + 1 === draft.support, i, field === 'rewardCe');
+      if (conflict && !issue) issue = conflict.message;
+    }
+  }
+  return {check, issue};
+}
+
+function lineupCEInventory() {
+  return engine.availableCEInventory(catalog.ces, account, supplementedCEs);
+}
+
+function formationCEConflict() {
+  const stock = engine.ceStock(catalog.ces, lineupCEInventory(), supplementedCEs);
+  for (const [i, draft] of formationDrafts().entries()) {
+    const {issue} = formationCELocks(stock, draft);
+    if (issue) return `编队 ${i + 1} · ${issue}。请更换礼装或取消锁定。`;
+  }
+  return '';
+}
+
 function pickCE(slot, index, isSupport, reward) {
   const field = reward ? 'rewardCe' : 'ce';
+  const {check} = formationCELocks(engine.ceStock(catalog.ces, lineupCEInventory(), supplementedCEs), formationDrafts()[activeFormation], index, field);
   const placeholders = [...otherCEByKey].map(([key, ce]) => ({id: ce.id, key, name: ce.name,
     detail: `占用礼装位 · COST ${isSupport || reward ? 0 : ce.cost} · 无羁绊加成`}));
-  const options = (cards) => [...placeholders, ...cards.map(({ce, level}) => ({id: ce.id, key: `${ce.id}:${level}`,
+  const options = (cards) => [...placeholders, ...cards.filter(({ce}) => !excludedCEIds.has(ce.id)).map(({ce, level}) => ({id: ce.id, key: `${ce.id}:${level}`,
+    blocked: check(ce, level, isSupport)?.message,
     name: ce.name + variantText(level), detail: ceDescription(ce, level, isSupport, reward), portrait: `portraits/ce-${ce.id}.png`}))];
   const sources = isSupport ? [{name: '助战礼装', cards: options(supportCards())}] : [
     {name: '自有候选礼装', cards: options(ownCards())}, {name: '图鉴 / 仅锁定此位置', cards: options(anyOwnCards())},
@@ -702,9 +749,60 @@ function pickCE(slot, index, isSupport, reward) {
     });
 }
 
+function excludedCE(key) {
+  return !!key && !otherCEByKey.has(key) && excludedCEIds.has(Number(key.split(':')[0]));
+}
+
+function renderCEExclusions() {
+  const container = $('ce-ex-list');
+  const scope = $('ce-ex-scope').value;
+  const owned = importedCardIds();
+  const added = new Set([...supplementedCEs].map(k => Number(k.split(':')[0])));
+  const mine = id => owned.has(id) || added.has(id);
+  const norm = s => s.normalize('NFKC').toLowerCase().replace(/[\s·・]+/g, '');
+  const term = norm($('ce-ex-query').value);
+  const matches = [...ceInfo.values()].filter(({id,name}) =>
+    (scope === 'all' || (scope === 'out' ? excludedCEIds.has(id) : mine(id))) &&
+    norm(name + ' ' + id).includes(term));
+  matches.sort((a,b) => Number(mine(b.id)) - Number(mine(a.id)) || Number(b.cn) - Number(a.cn));
+  const stats = () => {
+    $('ce-exclude-count').textContent = '已排除 ' + excludedCEIds.size + ' 种';
+    $('ce-ex-clear').disabled = !excludedCEIds.size;
+  };
+  stats();
+  container.replaceChildren(...matches.map(({id,name,cn,cost}) => {
+    const row = element('label', '', 'ce-ex-row');
+    const input = element('input');
+    input.type = 'checkbox';
+    input.value = String(id);
+    input.checked = excludedCEIds.has(id);
+    input.setAttribute('aria-label', '排除' + name);
+    const pic = element('img');
+    pic.alt = '';
+    pic.loading = 'lazy';
+    pic.onerror = () => { pic.hidden = true; };
+    pic.src = 'portraits/ce-' + id + '.png';
+    const title = element('span', name);
+    const source = owned.has(id) ? '已持有' : added.has(id) ? '手动附加' : cn ? '图鉴' : '日服图鉴';
+    title.append(element('small', source + ' · COST ' + cost));
+    row.append(input, pic, title);
+    input.onchange = () => {
+      if (input.checked) excludedCEIds.add(id);
+      else excludedCEIds.delete(id);
+      if (scope === 'out') renderCEExclusions();
+      else stats();
+      renderCEPriority();
+      updateSlot();
+    };
+    return row;
+  }));
+  if (!matches.length) container.append(element('p',scope === 'out' && !excludedCEIds.size ? '当前没有排除的礼装。' : '没有匹配的礼装。','note'));
+}
+
 function renderCEPool() {
+  renderCEExclusions();
   const captured = importedCardKeys();
-  $('ce-pool-count').textContent = `抓包持有 ${captured.size} 项 · 手动附加 ${supplementedCEs.size} 项。附加礼装可由求解器自动选用。`;
+  $('ce-pool-count').textContent = `抓包持有 ${captured.size} 项 · 手动附加 ${supplementedCEs.size} 项`;
   $('supplemented-ces').replaceChildren(...[...supplementedCEs].map((key) => {
     const row = element('div', '', 'section-top filter-row');
     const remove = element('button', '移除');
@@ -723,7 +821,7 @@ function isPriorityCE(key) {
 }
 
 function orderedCEPriorityKeys() {
-  const available = new Set([...importedCardKeys(), ...supplementedCEs].filter(isPriorityCE).sort());
+  const available = new Set([...importedCardKeys(), ...supplementedCEs].filter(key => !excludedCE(key) && isPriorityCE(key)).sort());
   const ranked = cePriorityKeys.filter((key) => available.delete(key));
   return [...ranked, ...available];
 }
@@ -802,7 +900,7 @@ function renderCEPriority(focusKey) {
 function addCE() {
   const captured = importedCardIds();
   const quest = ceQuest();
-  const cards = catalog.ces.filter((ce) => engine.ceEffectsForQuest(ce, 1, quest).length &&
+  const cards = catalog.ces.filter((ce) => !excludedCEIds.has(ce.id) && engine.ceEffectsForQuest(ce, 1, quest).length &&
     !captured.has(ce.id) && !supplementedCEs.has(`${ce.id}:1`)).map((ce) => ({
       id: ce.id, key: `${ce.id}:1`, name: `${ce.name} · 满破`, jpOnly: !ce.cn,
       detail: `${ceDescription(ce, 1)}${ce.cn ? '' : ' · 日服资料'}`, portrait: `portraits/ce-${ce.id}.png`,
@@ -994,7 +1092,7 @@ function renderSlots() {
     servant.setAttribute('aria-label', `第 ${i + 1} 位 · ${servant.textContent}`);
     servant.onclick = () => pickServant(slot, i);
     const gear = element('div', '', 'slot-gear');
-    const ce = element('button', slot.ce ? cardName(slot.ce) : slot.grand ? '① 通常礼装' : '普通礼装', 'slot-choice');
+    const ce = element('button', excludedCE(slot.ce) ? '自动选择 · 原礼装已排除' : slot.ce ? cardName(slot.ce) : slot.grand ? '① 通常礼装' : '普通礼装', 'slot-choice');
     ce.type = 'button';
     ce.onclick = () => pickCE(slot, i, isSupport, false);
     gear.append(ce);
@@ -1002,7 +1100,7 @@ function renderSlots() {
       const bond = element('span', '② 牵绊礼装 · 0 COST', 'bond-static');
       bond.title = '游戏只允许装备该从者自身的牵绊礼装。本栏保留游戏当前设置。';
       gear.append(bond);
-      const extra = element('button', slot.rewardCe ? cardName(slot.rewardCe) + ' · 0 COST' : '③ 报酬提升 · 0 COST', 'slot-choice crown-choice');
+      const extra = element('button', excludedCE(slot.rewardCe) ? '③ 自动选择 · 原礼装已排除' : slot.rewardCe ? cardName(slot.rewardCe) + ' · 0 COST' : '③ 报酬提升 · 0 COST', 'slot-choice crown-choice');
       extra.type = 'button';
       extra.title = '报酬提升礼装 · COST 0';
       extra.onclick = () => pickCE(slot, i, isSupport, true);
@@ -1167,7 +1265,8 @@ function updateExclusionCount() {
 
 function acceptAccount(parsed, demo = false) {
   cancelWork();
-  account = parsed;
+  // 旧缓存可能同时记有同名五星的两档。候选列表、优先级和求解器使用同一份库存。
+  account = {...parsed, inventory: engine.normalizeCEInventory(catalog.ces, parsed.inventory)};
   accountDemo = demo;
   globalThis.bondAdvanced?.reload();
   for (const id of importedCardIds()) supplementedCEs.delete(`${id}:1`);
@@ -1243,8 +1342,8 @@ function configFromForm() {
   const templates = formationDrafts().map(({locked, size, support}) => locked.slice(0, size).map((slot, i) => {
     const isSupport = i + 1 === support;
     const grand = slot.grand && crownAllowed(i);
-    return {support: isSupport, servant: isSupport ? null : slot.servant, form: isSupport ? null : slot.form, ce: slot.ce || null, grand,
-      rewardCe: grand ? slot.rewardCe || null : null, allowFixed15: !isSupport && fixed15Ids.has(slot.servant)};
+    return {support: isSupport, servant: isSupport ? null : slot.servant, form: isSupport ? null : slot.form, ce: excludedCE(slot.ce) ? null : slot.ce || null, grand,
+      rewardCe: grand && !excludedCE(slot.rewardCe) ? slot.rewardCe || null : null, allowFixed15: !isSupport && fixed15Ids.has(slot.servant)};
   }));
   return {
     quest: {...base, grand: $('grand-mode').checked, name: base?.name ?? ($('custom-quest-name').value.trim() || '自定义关卡'), ap: numberIn('quest-ap'), bond: numberIn('quest-bond')},
@@ -1264,6 +1363,7 @@ function configFromForm() {
     orderedRuns: $('ordered-runs').value.trim(),
     forceGrouping: $('force-grouping').checked,
     supplementedCEs: [...supplementedCEs], excludedServants: [...excludedServants],
+    ...(excludedCEIds.size ? {excludedCEIds: [...excludedCEIds].sort((a,b) => a-b)} : {}),
     cePriorityKeys,
     declaredCEs: templates.flatMap((slots) => slots.flatMap((slot) => slot.support ? [] : [slot.ce, slot.rewardCe].filter(Boolean))),
     slots: templates[activeFormation],
@@ -1276,7 +1376,7 @@ function accountForPlan() {
   for (const slot of allOwnSlots()) {
     if (!servants.has(slot.servant) && manualPeople.has(slot.servant)) servants.set(slot.servant, manualPeople.get(slot.servant));
   }
-  return {servants: [...servants.values()], inventory: account?.inventory ?? []};
+  return {servants: [...servants.values()], inventory: account?.inventory ?? [], ownedCEIds: account?.ownedCEIds};
 }
 
 function cancelWork() {
@@ -1302,6 +1402,8 @@ function calculate(event) {
   event.preventDefault();
   if (globalThis.rotationUI?.busy()) { setError('请先等待当前周回或账号同步结束。'); return; }
   if (!canPlan() || worker || updatingGameData) return;
+  const issue = formationCEConflict();
+  if (issue) { setError(issue); return; }
   setError('');
   runCalculation({...configFromForm(), memoryMode: searchMemoryMode()});
 }
@@ -1487,13 +1589,18 @@ function stageMilestones(step, lanternMode) {
 
 function renderSelectedPlan(result, {switchTab = true, scroll = true} = {}) {
   globalThis.bondAdvanced?.report(result,resultConfig);
-  $('result-quest').textContent = resultConfig.quest.name;
+  const custom = result.customTeams;
+  $('results-title').textContent = custom ? '自定义 · '+custom.name : '轮换方案';
+  $('adv-edit').hidden=!!custom;
+  document.querySelector('.result-rewards').hidden=!!custom;
+  $('result-quest').textContent = resultConfig.quest.name+(custom?'　按指定站位换队，每段对应一套 BBC 编队。请核对 COST 与形象，不自动规划羁绊或梦火。':'');
   const all = resultConfig.mode === 'all';
   const lanternMode = resultConfig.mode === 'lanterns';
   const lantern = result.lanternPlan;
   const feeds = result.feeds ?? [];
   const values = [[result.runs, '计划局数'], [result.ap, '消耗 AP'], [result.total, '有效羁绊'], [result.switches, '换队次数'],
     [result.steps.reduce((n, step) => n + (step.tea ? step.runs : 0), 0), '使用茶壶']];
+  if (custom) values[2]=[result.steps.length,'编队段数'];
   if (lanternMode) values.push([lantern.filled, `刷满梦火 / 目标 ${fmt(lantern.target)} 个`]);
   $('metrics').classList.toggle('with-six-metrics', values.length === 6);
   $('metrics').replaceChildren(...values.map(([value, label]) => {
@@ -1530,7 +1637,7 @@ function renderSelectedPlan(result, {switchTab = true, scroll = true} = {}) {
   $('lantern-shortfall-section').hidden = !lantern?.unmet.length;
   $('lantern-shortfalls').replaceChildren(...(lantern?.unmet ?? []).map(({id, gap, catchUpLevel, unavailable}) =>
     element('p', `${personName(id)} · ${catchUpLevel ? `补刷至 Lv.${catchUpLevel}` : '指定上限'}还差 ${fmt(gap)} 点${unavailable ? ' · 当前编成无法上阵' : ''}`, 'filter-row note')));
-  $('proof').textContent = notes.join(' ');
+  $('proof').textContent = custom?'自定义队伍按指定区间执行。继续旧任务请用「上次周回」。':notes.join(' ');
   $('shortfall-section').hidden = result.shortfalls.length === 0;
   $('shortfall-section').open = false;
   $('shortfall-title').textContent = `${result.shortfalls.length} 位距设定等级尚有缺口`;
@@ -1565,7 +1672,7 @@ function renderSelectedPlan(result, {switchTab = true, scroll = true} = {}) {
     if ((resultConfig.formationCount ?? resultConfig.formations?.length ?? 1) > 1) label.append(stageValue(element('span', `编队 ${step.formationIndex + 1}`),
       previous && previous.formationIndex !== step.formationIndex));
     const credited = step.gains.reduce((n, [, gain]) => n + gain, 0);
-    label.append(element('span', step.fillOnly ? `COST ${step.cost} · 每局理论羁绊 ${fmt(step.rawBond)} 点`
+    if (!result.customTeams) label.append(element('span', step.fillOnly ? `COST ${step.cost} · 每局理论羁绊 ${fmt(step.rawBond)} 点`
       : `COST ${step.cost} · ${fmt(credited)} 点`));
     if (step.tea || previous?.tea) label.append(stageValue(element('span', step.tea ? '茶壶' : '不使用茶壶'),
       previous && previous.tea !== step.tea));
@@ -1950,6 +2057,15 @@ $('grand-mode').addEventListener('change', () => {
 });
 $('picker-close').addEventListener('click', () => $('card-picker').close());
 $('add-ce').addEventListener('click', addCE);
+$('ce-ex-query').addEventListener('input', renderCEExclusions);
+$('ce-ex-query').addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+$('ce-ex-scope').addEventListener('change', renderCEExclusions);
+$('ce-ex-clear').addEventListener('click', () => {
+  excludedCEIds.clear();
+  renderCEExclusions();
+  renderCEPriority();
+  updateSlot();
+});
 $('add-lantern-servant').addEventListener('click', pickLanternServant);
 $('lantern-catch-up-select-all').addEventListener('click', selectAllLanternCatchUp);
 $('filter-query').addEventListener('input', () => { renderExclusions(); savePlannerCache(); });

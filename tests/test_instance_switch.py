@@ -2,8 +2,9 @@
 from contextlib import contextmanager, closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import http.client
+import json
 import time
 import unittest
 from unittest.mock import patch,Mock
@@ -52,6 +53,16 @@ class Switching(unittest.TestCase):
         self.assertEqual(self.app.token,self.session.read_text())
         self.assertFalse(self.app.retiring)
         self.present.assert_not_called()
+
+    def test_immediate_relaunch_waits_for_closing_app_without_prompt(self):
+        with patch.object(desk,'WINDOW_GRACE',.25):
+            self.app.window_event('b'*32,True)
+            self.app.window_event('b'*32,False)
+            with self.start() as fresh:
+                self.assertFalse(fresh.retiring)
+                self.assertEqual(fresh.server_port,self.port)
+                self.assertTrue(self.app.closing)
+                self.ask.assert_not_called()
 
     def test_handover_same_version_and_old_page_notice(self):
         new=self.start()
@@ -131,3 +142,101 @@ class Switching(unittest.TestCase):
         for ver in ('other-version',peer.version):
             with patch.object(sw,'legacy',side_effect=lambda _,confirm:confirm(ver)):
                 with self.assertRaises(RuntimeError):peer.close()
+
+
+class WindowLifetime(unittest.TestCase):
+    """Use an ephemeral, authenticated local server without launching the desktop."""
+    first = 'a' * 32
+    second = 'b' * 32
+    grace = .2
+
+    def setUp(self):
+        self.enterContext(patch.object(desk, 'WINDOW_GRACE', self.grace))
+        self.enterContext(patch.object(desk.cfg, 'USER', Path(self.enterContext(TemporaryDirectory()))))
+        self.installer = Mock(state={'busy': False}, cancel=Event())
+        self.enterContext(patch.object(desk.cfg, 'installer', self.installer))
+        self.app = self.enterContext(serving(desk.App(0)))
+
+    def request(self, op, window, *, token=None, origin=None, status=200):
+        headers = {
+            'Origin': origin or 'http://' + self.app.host,
+            'Content-Type': 'application/json',
+            'X-Plan-Key': token or self.app.token,
+        }
+        with closing(http.client.HTTPConnection(sw.HOST, self.app.server_port, timeout=3)) as conn:
+            conn.request('POST', sw.ROUTE, json.dumps(dict(op=op, window=window)), headers)
+            response = conn.getresponse()
+            response.read()
+            self.assertEqual(response.status, status)
+
+    def assert_kept_open(self):
+        # Allow the grace period and several iterations of the local server loop to pass.
+        self.assertFalse(self.app.jobs.stop.wait(self.grace + .12))
+        self.assertFalse(self.app.retiring)
+        self.assertNotEqual(self.app.socket.fileno(), -1)
+
+    def assert_exited(self):
+        deadline = time.monotonic() + 3
+        while self.app.socket.fileno() != -1 and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertEqual(self.app.socket.fileno(), -1)
+        self.assertFalse(self.app.enter())
+
+    def test_last_window_releases_port_even_with_pause_notice(self):
+        self.request('window-open', self.first)
+        self.request('window-open', self.first)  # heartbeat, not a second window
+        self.app.jobs.pause_dialogs = 1
+        self.request('window-close', self.first)
+        self.request('window-open', self.first)  # heartbeat arriving after pagehide
+        self.assert_exited()
+
+    def test_refresh_replaces_old_document_and_ignores_late_close(self):
+        self.request('window-open', self.first)
+        self.request('window-close', self.first)
+        self.request('window-open', self.second)
+        self.request('window-close', self.first)
+        self.assert_kept_open()
+        self.request('window-close', self.second)
+        self.assert_exited()
+
+    def test_each_open_window_keeps_server_alive(self):
+        self.request('window-open', self.first)
+        self.request('window-open', self.second)
+        self.request('window-close', self.second)
+        self.assert_kept_open()
+        self.request('window-close', self.first)
+        self.assert_exited()
+
+    def test_untrusted_requests_cannot_close_or_keep_open(self):
+        self.request('window-open', self.first)
+        self.request('window-close', self.first, token='wrong', status=403)
+        self.request('window-close', self.first, origin='https://example.invalid', status=403)
+        self.request('window-open', self.second, token='wrong', status=403)
+        for bad in (None, 'f' * 31, '0' * 33, 'z' * 32):
+            self.request('window-open', bad, status=400)
+            self.request('window-close', bad, status=400)
+        self.assert_kept_open()
+        self.request('window-close', self.first)
+        self.assert_exited()
+
+    def test_close_requests_stop_and_waits_for_job_to_finish(self):
+        self.request('window-open', self.first)
+        self.app.jobs.busy = True
+        try:
+            self.request('window-close', self.first)
+            self.assertTrue(self.app.jobs.stop.wait(2))
+            self.assertFalse(self.app.enter())
+            self.assertNotEqual(self.app.socket.fileno(), -1)
+        finally:
+            self.app.jobs.busy = False
+        self.assert_exited()
+
+    def test_close_cancels_pending_download(self):
+        self.request('window-open', self.first)
+        self.installer.state['busy'] = True
+        try:
+            self.request('window-close', self.first)
+            self.assertTrue(self.installer.cancel.wait(2))
+        finally:
+            self.installer.state['busy'] = False
+        self.assert_exited()

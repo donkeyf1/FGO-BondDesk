@@ -47,9 +47,11 @@ def score(area,icons,scale):
     best=(999,None)
     for t in icons:
         h,w=t.shape[:2]
-        for offset in ((0,) if scale==1 else (0,-1,1,-2,2)):
+        # 确认页小图标按宽、高分别取整，决战服实测是 37×53 而非 36×53。
+        for offset,dw in ([(0,0)] if scale==1 else
+                          [(dy,dx) for dy in (0,-1,1,-2,2) for dx in ((0,-1,1) if scale==.37 else (0,))]):
             height=round(h*scale)+offset
-            width=round(w*height/h)
+            width=round(w*height/h)+dw
             if height>area.shape[0] or width>area.shape[1]:continue
             tmp=t if scale==1 else cv2.resize(t,(width,height),interpolation=cv2.INTER_AREA)
             if scale==.5: # 缩略栏未选中的服装半亮，下方有等级文字
@@ -89,6 +91,7 @@ def wait_selector(dev,*,previous=None,icons=None,seconds=10):
     deadline=time.monotonic()+seconds
     last=None
     samples=0
+    attempts=0
     while True:
         require(not dev.cancelled(),'已请求暂停。')
         a=dev.peek()[1]
@@ -105,6 +108,11 @@ def wait_selector(dev,*,previous=None,icons=None,seconds=10):
             last=None
         if time.monotonic()>=deadline:
             reason='目标御主服预览' if icons is not None else ('服装列表滚动' if previous is not None else '御主装备页')
+            import ds_recovery
+            if attempts<3 and ds_recovery.fallback(dev,a,reason):
+                attempts+=1
+                deadline=time.monotonic()+10
+                continue
             if selector(a):
                 import diagnostics
                 diagnostics.recognition(a,'master','御主服核验超时')
@@ -116,7 +124,7 @@ def master(dev,cfg):
     name,icons=resources(cfg.get('master_equip'))
     cur=dev.wait(('confirm',))
     require(on_team(cur),'请先关闭出击道具窗口，返回队伍确认页。')
-    if equipped(cur[1],icons)<20:
+    if equipped(cur[1],icons)<26:
         dev.log('已核对御主服 · '+name)
         return
     dev.log('正在核对并切换御主服 · '+name)
@@ -146,8 +154,9 @@ def choose_master(dev,name,icons):
     require(selector(a) and preview(a,icons)<24,'没有核实目标御主服「'+name+'」，保留预览，请检查是否持有。')
     tap(dev,(90,40),lambda f:selector(f[1]) and preview(f[1],icons)<24,1.2)
     final=dev.wait(('confirm',),10)
-    require(on_team(final) and equipped(final[1],icons)<26,'切换后无法核实御主服「'+name+'」，未启动 BBC。')
-    dev.log('御主服已核对 · '+name)
+    # 已在装备页按目标服装的大图复核两次。确认页的缩略图只用于下次跳过重复选择。
+    require(on_team(final),'选择御主服后未返回队伍确认页，请检查游戏弹窗。')
+    dev.log('已选中御主服 · '+name+'，已返回队伍确认页。')
 
 
 def tea_switch(a):

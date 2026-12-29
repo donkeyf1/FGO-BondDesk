@@ -41,7 +41,7 @@
     details.disabled = active || !state;
     capture.checked = Boolean(state?.enabled);
     capture.disabled = active || !state;
-    attach.checked = false;
+    attach.checked = Boolean(state?.enabled && state?.image);
     attach.disabled = active || !state?.image || !state?.enabled;
     // 打开设置后还可能产生新记录，例如当场检查连接失败。
     download.disabled = active || !state;
@@ -54,11 +54,7 @@
     let msg;
     try {
       state = change === null ? await call('diag-info') : await call('diag-set', typeof change==='object'?change:{enabled:change});
-      msg = state.logs ? '导出包含诊断信息，完整截图需另选。' : '暂无记录，执行周回或检查连接后可导出。';
-      if (state.image) {
-        const date = state.image.match(/^game-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)-/);
-        if (date) msg = '最近的截图时间为 ' + date.slice(1,4).join('-') + ' ' + date.slice(4).join(':') + '，完整截图需另选。';
-      }
+      msg = state.logs ? '近 7 天有 '+state.photos+' 张游戏画面、'+state.count+' 张局部图。解压后打开故障索引.html。' : '暂无运行记录。';
     } catch (e) {
       msg = e.message;
     } finally {
@@ -86,7 +82,7 @@
   download.addEventListener('click', async () => {
     if (active || !state) return;
     const add = !attach.disabled && attach.checked;
-    if (add && !confirm('截图可能包含玩家名称等信息，无法自动脱敏。请在分享前检查。将这张截图加入 ZIP 吗？')) {
+    if (add && !confirm('截图可能包含玩家名称等信息，无法自动脱敏。请在分享前检查。将全部 '+state.photos+' 张游戏画面加入本机 ZIP 吗？')) {
       attach.checked = false;
       return;
     }
@@ -94,7 +90,7 @@
     display('正在生成本地诊断包…');
     let msg;
     try {
-      const pack = await call('diag-export', {attach:add, image:add ? state.image : ''});
+      const pack = await call('diag-export', {attach:add, revision:state.revision, image:add ? state.image : ''});
       const data = atob(pack.content);
       const bytes = new Uint8Array(data.length);
       for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
@@ -106,7 +102,7 @@
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
-      msg = add ? '已导出日志和最近一张报错截图，分享前请检查画面。' : '已导出诊断包，可能含报错局部图，请检查后再分享。';
+      msg = add ? '已导出日志和全部报错截图，分享前请检查画面。' : '已导出诊断包，可能含报错局部图，请检查后再分享。';
     } catch (e) {
       msg = e.message;
     } finally {

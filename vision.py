@@ -113,6 +113,8 @@ def _load_gallery(root):
     for p in sorted((root / "resource/base/image/NarrowFigures").glob("f_*.png")):
         match = re.fullmatch(r"f_(\d+)\d{3}d?\.png", p.name)
         entry = by_filename.get(p.name)
+        if entry is None and p.name in ('f_8002000.png','f_8002100.png'):
+            entry=by_prefix.get('8001')
         if entry is None and match:
             entry = by_prefix.get(match.group(1))
         # 保留无对应角色的图片参与比较，避免把它们误认成最相近的已知角色。
@@ -176,11 +178,17 @@ def _identify(frame, root):
     return slots
 
 
-def _support(frame, root):
+@lru_cache(maxsize=4)
+def _support_icons(root):
     folder = root / "BBchannel/assets/battle/CH"
+    plus = cv2.resize(_image(folder / "assist1.png"), (48, 21), interpolation=cv2.INTER_AREA)
+    last = cv2.resize(_image(folder / "assist.png"), (29, 22), interpolation=cv2.INTER_AREA)
+    return plus,last
+
+
+def _support(frame, root):
     try:
-        plus = cv2.resize(_image(folder / "assist1.png"), (48, 21), interpolation=cv2.INTER_AREA)
-        last = cv2.resize(_image(folder / "assist.png"), (29, 22), interpolation=cv2.INTER_AREA)
+        plus,last=_support_icons(root)
     except (OSError, ValueError, cv2.error):
         return None
     hits = []

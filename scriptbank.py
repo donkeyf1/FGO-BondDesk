@@ -23,6 +23,62 @@ def action(key):
     return key in FIELDS or re.fullmatch(ROUND, key) is not None
 
 
+def ordinary_support(a, cfg):
+    """只对普通助战列表内清晰可见的原条件生成临时配置，由 BBC 继续判断技能等条件。"""
+    if not isinstance(cfg, dict) or cfg.get('assistMode') != '冠位助战':
+        return cfg
+    pos, equip = cfg.get('assistIdx'), cfg.get('assistEquip')
+    if type(pos) is not int or pos not in range(6) or not isinstance(equip, list) or len(equip) != 3:
+        return cfg
+    servant = cfg.get(f'servant_{pos}_name')
+    choices = equip[0] if isinstance(equip[0], list) else [equip[0]]
+    if not servant or not choices or not all(isinstance(c, str) and c and len(c) <= 160
+                                            and not re.search(r'[<>:"/\\|?*\x00-\x1f]', c) for c in choices):
+        return cfg
+    import cv2
+    import numpy as np
+    import lineup
+    import navigation as nav
+    import runner
+    if not isinstance(a, np.ndarray) or a.shape != (720, 1280, 3) or a.dtype != np.uint8:
+        return cfg
+    try:
+        if not nav.assist_page(a):
+            return cfg
+        sid = lineup.roster_id(runner._names(nav.ce.MAA).get(servant))
+        if not sid:
+            return cfg
+        # 普通栏的「从者」在头像右侧。冠位栏在这里显示额外礼装，不能按普通本处理。
+        label = nav.image(nav.CN / 'support/普通助战从者.png')
+        def ordinary_row(x, y):
+            return 170 <= y <= 635 and nav.search(a, (x+193, y+92, x+253, y+130), label)[0] >= .92
+
+        rows = [(x, y) for score, x, y in nav.candidates(a, sid) if score >= .86
+                and ordinary_row(x, y) and (ordinary_row(x, y-200) or ordinary_row(x, y+200))]
+        if not rows:
+            return cfg
+        # 与 navigation.find_support 采用同一满破星标。卡图相同的未满破副本不能命中。
+        star = np.float32([[24,224,224],[40,248,247],[75,255,253],[117,255,253],
+                           [163,255,255],[170,255,255],[148,222,222],[123,185,185],
+                           [127,189,184],[163,227,170],[197,219,158],[209,210,153]])
+        for card in choices:
+            tpl = nav.image(nav.BASE / 'lizhuang/满破' / (card + '.png'))
+            for x, y in rows:
+                score, left, top = nav.search(a, (x-8, y+119, x+167, y+183), tpl)
+                if score < .88 or top+42 > a.shape[0]:
+                    continue
+                error = min(np.abs(a[top+v:top+v+12, left+u].astype(np.float32)-star).mean()
+                            for u in range(137,143) for v in range(24,30))
+                if error <= 17:
+                    result = deepcopy(cfg)
+                    result.update(assistMode='从者礼装', assistEquip=[card, None, None], noGrandRefresh=0)
+                    return result
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, cv2.error):
+        # 属于可选兼容判断。缺少模板时让 BBC 按原脚本处理。
+        return cfg
+    return cfg
+
+
 def _folder():
     base = deskcfg.layout().bbc
     folder = base / 'settings'
@@ -60,21 +116,52 @@ def _file(path, expected=None):
     return digest, doc
 
 
-def catalog():
-    """Names and fingerprints only. No paths, settings, or script text in the browser."""
+def matching_starts(doc,steps,names):
+    """按脚本依赖匹配自有位置，不根据文件名、助战姓名或未使用的前排占位猜测。"""
+    import lineup
+    from planlib import project
+    cfg=_strategy(doc,{})
+    support=cfg['assistIdx']+1
+    if not cfg.get(f'servant_{support-1}_name'):return []
+    fixed=lineup.references(cfg)
+    lineup.fixed_slots(cfg,sorted(fixed))
+    needed={n:lineup.roster_id(names.get(cfg.get(f'servant_{n-1}_name'))) for n in fixed if n!=support}
+    if not needed or not all(needed.values()):return []
+    hits=[]
+    for step in steps:
+        slots=project(step,support)
+        if all(slots[n-1]['id']==sid for n,sid in needed.items()):
+            hits.append(step['start'])
+    return hits
+
+
+def catalog(steps=None):
+    """Names, fingerprints and matching stage numbers only. No paths, settings, or script text in the browser."""
     try:
         paths = sorted(_folder().iterdir(), key=lambda p: p.name.casefold())
     except (ValueError, OSError):
         return []
     files = []
+    names=None
+    if steps:
+        import runner
+        try:names=runner._names(deskcfg.layout())
+        except (OSError,ValueError,KeyError,TypeError):pass
     for p in paths:
         if not _name(p.name):
             continue
         try:
-            digest, _ = _file(p)
+            digest, doc = _file(p)
         except (ValueError, OSError):
             continue
-        files.append(dict(name=p.name, digest=digest))
+        item=dict(name=p.name,digest=digest)
+        if names:
+            try:
+                item['starts']=matching_starts(doc,steps,names)
+                item['support']=doc['assistIdx']+1
+            except (ValueError,RuntimeError,KeyError,TypeError,IndexError):
+                item['starts']=[]
+        files.append(item)
     return files
 
 

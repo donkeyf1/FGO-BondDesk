@@ -433,6 +433,217 @@ def _bd_ap_off(expected):
 CommandDispatcher.HANDLERS.update(bond_ap_off=_bd_ap_off)
 '''
 
+# Keep the previous adapter fingerprint valid. Older running companions use one battle at a time.
+PRE_CAP_EXTENSION=EXTENSION
+EXTENSION=EXTENSION.replace("for k,v in values.items()) and BattleSettingsAPI.get_settings()==before)",
+    "for k,v in values.items() if k.startswith('servant_')) and BattleSettingsAPI.get_settings()==before)")
+EXTENSION=EXTENSION.replace("def _bd_bind(token,expected,values):",
+    "def _bd_bind(token,expected,values,cap_column=None):").replace(
+    "or not isinstance(values,dict) or not values",
+    "or not isinstance(values,dict) or (not values and cap_column is None)").replace(
+    "        return {'success':_bd_change(page,token,values)}",r"""
+        if cap_column is not None:
+            columns=cap_column if type(cap_column) is list else [cap_column]
+            if (not 1<=len(columns)<=5 or any(type(c) is not int or not 1<=c<=5 for c in columns)
+                or len(set(columns))!=len(columns)
+                or getattr(CT,'SettingOn',False) or getattr(CT,'LongEffectOn',False)
+                or getattr(page,'_maa_battle_start',{}).get('status')=='scheduled'):
+                return {'success':False,'error':'invalid bond target or busy'}
+            # BBC numbers the five result columns without support. Only non-targets can be ignored.
+            others=''.join(str(i) for i in range(1,6) if i not in columns)
+            values=dict(values,fullFriendshipStop=1,ignoreFriendship=others)
+        return {'success':_bd_change(page,token,values)}""")
+EXTENSION+=r"""
+def _bd_cap_status():
+    return dict(_bd_roster_info(),capColumn=True)
+CommandDispatcher.HANDLERS.update(bond_slots_status=_bd_cap_status,bond_slots_bind=_bd_bind)
+"""
+
+
+PRE_EMBER_EXTENSION=EXTENSION
+# Delegate only a bounded red-frame gesture. BBC's full sell loop includes lower
+# rarities, has no maximum and can commit without the planner seeing the preview.
+EXTENSION+=r"""
+def _bd_ember_drag(count,kind,expected):
+    if (type(count) is not int or count<2 or count>21 or kind not in ('store','sell')
+            or globals().get('_bd_build')!='3.96' or not _bd_lock.acquire(False)):
+        return {'success':False,'error':'not available'}
+    owns=False
+    timer=None
+    try:
+        page=get_bb_page()
+        if (not page or _bd_session or page.stopping or page.device.running or not page.device.available
+                or not popup_event_queue.empty() or page.SS.get('server')!='CH' or expected!=_bd_digest(page.SS)):
+            return {'success':False,'error':'not ready'}
+        ensure_imports()
+        from expball import ExpBall,exist
+        from types import SimpleNamespace
+        dev=page.device
+        def abort(*args,**kw):
+            raise RuntimeError('no navigation')
+        eb=ExpBall.__new__(ExpBall)
+        eb.page=page
+        eb.lockLst=[]
+        eb.LVupLst=[]
+        eb.useNewType=SimpleNamespace(get=lambda:1)
+        eb.gotoMenu=eb.gotoShop=eb.gotoStore=abort
+        eb.argsInit()
+        if dev.running or page.stopping:return {'success':False,'error':'busy'}
+        dev.taskName='expball'
+        owns=True
+        dev.prepare()
+        timer=_bd_thread.Timer(10,lambda:dev.stop() if owns and dev.running else None)
+        timer.daemon=True
+        timer.start()
+        dev.updateScreen()
+        if not exist(eb.inStore if kind=='store' else eb.ljbh,eb.screen,dev):
+            return {'success':True,'drag':False,'detail':'page'}
+        eb.waitRedFrame('st' if kind=='store' else 'servant')
+        if not dev.running or not dev.holdPos:raise RuntimeError('no hold')
+        row,col=divmod(count-1,7)
+        end=(204+200*col,367+213*row)
+        dev.swipeAlong([(204,367),end],.05,.2,'locker',.28,12)
+        return {'success':True,'drag':True}
+    except Exception as exc:
+        return {'success':True,'drag':False,'detail':type(exc).__name__}
+    finally:
+        try:
+            if timer:timer.cancel()
+            if owns:page.device.stop()
+        finally:_bd_lock.release()
+CommandDispatcher.HANDLERS['bond_ember_drag']=_bd_ember_drag
+"""
+
+# Keep old running companions usable. New ones expose a closed set of failure codes only.
+PRE_RECOVERY_EXTENSION=EXTENSION
+EXTENSION+=r"""
+def _bd_checked_release(token,script):
+    with _bd_lock:
+        current=_bd_script if script else _bd_roster
+        if not isinstance(token,str) or len(token)!=32:return dict(success=False,reason='owner')
+        if current is None:
+            if token==(_bd_script_restored if script else _bd_last_restored):return dict(success=True)
+            return dict(success=False,reason='absent')
+        if token!=(current['token'] if script else current[1]):
+            return dict(success=False,reason='owner')
+        page=current['page'] if script else current[0]
+        if page is not get_bb_page():
+            return dict(success=False,reason='page')
+        if script and _bd_roster:
+            return dict(success=False,reason='nested')
+        if page.device.running or page.stopping or _bd_session or _bd_status.get('state')=='working':
+            return dict(success=False,reason='busy')
+        # A UI refresh can rebuild the settings dict after battle. Only adopt it on
+        # the original page, under the original token and with the complete patch intact.
+        if script:
+            if page.SS is not current['patch'] and _bd_script_equal(page.SS,current['expected']):
+                current['patch']=page.SS
+        elif (page.SS is not current[3] and _bd_script_equal(page.SS,dict(current[2],**current[4]))
+              and _bd_script_equal(current[3],dict(current[2],**current[4]))):
+            # Reuse the original patch for the existing conditional rollback.
+            page.SS=current[3]
+        changed=(page.SS is not (current['patch'] if script else current[3]) or
+                 (not _bd_script_equal(page.SS,current['expected']) if script else
+                  any(page.SS.get(k)!=v for k,v in current[4].items())))
+        try:
+            reply=dict(success=(_bd_script_revert if script else _bd_revert)(current))
+        except Exception:
+            return dict(success=False,reason='reset')
+        if not reply.get('success'):reply['reason']='changed' if changed else 'reset'
+        return reply
+
+CommandDispatcher.HANDLERS.update(bond_slots_release=lambda token:_bd_checked_release(token,False),
+                                  bond_script_release=lambda token:_bd_checked_release(token,True))
+"""
+
+PRE_EMBER_NAV_EXTENSION=EXTENSION
+# 3.96 的 ExpBall.sell 会连低星一起卖到列表结束。单独复用不提交卡片的入口和排列操作。
+EXTENSION+=r"""
+def _bd_ember_prepare(kind,action,expected):
+    if (kind not in ('sell','store') or action not in ('open','small')
+            or globals().get('_bd_build')!='3.96' or not _bd_lock.acquire(False)):
+        return {'success':False,'error':'not available'}
+    owns=False
+    timer=None
+    clicks=[]
+    try:
+        page=get_bb_page()
+        if (not page or _bd_session or page.stopping or page.device.running or not page.device.available
+                or not popup_event_queue.empty() or page.SS.get('server')!='CH' or expected!=_bd_digest(page.SS)):
+            return {'success':False,'error':'not ready'}
+        ensure_imports()
+        from expball import ExpBall,exist
+        from types import SimpleNamespace
+        dev=page.device
+        def abort(*args,**kw):
+            raise RuntimeError('blocked')
+        class PrepareOnly(ExpBall):
+            @property
+            def touch(self):
+                return guarded_touch
+        eb=PrepareOnly.__new__(PrepareOnly)
+        eb.page=page
+        eb.lockLst=[]
+        eb.LVupLst=[]
+        eb.useNewType=SimpleNamespace(get=lambda:1)
+        eb.gotoTerminal=eb.gotoDraw=eb.draw=eb.sell=eb.makeBall=eb.levelupServant=abort
+        eb.argsInit()
+        listing=eb.ljbh if kind=='sell' else eb.inStore
+        entry=eb.ljbhfm if kind=='sell' else eb.ljbg
+        def sees(t):
+            return bool(exist(t,eb.screen,dev))
+        def guarded_touch(point,*args,**kw):
+            if (not dev.running or page.stopping or expected!=_bd_digest(page.SS)
+                    or not popup_event_queue.empty() or len(clicks)>=5):
+                abort()
+            # 只允许进入列表和缩小，不允许自动返回终端、选择卡片或提交。
+            if action=='small':
+                if point is not eb.Tgrid or len(clicks)>=2 or not sees(listing):abort()
+                step='grid'
+            elif point is eb.Tmenu and not clicks and sees(eb.menu):
+                step='menu'
+            elif point is (eb.Tshop if kind=='sell' else eb.Tbiandui) and sees(eb.shop):
+                step='category'
+            elif ((kind=='sell' and kw.get('noTransform') is True) or
+                  (kind=='store' and point is eb.Tljbg)) and sees(entry):
+                step='entry'
+            else:abort()
+            if step!='grid' and step in clicks:abort()
+            clicks.append(step)
+            return dev.touch(point,*args,**kw)
+        if dev.running or page.stopping:return {'success':False,'error':'busy'}
+        dev.taskName='Expball'
+        owns=True
+        dev.prepare()
+        timer=_bd_thread.Timer(11,lambda:dev.stop() if owns and dev.running else None)
+        timer.daemon=True
+        timer.start()
+        dev.updateScreen()
+        if action=='small':
+            if not sees(listing):abort()
+            eb.setGrid(eb.gridsmall,1)
+        elif not sees(listing):
+            if not sees(eb.menu) or sees(eb.boxfull):abort()
+            if kind=='sell':eb.gotoShop()
+            else:eb.gotoStore()
+        dev.updateScreen()
+        return dict(success=True,ready=sees(listing) and (action=='open' or sees(eb.gridsmall)),steps=clicks)
+    except Exception as exc:
+        return dict(success=True,ready=False,steps=clicks,detail=type(exc).__name__)
+    finally:
+        try:
+            if timer:
+                timer.cancel()
+                if timer.is_alive():timer.join(2)
+            if owns:page.device.stop()
+        finally:_bd_lock.release()
+CommandDispatcher.HANDLERS['bond_ember_prepare']=_bd_ember_prepare
+"""
+
+import bbc_embers,bbc_training
+PRE_NATIVE_EXTENSION=EXTENSION
+EXTENSION+=bbc_training.EXTENSION+bbc_embers.EXTENSION
+
 def resolve(maa):
     src=maa/'BBchannel/dist/BBchannel64'
     if not (src/'BBchannel.exe').is_file():
@@ -483,7 +694,7 @@ def prepare(maa=None,base=None):
 def compatible(layout,s):
     exe,version,_,_=resolve(layout)
     # The server may come from a newer verified kit used with the same BBC.
-    return (s.get('adapter') in {fingerprint(layout,exe,sha,ext) for sha in SERVERS for ext in (EXTENSION,PRE_AP_EXTENSION,TIMED_EXTENSION,TEAM_EXTENSION,LEGACY_EXTENSION)}
+    return (s.get('adapter') in {fingerprint(layout,exe,sha,ext) for sha in SERVERS for ext in (EXTENSION,PRE_NATIVE_EXTENSION,PRE_EMBER_NAV_EXTENSION,PRE_RECOVERY_EXTENSION,PRE_EMBER_EXTENSION,PRE_CAP_EXTENSION,PRE_AP_EXTENSION,TIMED_EXTENSION,TEAM_EXTENSION,LEGACY_EXTENSION)}
             and s.get('bbcVersion')==version and all(s.get(k) is True for k in
             ('devicesApi','continueBond','supportApi','settingsApi')))
 

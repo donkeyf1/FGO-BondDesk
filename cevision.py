@@ -5,8 +5,10 @@
 """
 import json
 import re
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
 import cv2
 import frameio
@@ -23,7 +25,9 @@ _ROWS = (381, 530)
 _NCC = cv2.TM_CCOEFF_NORMED
 
 
-def _screen(data):
+def _screen(data: bytes | np.ndarray):
+    if isinstance(data, np.ndarray):
+        return data if data.dtype == np.uint8 and data.shape == (720, 1280, 3) else None
     if not data:
         return None
     im = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
@@ -92,7 +96,32 @@ def _strips(root, planner, width):
     return entries
 
 
+_BANNER_LIMIT = 128
+_banner_hits = OrderedDict()
+_banner_lock = Lock()
+
+
 def _banner(patch, width):
+    # 只复用同一图库、同一裁切的完整像素匹配。空栏、冲突和满破仍逐帧核对。
+    if patch.dtype != np.uint8 or patch.nbytes > 32768:
+        return _match_banner(patch, width)
+    key = (Path(PLANNER), Path(MAA), width, patch.shape, patch.tobytes())
+    with _banner_lock:
+        hit = _banner_hits.get(key)
+        if hit is not None:
+            _banner_hits.move_to_end(key)
+            return dict(hit)
+    result = _match_banner(patch, width)
+    if result:
+        with _banner_lock:
+            _banner_hits[key] = tuple(result.items())
+            _banner_hits.move_to_end(key)
+            if len(_banner_hits) > _BANNER_LIMIT:
+                _banner_hits.popitem(last=False)
+    return result
+
+
+def _match_banner(patch, width):
     x, y = (40, 55) if width == 188 else (6, 56)
     match = _identify(patch, width, x, y, 4)
     if match:
@@ -199,7 +228,7 @@ def click_y(hit, remove=False):
     return hit.get('remove_y', hit['y']+65) if remove else hit['y']
 
 
-def scan_ce(data: bytes) -> list[dict]:
+def scan_ce(data: bytes | np.ndarray) -> list[dict]:
     """列出当前首屏匹配到的礼装。available 只表示卡面可见且无装备标识。"""
     frame = _screen(data)
     if not _list_page(frame):
@@ -306,7 +335,7 @@ def first_choice(data, name, mode):
     top=min(h['y'] for h in hits)
     return min((h for h in hits if h['y']<=top+10),key=lambda h:h['x'])
 
-def find_ce(data: bytes, name: str) -> list[dict]:
+def find_ce(data: bytes | np.ndarray, name: str) -> list[dict]:
     """按姓名精确查找，含“· 满破”后缀的请求会要求四星齐全。"""
     bare = re.sub(r"\s*·\s*满破\s*$", "", name.strip())
     frame=_screen(data)
@@ -321,7 +350,7 @@ def find_ce(data: bytes, name: str) -> list[dict]:
             and (bare == name.strip() or hit["mlb"] is True)]
 
 
-def preview_ce(data: bytes) -> dict:
+def preview_ce(data: bytes | np.ndarray) -> dict:
     """确认点击后左上卡片下方的小图。不能核验时返回 recognized=False。"""
     frame = _screen(data)
     if _list_page(frame):
@@ -472,7 +501,7 @@ def _inspect_card(card, slot):
     return result
 
 
-def inspect_ce(data: bytes, slot: int) -> dict:
+def inspect_ce(data: bytes | np.ndarray, slot: int) -> dict:
     """核验队伍栏当前显示礼装，slot 从 1 起。调用方需先确认处于队伍页。"""
     if slot not in range(1, 7):
         raise ValueError("位置须为 1 到 6")
@@ -496,7 +525,7 @@ def _grand_dialog(frame):
     return True
 
 
-def inspect_grand(data: bytes) -> dict:
+def inspect_grand(data: bytes | np.ndarray) -> dict:
     """冠位从者的三栏弹窗，只读左侧通常礼装与右侧报酬提升礼装，跳过牵绊礼装。"""
     frame = _screen(data)
     dialog = _grand_dialog(frame)

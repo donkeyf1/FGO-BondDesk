@@ -29,11 +29,77 @@ RAW=struct.pack('<4I',1280,720,1,0)+cv2.cvtColor(IMAGE,cv2.COLOR_BGR2RGBA).tobyt
 STATUS=dict(ready=True,device_available=True,device_running=False,popup_queue_size=0)
 LIVE=dict(snapshot=dict(kind='Android',serial=IP),operate=dict(kind='ADB',serial=ALIAS))
 
+class LocalReads(TestCase):
+    def setUp(self):
+        self.reader=io.LocalReader()
+        # 打包后的用例在 PYZ 内，__file__ 无实体。使用临时占位文件，命令均由 Mock 接管。
+        self.adb=Path(self.enterContext(TemporaryDirectory())).resolve()/'adb.exe'
+        self.adb.touch()
+        self.boot=b'842eb5a1-ffff-ffff-ffff-ffffffffffff\n'
+        self.exe=self.enterContext(patch.object(io,'adb_read',return_value=self.boot))
+        self.local=self.enterContext(patch.object(io,'_local_read',side_effect=[self.boot,RAW,PNG]))
+        self.enterContext(patch.dict(io.os.environ,{},clear=True))
+
+    def test_same_instance_and_read_only_commands(self):
+        self.assertIsNone(self.reader.read(self.adb,IP,('shell','input','tap',1,2)))
+        self.local.assert_not_called()
+        self.assertIs(self.reader.read(self.adb,IP,io.COMMANDS['RAW']),RAW)
+        self.assertIsNone(self.reader.read(self.adb,TWO,io.COMMANDS['PNG']))
+        self.assertIs(self.reader.read(self.adb,IP,io.COMMANDS['PNG']),PNG)
+        self.assertEqual(self.local.call_count,3)
+        self.exe.assert_called_once()
+
+    def test_mismatch_or_custom_service_never_uses_direct_frames(self):
+        self.exe.return_value=b'642eb5a1-ffff-ffff-ffff-ffffffffffff'
+        self.assertIsNone(self.reader.read(self.adb,IP,io.FOCUS))
+        self.assertIsNone(self.reader.read(self.adb,IP,io.COMMANDS['RAW']))
+        self.local.assert_called_once()
+        with patch.dict(io.os.environ,{'ANDROID_ADB_SERVER_PORT':'5038'}):
+            self.assertIsNone(io.LocalReader().read(self.adb,IP,io.FOCUS))
+        self.assertIsNone(io.LocalReader().read(self.adb,'10.0.0.1:5555',io.FOCUS))
+        self.local.assert_called_once()
+
+    def test_read_interruption_falls_back_and_does_not_retry_direct(self):
+        d=device.Device(Mock(),lambda:False)
+        self.local.side_effect=[self.boot,TimeoutError()]
+        self.exe.side_effect=[PNG,self.boot,PNG,PNG]
+        self.assertIs(d._screen_data(self.adb,IP,io.COMMANDS['PNG']),PNG)
+        self.local.assert_not_called()
+        d.batch_formation=True
+        for _ in range(2):
+            self.assertIs(d._screen_data(self.adb,IP,io.COMMANDS['PNG']),PNG)
+        self.assertEqual(self.local.call_count,2)
+        self.assertEqual(self.exe.call_count,4)
+
+
 class Frames(TestCase):
     def setUp(self):
         stub=patch.object(io.time,'sleep')
         stub.start()
         self.addCleanup(stub.stop)
+
+    def test_picks_measured_fast_route_without_extra_reads(self):
+        read=Mock(side_effect=[PNG,RAW,RAW])
+        grab=io.Capture(read)
+        with patch.object(io.time,'perf_counter',side_effect=[0,.65,1,1.35,2,2.38]):
+            grab.get()
+            grab.get(peek=True)
+            encoded,image=grab.get()
+        self.assertEqual([c.args for c in read.call_args_list],[io.COMMANDS[k] for k in ('PNG','RAW','RAW')])
+        self.assertTrue(np.array_equal(io.decode(encoded),IMAGE))
+        self.assertTrue(np.array_equal(image,IMAGE))
+
+    def test_raw_latency_and_failure_do_not_force_fast_path(self):
+        read=Mock(side_effect=[PNG,RAW,PNG,b'',PNG,PNG])
+        grab=io.Capture(read)
+        with patch.object(io.time,'perf_counter',side_effect=[0,.2,1,1.4,2,2.24]):
+            grab.get()
+            grab.get(peek=True)
+            self.assertEqual(grab.get()[0],PNG)
+        self.assertEqual(grab.get(peek=True)[0],PNG)
+        self.assertFalse(grab.fast)
+        self.assertEqual(grab.get()[0],PNG)
+        self.assertEqual(grab.preferred,'PNG')
 
     def test_empty_then_png(self):
         read=Mock(side_effect=[b'',PNG])

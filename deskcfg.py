@@ -9,7 +9,7 @@ WEB=ROOT/'web'
 USER=Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'AppData/Local')))/'BondDesk'
 STATE=USER/'records'
 SETTINGS=USER/'preferences.json'
-VERSION='1.0.3'
+VERSION='1.1.1-beta'
 mutex=threading.Lock()
 def load():
     if SETTINGS.exists():
@@ -226,7 +226,7 @@ def focused(s):
         return any('mCurrentFocus=' in l and 'com.bilibili.fatego/' in l for l in lines)
     except Exception:return False
 
-def discover(probe=False):
+def discover(probe=False,allow_exit=False):
     global auto_path
     tools=mumu_tools()
     if not valid('adb',path('adb')) and tools:auto_path=tools[0][0]
@@ -251,11 +251,19 @@ def discover(probe=False):
         return dict(serial='',note='BBC 已打开，设备还未就绪。请等待或在第一个标签页连接设备。')
     s=devs.pick(focused,live)
     if not s:return dict(serial='',note='无法唯一确定实例，请在 BBC 第一标签页选择设备并将国服 FGO 切到前台。')
-    if not focused(devs.transport(s)):return dict(serial='',note='请在对应实例中将国服 FGO 切到前台。')
+    if not focused(devs.transport(s)):
+        if allow_exit and live:
+            import relaunch
+            class Query:
+                def run(self,*args):return _run([path('adb'),'-s',devs.transport(s),*args]).encode()
+                def cancelled(self):return False
+            if relaunch.missing(Query()):
+                return dict(serial=s,note='BBC 设备已核对，启动后将恢复已退出的国服游戏。')
+        return dict(serial='',note='请在对应实例中将国服 FGO 切到前台。')
     return dict(serial=s,note='已核对 BBC 截图、操作设备与 FGO 前台。' if live else '已找到前台游戏，请启动 BBC 助战版。')
 
-def detect():
-    try:return discover(True)
+def detect(allow_exit=False):
+    try:return discover(True,True) if allow_exit else discover(True)
     except RuntimeError as e:return dict(serial='',note=str(e))
     except Exception:return dict(serial='',note='无法自动确认设备，请检查模拟器状态。')
 

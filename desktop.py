@@ -14,9 +14,11 @@ ADDR=switch.HOST
 PORT=18673
 PATH=switch.ROUTE
 SESSION=cfg.USER/'local.session'
+WINDOW_GRACE=1.5  # 刷新时新文档会重新登记。
+WINDOW_TTL=180
 TYPES={'.png':'image/png','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8',
        '.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.txt':'text/plain; charset=utf-8'}
-STATIC=set('index.html app.js app-update.js catalog.js engine.js data-update.js quest-index.js quest-classes.js quests.js portrait-data.js style.css actions.js rotation.css app.svg desk.css bootstrap.js diagnostics.js advanced.js advanced.css bond-ce-names.js rewards.css embers.js embers.css'.split())
+STATIC=set('index.html custom-teams.js custom-teams.css items/bond-back.png items/filter-all.svg app.js app-update.js catalog.js engine.js data-update.js quest-index.js quest-classes.js quests.js portrait-data.js style.css actions.js rotation.css app.svg desk.css bootstrap.js diagnostics.js advanced.js advanced.css bond-ce-names.js rewards.css shelf.js shelf.css shelf-data.js embers.js embers.css'.split())
 class Gateway(BaseHTTPRequestHandler):
     def log_message(self,*a):pass
     def setup(self):
@@ -40,7 +42,7 @@ class Gateway(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed():return self.reply(403)
         name='index.html' if self.path=='/' else self.path[1:]
-        if name not in STATIC and not re.fullmatch(r'(portraits/(svt|ce)|class-icons/class)-[0-9]{1,15}\.png',name):
+        if name not in STATIC and not re.fullmatch(r'(portraits/(svt|ce)|class-icons/class|items/(item|filter))-[0-9]{1,15}\.png',name):
             return self.reply(404)
         p=cfg.WEB/name
         if not p.is_file() or not p.resolve().is_relative_to(cfg.WEB.resolve()):return self.reply(404)
@@ -62,12 +64,21 @@ class Gateway(BaseHTTPRequestHandler):
             data=json.loads(self.rfile.read(length).decode('utf8'))
             require(isinstance(data,dict),'不支持此请求。')
             op=data.get('op')
+            if op in ('window-open','window-close'):
+                if not self.server.window_event(data.get('window'),op=='window-open'):
+                    return self.reply(410,dict(closed=True))
+                return self.reply(200,dict(ok=True))
             if op=='handover':
                 if not self.server.retire(data.get('version')):return self.reply(409,dict(error=switch.BUSY))
                 try:return self.reply(200,dict(closing=True))
                 finally:self.server.stopped.set()
             if op=='handover-status':
+                if self.server.close_at is not None:
+                    return self.reply(200,dict(idle=False,closing=True))
                 return self.reply(200,dict(idle=self.server.idle()))
+            if self.server.closing and op in ('instance','version'):
+                # 刚关窗就重开时，允许新实例核实身份并等待端口释放。
+                return self.reply(200,data.get('challenge') if op=='instance' else dict(version=cfg.VERSION,handover=1))
             if not self.server.enter():return self.reply(410,dict(closed=True))
             try:
                 res=self.server.jobs.api(data)
@@ -89,6 +100,10 @@ class App(ThreadingHTTPServer):
         self.gate=threading.RLock()
         self.retiring=False
         self.calls=0
+        self.windows={}
+        self.departed={}
+        self.close_at=None
+        self.closing=False
         self.previous=None
         self.token=secrets.token_hex(32)
         super().__init__((ADDR,port),Gateway)
@@ -100,6 +115,26 @@ class App(ThreadingHTTPServer):
             return True
     def leave(self):
         with self.gate:self.calls-=1
+    def window_event(self,page,opened):
+        require(isinstance(page,str) and re.fullmatch('[a-f0-9]{32}',page),'窗口标识无效。')
+        with self.gate:
+            if self.retiring:return False
+            now=time.monotonic()
+            self.departed={k:t for k,t in self.departed.items() if now-t<WINDOW_TTL}
+            if opened:
+                # pagehide 的 keepalive 有可能先于最后一次心跳到达。
+                if page in self.departed:
+                    if not self.windows and self.close_at is None:self.close_at=now+WINDOW_GRACE
+                    return True
+                self.windows[page]=now
+                self.close_at=None
+                self.jobs.last=now
+            else:
+                self.departed[page]=now
+                if self.windows.pop(page,None) is not None:
+                    self.windows={k:t for k,t in self.windows.items() if now-t<WINDOW_TTL}
+                    if not self.windows:self.close_at=now+WINDOW_GRACE
+            return True
     def idle(self):
         with self.gate:
             return not self.retiring and not self.calls and not self.jobs.working()
@@ -111,7 +146,13 @@ class App(ThreadingHTTPServer):
             return True
     def alive(self):
         with self.gate:
+            if self.closing:return self.jobs.finishing()
             if self.retiring:return not self.stopped.is_set()
+            if self.close_at is not None:
+                if time.monotonic()<self.close_at:return True
+                self.retiring=self.closing=True
+                self.jobs.request_exit()
+                return self.jobs.finishing()
             if self.calls or self.jobs.in_use():return True
             self.retiring=True
             return False
@@ -147,6 +188,13 @@ def acquire(port,session):
     try:
         peer=switch.Peer(port,session)
         busy=peer.busy()
+        if peer.closing:
+            # 关闭尚在刷新宽限期内，先等旧窗口重新登记或自行退出。
+            deadline=time.monotonic()+WINDOW_GRACE+.5
+            while peer.closing and time.monotonic()<deadline:
+                time.sleep(.12)
+                busy=peer.busy()
+            if peer.closing:return bind_after_switch(port,peer.token)
     except (OSError,ValueError,RuntimeError,http.client.HTTPException):
         # 正好遇到旧后台自行退出时，直接重新尝试绑定。未知监听者绝不结束。
         try:return App(port)
@@ -181,10 +229,12 @@ def run():
         temp.write_text(app.token,'ascii')
         temp.replace(SESSION)
         try:
+            app.jobs.display.restore()
             present(app.token)
             app.timeout=.3
             while app.alive():app.handle_request()
         finally:
+            app.jobs.display.shutdown()
             if SESSION.exists() and SESSION.read_text('ascii')==app.token:SESSION.unlink()
 
 def selfcheck():
@@ -195,6 +245,8 @@ def selfcheck():
         info=cfg.status(scan=False)
         assert not info['comm'] and not info['ocr'] and not any(x['ok'] for x in info['items'].values())
     assert all((cfg.WEB/f).is_file() for f in STATIC)
+    import widget_window, widget_render
+    assert all(widget_render.render({'phase':name}).mode=='RGBA' for name in widget_render._STATES)
     assert len(cevision._gallery(cfg.WEB,119))>1 and {'confirm','edit','sv','ce','reward','dialog','arrange'}<=device.anchors().keys()
     # 安装包也要验证无截图时的恢复路径，使用合成像素，不执行 adb。
     import frameio,struct
@@ -214,7 +266,15 @@ def selfcheck():
     assert all(t.shape==(48,48,3) for t in cardlayout.icons().values())
     import components,emulators,bbc_assist
     assert emulators.serial('localhost:7555')=='127.0.0.1:7555' and components.TAG and bbc_assist.CURRENT
-    assert 'export-check' in (cfg.WEB/'index.html').read_text('utf-8')
+    page=(cfg.WEB/'index.html').read_text('utf-8')
+    assert 'export-check' in page and cfg.VERSION in page and 'id="paper-source"' in page
+    assert 'window-close' in (cfg.WEB/'bootstrap.js').read_text('utf8')
+    # 直接从已打包模块验证调度、站位推算和结算，无需运行任何设备。
+    import formation, runstate, settlement, watch
+    assert watch.Evidence is settlement.Evidence
+    assert runstate.segment(dict(steps=[dict(start=1,end=9)], feeds=[dict(afterRun=4)]),1,9)[1]==4
+    assert formation.position_plan(['1','2','S','4','5','6'], ['1','4','S','2','5','6'],
+                                   [2,4,5,6],3)==([(4,2)],[])
     assert 'quest' not in navigation.REF
     assert {'recoverHeader','apClose','apCancel','apDecide','apRow','apGold','apSilver',
             'apAmountHeader','apAmountCancel','apAmountDecide','fruit_copper','fruit_blue','fruit_gold','fruit_silver','fruit_stone','friendTitle','friendEnd','friendApply','expHeading','bondMessage','resultTitle'}<=navigation.REF.keys()
@@ -241,6 +301,14 @@ def selfcheck():
                          'Content-Type':'application/json','X-Plan-Key':app.token})
             r=conn.getresponse()
             assert r.status==200 and json.loads(r.read())=={'idle':True}
+            for op in ('window-open','window-close'):
+                conn.request('POST',PATH,json.dumps(dict(op=op,window='a'*32)),
+                             {'Origin':'http://'+app.host,'Content-Type':'application/json','X-Plan-Key':app.token})
+                r=conn.getresponse()
+                assert r.status==200 and json.loads(r.read())['ok']
+            assert app.close_at and app.alive()
+            app.close_at=time.monotonic()-1
+            assert not app.alive() and app.jobs.stop.is_set() and not app.enter()
             conn.close()
         except (OSError,http.client.HTTPException) as exc:
             raise ConnectionError('loopback') from exc

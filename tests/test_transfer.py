@@ -9,6 +9,28 @@ X,Y='甲卡'+r.MLB,'乙卡'+r.MLB
 
 
 class Transfers(unittest.TestCase):
+    @patch('cevision.transfer_dialog',return_value=True)
+    @patch('lantern.read')
+    def test_ascension_both_directions(self,ocr,dialog):
+        a=np.full((720,1280,3),255,dtype=np.uint8)
+        ids=['4000100','@support','800100','303000','202000','900100']
+        names={'Ｕ－奥尔加玛丽':'4000100','帕尔瓦蒂':'303000','伊什塔尔':'202000'}
+        alt='奥尔加玛丽·阿尼姆斯菲亚'
+        for src,dst,left,right in [(4,1,'帕尔瓦蒂',alt),(1,5,alt,'伊什塔尔')]:
+            def expected(mapping):
+                return t.parties(mapping,ids,(src,'ce'),(dst,'grand'),2)
+            pair=expected(names)
+            lines=['装备概念礼装的变更','现在装备中的从者',left,'变更后装备的从者',right,'是否进行所装备的概念礼装的变更？']
+            ocr.return_value=[(x,.993) for x in lines]
+            self.assertTrue(t.matches(a,pair))
+            self.assertFalse(t.matches(a,pair[::-1]))
+            self.assertFalse(t.matches(a,expected({**names,alt:'777'})))
+            index=lines.index(alt)
+            ocr.return_value[index]=(alt,.6)
+            self.assertFalse(t.matches(a,pair))
+            ocr.return_value[index]=('奥尔加玛丽',.999)
+            self.assertFalse(t.matches(a,pair))
+
     def test_candidate(self):
         start,goal={A:X,B:''},{A:'',B:X}
         self.assertEqual(t.candidate(start,goal,3,set()),(A,B))

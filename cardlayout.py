@@ -26,6 +26,18 @@ def size(image):
 
 
 def prepare(dev, frame):
+    try:
+        return _prepare(dev,frame)
+    except RuntimeError as exc:
+        if '尺寸' not in str(exc) or not isinstance(getattr(dev,'ds_quest',None),dict):raise
+        import ds_recovery as ds
+        if not ds.fallback(dev,dev.snap()[1],'卡片尺寸'):raise
+        fresh=dev.snap()
+        if fresh[2]!=frame[2] or not size(fresh[1]):raise
+        return _prepare(dev,fresh)
+
+
+def _prepare(dev, frame):
     """仅在确认是同一个列表且 BBC 空闲时切换。切换后的截图用于选卡。"""
     kind = frame[2]
     want = TARGET[kind]

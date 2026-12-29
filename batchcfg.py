@@ -57,7 +57,8 @@ def options(bundle,row,cfg):
     selected=bundle.get('_fixed')
     if selected is None and bundle.get('_auto_slots'):
         selected=sorted(lineup.references(cfg))
-    return dict(_fixed=selected,_front_bonus=bundle.get('_front_bonus',False),_switch=bool(bundle.get('_bindings')),
+    return dict(_fixed=selected,_strict_slots=bundle.get('_strict_slots',False),
+                _front_bonus=bundle.get('_front_bonus',False),_switch=bool(bundle.get('_bindings')),
                 _allow_items=bundle.get('_allow_items',False))
 
 

@@ -1,6 +1,10 @@
 """按导出的羁绊规划核验或调整确认页的队伍，不负责关卡导航与出击。"""
 from copy import deepcopy
-from enum import Enum
+from formation import FormationIO, FormationTask, position_plan, resolve as _resolve
+from formation_cards import (
+    Conflict, Pending, PLACEHOLDERS, REMOVE, apply_equipment, desired_cards,
+    keep_cards, label, require_clear, sequence,
+)
 from functools import lru_cache
 import json
 import time
@@ -14,33 +18,10 @@ import components
 import cevision as ce
 import vision
 import paladin
-from device import CENTERS, HOME, Device, faces, require, roster, scroll_thumb
+from device import CENTERS, HOME, Device, faces, require, roster
 from planlib import project
 
 MLB = ' · 满破'
-
-
-def label(key):
-    return f'{key[0]} 号位' + ('报酬提升礼装' if key[1] == 'grand' else '通常礼装')
-
-
-class Pending(Enum):
-    REMOVE='无法核验的原礼装'
-    def __str__(self):return self.value
-
-
-REMOVE=Pending.REMOVE
-
-
-class Conflict(str):
-    pass
-
-
-def require_clear(cards):
-    for key,value in cards.items():
-        require(value is not REMOVE,f'{label(key)}仍无法核验，未确认编队。')
-        require(not isinstance(value,Conflict),f'{label(key)}仍有感叹号，请检查礼装重复或关卡限制。')
-        require(not isinstance(value,ce.ExistingCard),f'{label(key)}仍为无法核实名称的原卡，未完成更换。')
 
 
 def read_card(info,art=None):
@@ -74,22 +55,21 @@ def _names(root):
     return ans
 
 
-PLACEHOLDERS={'其它'+s+'星' for s in '一二三四五'}
-
-
-def keep_cards(current,slots):
-    """星级占位没有可供搜索的卡名。仅保留该栏已有且无冲突的卡片。"""
-    if not slots:return current
-    for key,value in list(current.items()):
-        n,k=key
-        wanted=slots[n-1].get(k)
-        if k!='ce' or wanted not in PLACEHOLDERS:continue
-        require(bool(value) and not isinstance(value,Conflict),
-                f'第 {n} 位「{wanted}」仅指定星级，请先手动装备所需的通常礼装并排除冲突。')
-        require(not any(value in (s.get('ce'),s.get('grand')) for s in slots),
-                f'第 {n} 位要保留的原礼装也是其他栏的目标，请先调整占位礼装。')
-        current[key]=wanted
-    return current
+@lru_cache(maxsize=2)
+def _equipment_keys(root):
+    """自动换装仅用满破卡。共享系列限一个，普通低星卡在编成阶段按库存计数。"""
+    data=(root/'catalog.js').read_text(encoding='utf-8-sig').split('=',1)[1].lstrip()
+    cards=json.JSONDecoder().raw_decode(data)[0]['ces']
+    shared={c['identity'] for c in cards if c.get('identity',c['id'])!=c['id']}
+    keys={}
+    for card in cards:
+        name=card['name']+MLB
+        family=card.get('identity',card['id'])
+        if family in shared:
+            keys[name]=family
+        elif (card.get('rarity') or (5 if card.get('cost')==12 else 4))<5:
+            keys[name]=None
+    return keys
 
 
 def targets(step, config):
@@ -126,7 +106,7 @@ def targets(step, config):
             raise RuntimeError(f'BBC 第 {i+1} 位未填写。请填写固定从者，或启用自定义固定站位并取消勾选该位。')
         require(isinstance(name, str) and name in names,
                 f'BBC 第 {i+1} 位未指定可核验的正式从者名称，请检查脚本。')
-        locked[i] = names[name]
+        locked[i] = lineup.roster_id(names[name])
     used = config.get('usedServant') or []
     require(selected is not None or isinstance(used, (tuple, list)) and all(type(i) is int and i in locked for i in used),
             'BBC 操作序列引用了未固定或无法确认的出战角色。')
@@ -148,7 +128,7 @@ def targets(step, config):
         require({s['id'] for s in step['slots'][:3]}=={s['id'] for s in result[:3]},
                 '本次按前排加成计算，BBC 脚本会改变前后排成员。请在编成中锁定与脚本相同的前排后重新计算。')
     known = {n + MLB for n, _, _ in ce._gallery(ce.PLANNER, 119)}
-    owned = []
+    owned = {}
     for i, s in enumerate(result):
         for k in ('ce', 'grand'):
             value = s[k]
@@ -156,8 +136,11 @@ def targets(step, config):
             if value:
                 require(value in known, f'第 {i+1} 位礼装「{value}」缺少满破标记或识别模板。')
                 if i != index:
-                    owned.append(value)
-    require(len(owned) == len(set(owned)), '自有礼装同名重复，无法唯一核验。')
+                    key=_equipment_keys(ce.PLANNER).get(value,value)
+                    if key is None:continue
+                    if key in owned:
+                        raise RuntimeError(f'自有礼装重复占用，{owned[key]}与{label((i+1,k))}不能同时使用「{value}」或其互斥版本。')
+                    owned[key]=label((i+1,k))
     if selected is not None:
         lineup.bbc_changes(result,config,names)
     return result, locked, index + 1
@@ -167,6 +150,14 @@ def sync_names(step,config,slots=None):
     if step.get('_fixed') is None:return {}
     if slots is None:slots=targets(step,config)[0]
     return lineup.bbc_changes(slots,config,_names(ce.MAA))
+
+
+def verify_positions(requested,actual,support):
+    expected=next((i for i,s in enumerate(requested,1) if s.get('name')=='助战'),None)
+    require(expected==support,f'自定义助战在第 {expected} 位，BBC 在第 {support} 位，请统一位置。')
+    for i,(a,b) in enumerate(zip(requested,actual),1):
+        if a.get('id')!=b.get('id'):
+            raise RuntimeError(f'第 {i} 位指定「{a.get("name")}」，BBC 会调为「{b.get("name")}」。请更换脚本或调整自定义队伍。')
 
 
 def validate_range(bundle,cfg,first,last):
@@ -180,6 +171,8 @@ def validate_range(bundle,cfg,first,last):
             active=batchcfg.active(bundle,row,cfg,cache)
             step=dict(row,_own_only=bundle['_own_only'],_forms_ok=True,**batchcfg.options(bundle,row,active))
             slots,locked,support=targets(step,active)
+            if bundle.get('_strict_slots'):
+                verify_positions(row['slots'],slots,support)
             binding=bundle.get('_bindings',{}).get(row['start'])
             prev=frozen.setdefault(binding,locked)
             for i,sid in locked.items():
@@ -196,39 +189,6 @@ def validate_range(bundle,cfg,first,last):
     require(len({item['support'] for item in preview})<=1,'所选脚本的助战站位不一致。请在 BBC 统一助战位置和对应技能顺序，或分段执行。')
     bundle['_preview']=preview
     return preview[0]['locked'],sync
-
-
-def _resolve(slots, locked, support, ids, *,switch=False):
-    """保持规划及脚本的站位，不在后台重排前后排或礼装。"""
-    for i,sid in locked.items():
-        require((switch and i!=support-1) or ids[i]==sid,
-                f'游戏内第 {i+1} 位与 BBC 当前固定角色不符，已停止。')
-    planned=[s['id'] for s in slots]
-    planned[support-1]=ids[support-1]
-    return planned
-
-
-def position_plan(ids,target,mutable,support):
-    """先把队内已有从者归位（含循环交换），再从列表换入缺少的从者。站位从 1 开始。"""
-    free=sorted(set(mutable))
-    require(len(ids)==len(target)==6 and support in range(1,7) and support not in free
-            and all(n in range(1,7) for n in free)
-            and all(ids[i]==target[i] for i in range(6) if i+1 not in free),
-            '调位会改变助战或受保护的站位，未操作。')
-    for row in (ids,target):
-        own=row[:support-1]+row[support:]
-        require(all(own) and len(set(own))==5,'调位需要五位可唯一核实的自有从者。')
-    cur=list(ids)
-    swaps=[]
-    for dst in free:
-        sid=target[dst-1]
-        if cur[dst-1]==sid:continue
-        src=next((n for n in free if cur[n-1]==sid),None)
-        if src is None:continue
-        swaps.append((src,dst))
-        cur[src-1],cur[dst-1]=cur[dst-1],cur[src-1]
-    changes=[(n,target[n-1]) for n in reversed(free) if cur[n-1]!=target[n-1]]
-    return swaps,changes
 
 
 def _crowns(a):
@@ -320,15 +280,27 @@ def _read_phases(frames, crowns, support, expected):
     return result
 
 
+def _equip_crowns(dev,a):
+    # 普通关卡也保留冠位卡框。仅在本次编队亲自打开过普通选择页后沿用单栏模式。
+    return set() if getattr(dev,'single_ce_quest',False) is True else _crowns(a)
+
+
 def dialog_cards(dev,frame,ids,slots,crowns):
-    """确认页的轮播不完整时，逐个打开自有冠位三栏，只点取消返回。"""
+    """从确认页打开自有冠位礼装栏，读取两张可配礼装，取消后返回新帧。"""
     require(dev.own_only and frame[2]=='confirm' and dev.inspect_dialogs,'当前模式不能打开礼装栏。')
     support=dev.support
     require(roster(frame[1],support,True)==ids,'从者已变化，未打开礼装弹窗。')
     result={}
     for n in sorted(crowns-{support}):
-        dev.log(f'第 {n} 位改用三栏弹窗核对通常与报酬提升礼装。')
-        dialog=dev.act(frame,(CENTERS[n-1],475),('dialog',),delay=.85)
+        dev.log(f'第 {n} 位打开礼装栏，核对本关是通常列表还是冠位三栏。')
+        dialog=dev.act(frame,(CENTERS[n-1],475),('dialog','ce'),delay=.85)
+        if dialog[2]=='ce':
+            frame=dev.act(dialog,(87,40),('confirm',),delay=1)
+            require(not result and roster(frame[1],support,True)==ids and _crowns(frame[1])==crowns,
+                    '普通礼装列表返回时队伍或栏位类型改变，未继续。')
+            dev.single_ce_quest=True
+            dev.log('当前副本的冠位从者仅开放通常礼装，已从列表返回，本次编队按单栏核对。')
+            return read_cards(dev,frame,ids,slots)
         pair=ce.inspect_grand(dialog[0])
         require(pair['dialog'],f'第 {n} 位未确认三栏礼装弹窗，未作选择。')
         for k in ('ce','grand'):
@@ -345,12 +317,19 @@ def read_cards(dev, initial, ids, slots):
     support=dev.support
     own_only=getattr(dev,'own_only',False)
     expected=None if own_only else slots[support-1]
-    crowns=_crowns(initial[1])
+    crowns=_equip_crowns(dev,initial[1])
     checked=crowns-{support} if own_only else crowns
     require(own_only or not expected['grand'] or support in crowns, '规划指定了冠位助战，实际未识别到冠位标记。')
     history=[]
     fallback=own_only and initial[2]=='confirm' and getattr(dev,'inspect_dialogs',False) is True
-    deadline=time.monotonic()+(10 if fallback else 25)
+    # 仅一位自有冠位时，实操直接查看三栏比等待轮显更快。只读、含助战核对
+    # 和多个自有冠位仍从轮显读取，避免额外点击或依次打开多个弹窗。
+    if fallback and len(checked)==1 and getattr(dev,'batch_formation',False) is True:
+        require(not dev.cancelled(),'已停止。')
+        require(vision._support(initial[1],ce.MAA)==support,'助战标记发生变化，请重新核验。')
+        return dialog_cards(dev,initial,ids,slots,crowns)
+    start=time.monotonic()
+    deadline=start+(10 if fallback else 25)
     samples=markers=attempts=0
     frame=initial
     last_attempt=0
@@ -362,7 +341,7 @@ def read_cards(dev, initial, ids, slots):
         require(not dev.cancelled(),'已停止。')
         _,a,page=frame
         require(page==initial[2] and page in HOME,'核验中队伍界面发生变化。')
-        observed=_crowns(a)
+        observed=_equip_crowns(dev,a)
         require(vision._support(a,ce.MAA)==support and (observed-{support} if own_only else observed)==checked,
                 '助战标记或冠位卡框发生变化，请重新核验。')
         if not checked:
@@ -376,6 +355,22 @@ def read_cards(dev, initial, ids, slots):
             markers+=int(marked)
             history.append((now,frame,marked))
             history=[p for p in history[-34:] if now-p[0]<13.5]
+            # 未安排第二栏时直接打开列表辨别栏数，不再空等完整轮显。
+            # 冠位本仍由 dialog_cards 检查三栏，不能根据短暂静止推断是单栏。
+            normal_only=not any(slot.get('grand') for slot in slots)
+            if not markers and fallback and ((normal_only and samples>=2 and now-start>=.55)
+                                              or (samples>=5 and now-start>=3.5)):
+                return dialog_cards(dev,frame,ids,slots,crowns)
+            if (own_only and getattr(dev,'inspect_dialogs',None) is False and not markers and samples>=8 and now-start>=7
+                    and not any(s.get('grand') for s in slots)
+                    and history[-1][0]-history[0][0]>=5
+                    and all(cv2.absdiff(a[447:506,x+36:x+156],b[447:506,x+36:x+156]).mean()<3.5
+                            for x in (ce._SLOTS[i-1] for i in checked) for _,(_,b,_),_ in history)):
+                dev.log('只读检查未见轮显，本次只对比可见的通常礼装。实操时会打开礼装栏核实。')
+                # 不缓存只读推断，也不允许用它执行操作。
+                snap={(n,'ce'):_card(a,n,own=True) for n in range(1,7) if n!=support}
+                require(None not in snap.values() and ids==roster(a,support,True),'无法核实当前可见的通常礼装。')
+                return frame,keep_cards(snap,slots),set()
             snap=None
             if now-last_attempt>1.2 and len(_phase_groups(history,checked))==2:
                 last_attempt=now
@@ -402,36 +397,159 @@ def read_cards(dev, initial, ids, slots):
         raise RuntimeError('未能确认自有礼装，请检查卡面与满破状态。')
     raise RuntimeError('未能确认助战礼装及自有满破礼装。请检查所选助战和卡面。')
 
-def desired_cards(slots, support, crowns):
-    return {(n, k): slots[n-1][k] for n in range(1, 7) if n != support
-            for k in ('ce', 'grand') if k == 'ce' or n in crowns or slots[n-1]['grand']}
-
-
 def visible_warnings(image,support):
     return {n for n,x in enumerate(ce._SLOTS,1) if n!=support and ce._warning(image[435:520,x:x+188])}
 
 
-def read_editor(dev, frame, ids, prior=None, previous_ids=None, *, slots=None):
-    """编制页只展示通常礼装。已有冠位在换人时保留，保存前逐个点开复核。"""
+def _grand_pair(dialog):
+    pair=ce.inspect_grand(dialog[1])
+    require(pair['dialog'],'冠位礼装弹窗已变化。')
+    return {k:dialog_value(pair,dialog[1],k) for k in ('ce','grand')}
+
+
+def _fit_columns(dev,dialog,n,ids,slots,visible,original,unread):
+    """在同一个三栏弹窗内完成可独立调整的两栏。中间的牵绊栏始终不碰。"""
+    expected=original.copy()
+    steps=[]
+    claimed=set()
+    for k,old in original.items():
+        wanted=slots[n-1][k]
+        if type(old) is str and old==wanted:continue
+        if wanted in PLACEHOLDERS or type(old) is not str:continue
+        sources=[key for key,val in visible.items()
+                 if wanted and val==wanted and key not in claimed and slots[key[0]-1][key[1]]!=wanted]
+        moving=None
+        if sources:
+            if len(sources)!=1 or not components.has_ocr(ce.MAA):continue
+            moving=transfer.parties(_names(ce.MAA),ids,sources[0],(n,k),dev.support)
+            if not moving:continue
+            claimed.add(sources[0])
+        steps.append((k,old,wanted,moving))
+    # 先改让出卡片的那一栏，再把释放的卡直接填到另一栏。
+    if len(steps)==2 and steps[0][2] and steps[0][2]==steps[1][1]:
+        first,second=steps
+        steps=[second,first]
+        if first[1] and second[2]==first[1]:
+            # 两栏互换时先腾空一栏。原本为空时直接让位即可。
+            steps=[(first[0],first[1],'',None),second,(first[0],'',first[2],first[3])]
+    for k,old,wanted,moving in steps:
+        require(not dev.cancelled(),'已停止。')
+        dev.log(f'{label((n,k))}  {old or "无"} → {wanted or "无"}'+('，直接转移。' if moving else '。'))
+        page=dev.act(dialog,(390 if k=='ce' else 890,306),('ce' if k=='ce' else 'reward',))
+        if moving:
+            dialog,moved=transfer_selection(dev,page,old,wanted,True,moving,keep_panel=True)
+            if not moved:break
+        elif wanted and unread:
+            # 其他尚未打开的冠位可能持有目标卡。先在列表区分可用卡与占用卡。
+            # 已配好的栏位不在允许的转移来源内。
+            page,h=find_card(dev,page,old,wanted,allow_occupied=True)
+            if h.get('equipped'):
+                parties=[transfer.parties(_names(ce.MAA),ids,(src,'ce'),(n,k),dev.support)
+                         for src in unread]
+                if not all(parties) or not components.has_ocr(ce.MAA):
+                    dialog=dev.act(page,(87,40),('dialog',))
+                    break
+                origins=tuple(name for src,_ in parties for name in (src if isinstance(src,tuple) else (src,)))
+                dialog,moved=transfer_selection(dev,page,old,wanted,True,(origins,parties[0][1]),keep_panel=True)
+                if not moved:break
+            else:
+                page=dev.act(page,(h['x'],h['y']),(page[2],),card=(wanted,'available'))
+                dialog=confirm_selection(dev,page,h,wanted,True)
+        else:
+            dialog=choose_card(dev,page,old,wanted,True)
+        require(dialog[2]=='dialog' and ce._grand_dialog(dialog[1]),'未回到冠位礼装栏。')
+        expected[k]=wanted
+    if expected==original:
+        if all(type(v) is str and v==slots[n-1][k] for k,v in original.items()):
+            dev.log(f'第 {n} 位冠位两栏已符合方案，跳过调整。')
+        return dialog,original,False
+    actual=_grand_pair(dialog)
+    if actual!=expected:
+        dev.guard()
+        dialog=dev.wait(('dialog',),2)
+        actual=_grand_pair(dialog)
+    require(actual==expected,'冠位弹窗内调整结果与预期不同，未提交这次修改。')
+    dev.log(f'第 {n} 位冠位两栏调整完毕，已在弹窗内一次核对。')
+    return dialog,actual,True
+
+
+def fit_grand(dev,frame,ids,slots):
+    """从者到位后首次访问冠位。只在这一段内保存同一从者已确认的两栏。"""
+    support=dev.support
+    crowns=_equip_crowns(dev,frame[1])
+    own=crowns-{support}
+    if not own:
+        return read_editor(dev,frame,ids,slots=slots,observed_ids=ids)
+    result={}
+    for n in sorted(own):
+        require(frame[2] in HOME and vision._support(frame[1],ce.MAA)==support,'助战位置变动。')
+        visible={(i,'ce'):_card(frame[1],i,own=True) for i in range(1,7) if i not in crowns and i!=support}
+        dev.log(f'第 {n} 位打开冠位礼装栏，按需调整。')
+        dialog=dev.act(frame,(CENTERS[n-1],475),('dialog','ce'))
+        if dialog[2]=='ce':
+            require(not result,'冠位栏位类型发生变化。')
+            frame=dev.act(dialog,(87,40),(frame[2],))
+            require(roster(frame[1],support,True)==ids,'普通礼装列表返回时从者已变化。')
+            dev.single_ce_quest=True
+            return read_editor(dev,frame,ids,slots=slots,observed_ids=ids)
+        pair=_grand_pair(dialog)
+        changed=False
+        if all(type(v) is str for v in visible.values()):
+            dialog,pair,changed=_fit_columns(dev,dialog,n,ids,slots,visible,pair,[s for s in own if s>n])
+        out=HOME if changed else (frame[2],)
+        frame=dev.act(dialog,(839 if changed else 439,561),out)
+        require(_equip_crowns(dev,frame[1])==crowns and vision._support(frame[1],ce.MAA)==support,
+                '冠位或助战已变化。')
+        if changed:dev.grand_changed=True
+        result.update({(n,k):v for k,v in pair.items()})
+        if all(type(v) is str and v==slots[n-1][k] for k,v in pair.items()):
+            dev.fitted_grand[n]=(ids[n-1],pair)
+    for i in range(1,7):
+        if i!=support and i not in crowns:result[i,'ce']=_card(frame[1],i,own=True)
+    return frame,keep_cards(result,slots),crowns
+
+
+def read_editor(dev, frame, ids, prior=None, previous_ids=None, *, slots=None, observed_ids=None):
+    """编制页只展示通常礼装。本次已在弹窗核对的冠位不再重复打开。"""
+    # 调用方刚从这一帧读过的阵容。仅复用本帧结果，打开任何弹窗后都要重新识别。
+    if observed_ids is not None:
+        require(observed_ids == ids, '编制页从者与目标不符。')
     if frame[2]=='confirm' and slots is not None:
         return read_cards(dev,frame,ids,slots)
-    require(frame[2] == 'edit' and roster(frame[1], dev.support,dev.own_only) == ids,
-            '无法在队伍编制页确认从者。')
-    crowns = _crowns(frame[1])
+    require(frame[2] == 'edit', '无法在队伍编制页确认从者。')
+    crowns = _equip_crowns(dev,frame[1])
+    # 换人后只取当前可见的礼装用于排程。转移回退带有 None 标记，仍要复读阵容。
+    planning = (getattr(dev,'batch_formation',False) is True and prior is not None
+                and previous_ids is not None and None not in previous_ids and not (crowns-{dev.support}))
+    if observed_ids is None and not planning:
+        require(roster(frame[1], dev.support,dev.own_only) == ids, '无法在队伍编制页确认从者。')
     warned=visible_warnings(frame[1],dev.support)
     current = {}
+    fitted=getattr(dev,'fitted_grand',None)
     for n in range(1, 7):
         if n == dev.support:
             continue
         if n not in crowns:
             current[n, 'ce'] = _card(frame[1], n, own=True)
+        elif (isinstance(fitted,dict) and n in fitted and fitted[n][0]==ids[n-1]
+              and getattr(dev,'batch_formation',False) is True and prior is None):
+            current.update({(n,k):v for k,v in fitted[n][1].items()})
         elif (prior and previous_ids and ids[n-1] == previous_ids[n-1]
               and (n, 'grand') in prior and _card(frame[1], n) == prior[n, 'ce']
               and n not in warned):
             current[n, 'ce'] = prior[n, 'ce']
             current[n, 'grand'] = prior[n, 'grand']
         else:
-            dialog = dev.act(frame, (CENTERS[n-1], 475), ('dialog',), delay=1)
+            dialog = dev.act(frame, (CENTERS[n-1], 475), ('dialog','ce'), delay=1)
+            if dialog[2]=='ce':
+                # 原阵容没有自有冠位时，可能直到换人后才首次打开冠位从者的礼装。
+                frame=dev.act(dialog,(87,40),HOME,delay=1)
+                require(not any(k=='grand' for _,k in current) and
+                        roster(frame[1],dev.support,dev.own_only)==ids and _crowns(frame[1])==crowns,
+                        '返回后队伍或礼装栏位类型改变，未继续。')
+                dev.single_ce_quest=True
+                dev.log('换入冠位从者后确认本关仅开放通常礼装，按单栏复核。')
+                return read_editor(dev,frame,ids,slots=slots)
             pair = ce.inspect_grand(dialog[0])
             require(pair['dialog'], f'未能确认第 {n} 位的冠位礼装弹窗。')
             for k in ('ce', 'grand'):
@@ -444,6 +562,20 @@ def read_editor(dev, frame, ids, prior=None, previous_ids=None, *, slots=None):
             if frame[2]=='confirm':
                 return read_cards(dev,frame,ids,slots)
             warned.update(visible_warnings(frame[1],dev.support))
+    # 转移动画的光效可能盖住邻位满破标记。仅在无法读取通常栏时重取一帧，
+    # 不重新打开冠位弹窗，不依赖旧站位，也不把一次动画当作需要卸除的礼装。
+    obscured=[n for (n,k),v in current.items() if k=='ce' and n not in crowns and v is REMOVE]
+    if obscured and getattr(dev,'batch_formation',False) is True:
+        require(not dev.cancelled(),'已停止。')
+        dev.guard()
+        newer=dev.snap()
+        require(newer[2]=='edit' and roster(newer[1],dev.support,dev.own_only)==ids
+                and _equip_crowns(dev,newer[1])==crowns,'礼装复读期间队伍发生变化，未继续。')
+        frame=newer
+        warned.update(visible_warnings(frame[1],dev.support))
+        for n in obscured:
+            current[n,'ce']=_card(frame[1],n,own=True)
+            if current[n,'ce'] is not REMOVE:dev.log(f'第 {n} 位通常礼装遮挡已消失。')
     # 复核每个冠位后保留前面帧出现过的警告，避免闪烁令同一冲突漏拆。
     for n in sorted(warned):
         v=current[n,'ce']
@@ -454,90 +586,130 @@ def read_editor(dev, frame, ids, prior=None, previous_ids=None, *, slots=None):
     return frame, keep_cards(current,slots), crowns
 
 
-def sequence(current, target):
-    """常规卸装顺序。直接转移不可用时，先卸下一张打破交换环。"""
-    require(current.keys() == target.keys(), '规划和实际可用的礼装栏不一致。')
-    cur = current.copy()
-    moves = []
-    # 未知原卡和需要换下的冲突卡可能正占用后面的目标礼装。先卸，再排补装顺序。
-    require(all(isinstance(v,str) for v in target.values()),'规划中的目标礼装不明确。')
-    # 图标在交替闪烁。若同一张礼装有一栏出现警告，两栏均先拆下，再按目标补回。
-    conflicts={str(v) for v in current.values() if isinstance(v,Conflict)}
-    for k,v in current.items():
-        if isinstance(v,str) and v in conflicts:v=Conflict(v)
-        if v is REMOVE or isinstance(v,(ce.ExistingCard,Conflict)):
-            moves.append((k,v,''))
-            cur[k]=''
-    for _ in range(len(target) * 2 + 1):
-        todo = [k for k in target if cur[k] != target[k]]
-        if not todo:
-            return moves
-        free = [k for k in todo if not target[k] or target[k] not in cur.values()]
-        if free:
-            k = min(free, key=lambda key: (bool(target[key]), not bool(cur[key])))
-            value = target[k]
-        else:
-            k = next(key for key in todo if cur[key])
-            value = ''
-        moves.append((k, cur[k], value))
-        cur[k] = value
-    raise RuntimeError('礼装换位未能排出可行顺序。')
-
-
 def check_preview(page,before):
     if isinstance(before,ce.ExistingCard):
         require(before.matches_preview(page[1]),'图库外原礼装与列表预览不符，未操作。')
     else:
         previous=ce.preview_ce(page[0])
         expected=before.removesuffix(MLB)
-        require((previous.get('name')==expected if previous.get('recognized') else
-                 bool(expected and _preview_title(page[1],expected))),
+        require((previous.get('recognized') and previous.get('name')==expected) or
+                (expected and (not previous.get('recognized') or expected.startswith('英灵肖像')) and _preview_title(page[1],expected)),
                 '礼装列表当前预览已变化，已停止。')
 
 
-def find_card(dev,page,before,after,*,moving=False):
+def _ce_thumb(a):
+    # The CE scrollbar starts below the preview. The servant-page detector also
+    # includes the white preview panel, which can obscure the real thumb.
+    import numpy as np
+    rows=np.flatnonzero(a[360:710,1236:1243].min(axis=2).mean(axis=1)>160)
+    if not len(rows):return None
+    bands=[t for t in np.split(rows,np.flatnonzero(np.diff(rows)>2)+1) if len(t)>=8]
+    if len(bands)!=1:return None
+    return int(bands[0][0])+360,int(bands[0][-1])+360
+
+
+def _ce_moved(a,b):
+    # Use the cards, not the animated "new" label, as the main motion signal.
+    old,new=_ce_thumb(a),_ce_thumb(b)
+    if old and new and abs(new[0]-old[0])>=3:return True
+    delta=cv2.absdiff(a[388:695,96:1206],b[388:695,96:1206])
+    return float((delta.max(axis=2)>40).mean())>.048
+
+
+def _scan_cards(dev,page,match,label):
+    """Scan both directions from the visible rows, including a clipped last row."""
+    import cardlayout
+    kind=page[2]
+    require(kind in ('ce','reward') and ce._list_page(page[1]),'礼装列表已变化，未翻页。')
+    hit=match(page)
+    if hit:return page,hit
+    if not cardlayout.size(page[1]):return page,None
+    thumb=_ce_thumb(page[1])
+    # When the thumb is absent, probe forward even on an apparently single page.
+    # A failed gesture gets a second try. Always scan the new rows before stopping.
+    directions=(433,588) if thumb and thumb[0]>377 else (588,433)
+    start_thumb=thumb
+    flips=0
+    for turn,y in enumerate(directions):
+        still=0
+        way='向后' if y==588 else '向前'
+        for _ in range(48):
+            if dev.cancelled() is True:raise RuntimeError('已请求暂停。')
+            old=page
+            page=dev.act(page,(598,y),(kind,),drag=True,delay=.74)
+            require(page[2]==kind and ce._list_page(page[1]),'礼装翻页期间界面发生变化，未选卡。')
+            flips+=1
+            hit=match(page)
+            moved=_ce_moved(old[1],page[1])
+            thumb=_ce_thumb(page[1])
+            still=0 if moved else still+1
+            dev.log(f'{label} · 礼装列表{way}滑动第 {flips} 次，滑块 {thumb or "未读到"}，'
+                    +('已定位。' if hit else '卡面已更新。' if moved else '卡面未移动。'))
+            if hit:return page,hit
+            if still>=2:break
+            if moved and thumb and ((y==588 and thumb[1]>=698) or (y==433 and thumb[0]<=373)):
+                # One more swipe at a reported edge protects against a partial row.
+                still=1
+        # If we started at the top and scanned downwards we have covered both ends.
+        # With no reliable thumb, search the other direction too.
+        if not turn and y==588 and start_thumb and start_thumb[0]<=377 and flips>2:
+            break
+    return page,None
+
+
+def find_card(dev,page,before,after,*,moving=False,verified=None,allow_occupied=False):
     name=after or before
     mode='transfer' if moving else 'available' if after else 'current'
+    preview=verified
     def check_page(p):
-        check_preview(p,before)
+        nonlocal preview
+        # Scrolling changes only the grid. Re-read the title whenever the preview differs.
+        if getattr(dev,'batch_formation',False) is True and after:
+            hit=ce.first_choice(p[0],name,mode)
+            if not hit and allow_occupied:hit=ce.first_choice(p[0],name,'transfer')
+            return hit
+        patch=p[1][180:347,76:1040]
+        if preview is None or not (patch==preview).all():
+            check_preview(p,before)
+            preview=patch.copy()
         return ce.first_choice(p[0],name,mode)
-    hit=check_page(page)
-    if hit:
-        return page,hit
     if isinstance(name,ce.ExistingCard):
+        page,hit=_scan_cards(dev,page,check_page,'查找原礼装')
+        if hit:return page,hit
         raise RuntimeError('未找到与原卡面一致且带「卸除」的满破礼装。请手动卸下此栏后再试。')
-    # 转移只在当前列表核对。未显示、同名歧义或筛选隐藏时走常规卸装。
-    if moving:return page,None
+    if not after:
+        hit=check_page(page)
+        if hit:return page,hit
     page=filters.equips(dev,page)
-    hit=check_page(page)
-    if hit:
-        return page,hit
-    for y in (433,588):
-        for _ in range(12):
-            thumb=scroll_thumb(page[1])
-            if thumb is None or (y==433 and thumb[0]<=211):
-                break
-            page=dev.act(page,(598,y),(page[2],),drag=True,delay=.74)
-            hit=check_page(page)
-            if hit:
-                return page,hit
-            if scroll_thumb(page[1])==thumb:
-                break
-    raise RuntimeError(f'筛选后未找到可选的「{name}」。请检查持有、满破、装备占用和关卡限制。')
+    label='转移礼装' if moving else '选择礼装' if after else '卸除礼装'
+    page,hit=_scan_cards(dev,page,check_page,label)
+    if not hit and after and not dev.cancelled():
+        retry=filters.recheck_inherited(dev,page)
+        if retry is not None:
+            page,hit=_scan_cards(dev,retry,check_page,label)
+    if hit or moving:return page,hit
+    raise RuntimeError(f'筛选并翻页后未找到可选的「{name}」。请检查持有、满破、装备占用和关卡限制。')
 
 
 def remove_original(dev,page,crowned):
     # 不依赖原卡名、满破或目标模板。当前栏和列表类型由上层核对。
     raw,a,kind=page
     require(kind in ('ce','reward') and ce._list_page(a),'未打开指定的礼装列表。')
+    def locate(p):
+        require((cv2.absdiff(a[181:347,76:1030],p[1][181:347,76:1030]).max(2)>40).mean()<.036,
+                '卸除前原礼装预览变化，已中止。')
+        return ce.remove_button(p[1])
     hit=ce.remove_button(a)
-    if hit is None and filters.button(a,kind) is True:
-        dev.log('原礼装可能被筛选隐藏，清除礼装筛选后重新查找「卸除」。')
+    if hit is None:
+        page,hit=_scan_cards(dev,page,locate,'查找卸除按钮')
+    if hit is None and filters.button(page[1],kind) is True:
+        dev.log('筛选列表内未找到原礼装，临时清除筛选查找「卸除」，下次选卡时恢复牵绊筛选。')
         menu=filters.Menu(dev,page)
         require(menu.active,'礼装筛选已改变，停止卸除。')
         menu.tap((222,635))
         page=menu.apply(False,filters.dialog)
-        hit=ce.remove_button(page[1])
+        filters.forget_equips(dev)
+        page,hit=_scan_cards(dev,page,locate,'查找卸除按钮')
     require(hit is not None,'无法唯一确认当前礼装的「卸除」按钮。请检查筛选或遮挡，未点击其他卡片。')
     point=(hit['x'],ce.click_y(hit,True))
     changed=dev.act(page,point,(kind,),card=('', 'remove'))
@@ -553,8 +725,11 @@ def choose_card(dev,page,before,after,crowned):
     if before is REMOVE or isinstance(before,ce.ExistingCard) or (isinstance(before,Conflict) and not after):
         require(after=='','须先卸下原礼装再补装。')
         return remove_original(dev,page,crowned)
-    check_preview(page,before)
-    page,h=find_card(dev,page,before,after)
+    verified=None
+    if getattr(dev,'batch_formation',False) is not True or not after:
+        check_preview(page,before)
+        verified=page[1][180:347,76:1040].copy()
+    page,h=find_card(dev,page,before,after,verified=verified)
     point=(h['x'],ce.click_y(h,not after))
     page=dev.act(page,point,(kind,),card=(after or before,'available' if after else 'current'))
     return confirm_selection(dev,page,h,after,crowned)
@@ -564,21 +739,48 @@ def _preview_title(frame,expected):
     if not expected or not ce._list_page(frame):return False
     import lantern
     words=lantern.read(frame,[[279,183,889,232],[282,190,785,227]])
+    if expected.startswith('英灵肖像'):
+        # 同系列均为 +50，必须比对人物全名。忽略全半角、空格和分隔符。
+        import unicodedata,re
+        def key(s):return re.sub(r'[\s:·・•]','',unicodedata.normalize('NFKC',s))
+        if len(key(expected))<=4:return False
+        if not any(score>=.90 and key(text)==key(expected) for text,score in words):return False
+        wide=lantern.read(frame,[[275,180,915,234]])
+        return bool(wide and wide[0][1]>=.90 and key(wide[0][0])==key(expected))
     return len(words)==2 and all(score>=.90 and text.strip()==expected for text,score in words)
 
 
-def confirm_selection(dev,page,h,after,crowned):
-    preview=ce.preview_ce(page[0])
+def confirm_selection(dev,page,h,after,crowned,*,retry=True):
     import diagnostics
     expected=after.removesuffix(MLB)
+    if getattr(dev,'batch_formation',False) is True and after:
+        # 可用卡或转移卡已经由 act 在稳定列表上按满破条件定位。保留决定按钮
+        # 和列表页检查，装上后统一读编制页，不再重复扫描选中网格和标题。
+        require(page[2] in ('ce','reward') and ce._list_page(page[1]), '礼装列表已变化，未点击礼装决定。')
+        require(h.get('name')==expected and h.get('mlb') is True and not h.get('current'),
+                '礼装目标或满破条件不符，未点击礼装决定。')
+        diagnostics.detail('preview',step=1,x=h.get('x'),y=h.get('y'),mlb=True,
+                           expected=int(h['id']) if str(h.get('id')).isdigit() else None)
+        return dev.act(page,(1129,302),('dialog',) if crowned else HOME,delay=1.18)
+    preview=ce.preview_ce(page[0])
     match=preview.get('recognized') and preview.get('name')==expected
     ocr=False
-    if not match and after and not preview.get('recognized') and h.get('mlb') is True:
+    portrait=expected.startswith('英灵肖像') and h.get('name')==expected
+    if not match and after and h.get('mlb') is True and (not preview.get('recognized') or portrait):
         ocr=_preview_title(page[1],expected)
     diagnostics.detail('preview',expected=int(h.get('id') or 0) if str(h.get('id')).isdigit() else None,
                        actual=int(preview['id']) if str(preview.get('id')).isdigit() else None,
                        x=h.get('x'),y=h.get('y'),score=preview.get('score'),mlb=h.get('mlb'),matched=bool(match),ocr=ocr)
-    require(match or ocr,'新礼装预览不匹配，未点击礼装决定。')
+    def reread():
+        import ds_recovery as ds
+        if not retry or not after or not isinstance(getattr(dev,'ds_quest',None),dict):return None
+        if not ds.fallback(dev,page[1],'礼装预览'):return None
+        updated=dev.snap()
+        if updated[2]!=page[2] or not ce._list_page(updated[1]):return None
+        return updated
+    if not (match or ocr) and (updated:=reread()):
+        return confirm_selection(dev,updated,h,after,crowned,retry=False)
+    require(match or ocr,'新礼装预览不匹配，未点击礼装决定。'+(f' 目标 {expected}，预览 {preview.get("name") or "未识别"}。' if portrait else ''))
     if after:
         current=[t for t in ce.find_ce(page[0],after) if t['current']]
         verified=any(t['id']==h['id'] for t in current)
@@ -589,6 +791,8 @@ def confirm_selection(dev,page,h,after,crowned):
                 verified=ocr or _preview_title(page[1],expected)
                 if verified:dev.log('礼装已按点击前的满破标记、完整卡名及同格卸除按钮复核。')
         diagnostics.detail('preview',step=2,current=len(current),matched=bool(verified),mlb=h.get('mlb'))
+        if not verified and (updated:=reread()):
+            return confirm_selection(dev,updated,h,after,crowned,retry=False)
         require(verified,'未能核实选中的满破礼装。')
         if ocr and current:dev.log('礼装横幅未识别，已用完整标题复核。')
     return dev.act(page,(1129,302),('dialog',) if crowned else HOME,delay=1.18)
@@ -597,7 +801,13 @@ def change_card(dev,frame,key,before,after,ids,crowns,*,moving=None):
     slot,k=key
     crowned=slot in crowns
     require(slot in range(1,7) and slot!=dev.support and (k=='ce' or (k=='grand' and crowned)), "不可改动助战或不存在的冠位槽。")
-    require(frame[2] in HOME and roster(frame[1],dev.support,dev.own_only)==ids and _crowns(frame[1])==crowns,'当前队伍有变，停止修改。')
+    batch=getattr(dev,'batch_formation',False) is True
+    require(frame[2] in HOME, '不在队伍页，未修改礼装。')
+    if batch:
+        require(vision._support(frame[1],ce.MAA)==dev.support, '助战标记已变化，未修改礼装。')
+    else:
+        require(roster(frame[1],dev.support,dev.own_only)==ids,'当前队伍有变，停止修改。')
+    require(_equip_crowns(dev,frame[1])==crowns,'冠位栏位有变，停止修改。')
     if before is REMOVE or isinstance(before,Conflict):
         require(not after,'冲突或无法核验的原礼装必须先卸除。')
     if isinstance(before,Conflict):
@@ -610,18 +820,22 @@ def change_card(dev,frame,key,before,after,ids,crowns,*,moving=None):
         require(bool(after) and type(before) is str and type(after) is str,'礼装转移前置条件改变。')
     if crowned:
         dialog=dev.act(frame,point,('dialog',),delay=1)
-        old=ce.inspect_grand(dialog[0])
-        require(old['dialog'],'未能识别冠位礼装弹窗。')
-        actual=dialog_value(old,dialog[1],k)
-        if actual=='' and not after:
-            return dev.act(dialog,(839,561),HOME,delay=1)
-        require(actual==before or (before is REMOVE and actual!='') or (isinstance(before,Conflict) and actual is REMOVE and not after),'冠位槽与轮显核验不一致。')
+        if batch and after:
+            require(ce._grand_dialog(dialog[1]),'未能识别冠位礼装弹窗。')
+        else:
+            old=ce.inspect_grand(dialog[0])
+            require(old['dialog'],'未能识别冠位礼装弹窗。')
+            actual=dialog_value(old,dialog[1],k)
+            if actual=='' and not after:
+                return dev.act(dialog,(839,561),HOME,delay=1)
+            require(actual==before or (before is REMOVE and actual!='') or (isinstance(before,Conflict) and actual is REMOVE and not after),'冠位槽与轮显核验不一致。')
         page=dev.act(dialog,(890 if k=='grand' else 390,306),
                      ('reward',) if k=='grand' else ('ce',),delay=1.35)
     else:
-        actual=_card(frame[1],slot,own=True)
-        if actual=='' and not after:return frame
-        require(actual==before or (before is REMOVE and actual!='') or (isinstance(before,Conflict) and actual is REMOVE and not after),'通常礼装与预期不同。')
+        if not batch or not after:
+            actual=_card(frame[1],slot,own=True)
+            if actual=='' and not after:return frame
+            require(actual==before or (before is REMOVE and actual!='') or (isinstance(before,Conflict) and actual is REMOVE and not after),'通常礼装与预期不同。')
         page=dev.act(frame,point,('ce',),delay=1.3)
     if moving:
         nxt,success=transfer_selection(dev,page,before,after,crowned,moving)
@@ -629,17 +843,20 @@ def change_card(dev,frame,key,before,after,ids,crowns,*,moving=None):
     else:
         nxt=choose_card(dev,page,before,after,crowned)
     if crowned:
-        updated=ce.inspect_grand(nxt[0])
-        other='ce' if k=='grand' else 'grand'
-        require(updated['dialog'] and read_card(updated[k])==after and
-                dialog_value(updated,nxt[1],other)==dialog_value(old,dialog[1],other),'冠位礼装复核失败，已停在选择框。')
+        if batch and after:
+            require(ce._grand_dialog(nxt[1]),'冠位礼装弹窗已变化。')
+        else:
+            updated=ce.inspect_grand(nxt[0])
+            other='ce' if k=='grand' else 'grand'
+            require(updated['dialog'] and read_card(updated[k])==after and
+                    dialog_value(updated,nxt[1],other)==dialog_value(old,dialog[1],other),'冠位礼装复核失败，已停在选择框。')
         nxt=dev.act(nxt,(839,561),HOME,delay=1)
-    else:
+    elif not batch or not after:
         require(read_card(ce.inspect_ce(nxt[0],slot))==after,'通常礼装未生效，请在编制页复核。')
     return (nxt,True) if moving else nxt
 
 
-def transfer_selection(dev,page,before,after,crowned,moving):
+def transfer_selection(dev,page,before,after,crowned,moving,*,keep_panel=False):
     kind=page[2]
     page,h=find_card(dev,page,before,after,moving=True)
     if h:
@@ -648,11 +865,15 @@ def transfer_selection(dev,page,before,after,crowned,moving):
             if transfer.matches(page[1],moving,dev.log):
                 page=dev.act(page,(839,563),(kind,),delay=1)
                 return confirm_selection(dev,page,h,after,crowned),True
+            import diagnostics
+            diagnostics.incident('礼装转移核对失败，准备取消',page[1])
             dev.log('未能确认直接转移，点「否」返回。核对原编队后将尝试卸下再装。')
             page=dev.act(page,(439,563),(kind,),delay=1)
     check_preview(page,before)
     returned=dev.act(page,(87,40),('dialog',*HOME) if crowned else HOME,delay=1)
-    if crowned and returned[2]=='dialog':
+    if keep_panel:
+        require(returned[2]=='dialog','转移返回时未定位到冠位栏。')
+    elif crowned and returned[2]=='dialog':
         returned=dev.act(returned,(439,561),HOME,delay=1)
     return returned,False
 
@@ -667,132 +888,38 @@ def reread(dev,frame,ids,crowns,current,slots,positions):
     return frame,now
 
 
-def equip_plan(dev,frame,current,desired,ids,crowns,slots):
-    cur=current.copy()
-    # 保留最初全部冲突位置。即使拆掉一张后其余感叹号消失也不漏拆。
-    for key,old,new in sequence(cur,desired):
-        if type(old) is str:break
-        require(not dev.cancelled(),'已停止。')
-        frame=change_card(dev,frame,key,old,new,ids,crowns)
-        cur[key]=new
-    rejected=set()
-    while cur!=desired:
-        require(not dev.cancelled(),'已停止。')
-        pair=transfer.candidate(cur,desired,dev.support,crowns)
-        if pair and pair not in rejected and components.has_ocr(ce.MAA):
-            src,dst=pair
-            names=transfer.parties(_names(ce.MAA),ids,src,dst,dev.support)
-            if names:
-                dev.log(f'尝试直接转移「{desired[dst]}」{label(src)} → {label(dst)}。')
-                frame,moved=change_card(dev,frame,dst,cur[dst],desired[dst],ids,crowns,moving=names)
-                frame,now=reread(dev,frame,ids,crowns,cur,slots,(src[0],dst[0]))
-                if moved:
-                    expected=dict(cur)
-                    expected[dst]=desired[dst]
-                    expected[src]=now[src]
-                    require(now[src] in ('',cur[dst]) and expected==now,'礼装转移结果不符，已暂停，请核对双方栏位。')
-                    cur=now
-                    dev.log('已核实礼装转移，按最新栏位继续补装。')
-                    continue
-                require(now==cur,'取消转移后礼装发生变化，已暂停。')
-            rejected.add(pair)
-            dev.log('未能直接转移，改为卸下原礼装后按方案补装。')
-            frame=change_card(dev,frame,src,cur[src],'',ids,crowns)
-            cur[src]=''
-            continue
-        for key,old,new in sequence(cur,desired):
-            require(not dev.cancelled(),'已停止。')
-            frame=change_card(dev,frame,key,old,new,ids,crowns)
-        break
-    return frame
+def equip_plan(dev, frame, current, desired, ids, crowns, slots):
+    """绑定当前运行的图库与操作接口，保留礼装执行入口。"""
+    return apply_equipment(dev, frame, current, desired, ids, crowns, slots,
+                           change_card=change_card, reread=reread, source_card=_card,
+                           names=lambda: _names(ce.MAA), has_ocr=lambda: components.has_ocr(ce.MAA))
 
 
-def prepare(step, config, log, cancelled, apply=True):
+def prepare(step, config, log, cancelled, apply=True, *, session_device=None):
     """核验或修改队伍。返回最终观察结果；存疑、脚本冲突或中止时抛出中文异常。"""
     require(type(apply) is bool and isinstance(config, dict), '换队参数无效。')
     require(not cancelled(), '已停止。')
     slots, locked, support = targets(step, config)
-    dev = Device(log, cancelled)
+    if step.get('_strict_slots'):
+        verify_positions(step['slots'],slots,support)
+    # 实机测试器复用已绑定同一实例的设备，保留它的只读限制和取消信号。
+    dev = session_device if session_device is not None else Device(log, cancelled)
+    dev.ds_quest=step.get('_ds_quest') if apply else None
+    dev.ce_session=step.get('_ce_session',{})
     dev.inspect_dialogs=apply
+    dev.fitted_grand={}
+    dev.grand_changed=False
+    dev.single_ce_quest=False
     dev.support = support
     dev.own_only = step.get('_own_only') is True
     switch=step.get('_switch') is True
     dev.mutable = tuple(i+1 for i in range(6) if i+1!=support and (switch or i not in locked))
     dev.expected = deepcopy(step.get("_guard_cfg",config))
-    dev.guard()
-    initial = dev.wait(('confirm',), 3)
-    ids = roster(initial[1], support,dev.own_only)
-    target = _resolve(slots, locked, support, ids,switch=switch)
-    swaps,changes=position_plan(ids,target,dev.mutable,support)
-    for i,(src,dst) in enumerate(swaps,1):
-        log(f'调位计划 {i}/{len(swaps)} · 将「{slots[dst-1]["name"]}」从第 {src} 位调到第 {dst} 位。')
-    if apply:
-        for _,sid in changes:faces(sid)
-        if swaps:
-            initial,ids=dev.reorder(initial,ids,swaps)
-    log(f'已核对本段固定位置，保留第 {support} 位助战，正在核对自有礼装。' if dev.own_only
-        else f'已核对 BBC 固定位置及第 {support} 位助战，正在核对礼装。')
-    def check_grand(seen,actual):
-        for n,s in enumerate(slots,1):
-            if n==support or actual[n-1]!=target[n-1]:continue
-            require(not s['grand'] or n in seen,
-                    f"第 {n} 位「{s['name']}」计划有报酬提升礼装，但游戏未识别到冠位框。请核对该从者的冠位资格和关卡限制。")
-    if any(s['grand'] for s in slots if s['id']):check_grand(_crowns(initial[1]),ids)
-    for n,s in enumerate(slots,1):
-        if s['ce'] in PLACEHOLDERS:log(f"第 {n} 位「{s['ce']}」仅保留原礼装，请自行核对卡名和星级。")
-    frame, current, crowns = read_cards(dev, initial, ids, slots)
-    desired = desired_cards(slots, support, crowns)
-    for slot, sid in changes:
-        log(f"第 {slot} 位需换为 {slots[slot-1]['name']}（{sid}）。")
-    for key, value in desired.items():
-        if current.get(key) != value:
-            log(f"{label(key)}  {current.get(key) or '无'} → {value or '无'}")
-    same = ids == target and current == desired and not any(isinstance(v,Conflict) for v in current.values())
-    if same:require_clear(current)
-    if ids==target and not step.get('_forms_ok'):paladin.verify(frame[1],slots,ce.MAA)
-    changed = bool(apply and swaps)
-    require(not cancelled(), '已停止。')
-    if not apply:
-        for key,value in current.items():
-            if isinstance(value,Conflict):log(f'{label(key)}存在冲突。只读检查未卸除，换队时将先卸下再补装。')
-            if value is REMOVE:log(f'{label(key)}无法核验。只读检查未卸除，换队时将先卸下再按方案补装。')
-    if apply and not same:
-        # 固定位置不可能在换人后凭空获得冠位资格，提前拦截。
-        require(all(not s['grand'] or n in crowns or ids[n-1] != target[n-1]
-                    for n, s in enumerate(slots, 1)),
-                '固定从者缺少计划所需的冠位礼装槽。')
-        for slot, sid in changes:
-            log(f"正在选择第 {slot} 位 {slots[slot-1]['name']}…")
-            frame = dev.servant(frame, slot, sid)
-        require(roster(frame[1], support,dev.own_only) == target, '替换后的阵容不符，已停止。')
-        if changes:
-            # 冠位资格随从者切换。替换前的礼装快照不能用于下一个人。
-            frame, current, crowns = read_editor(dev, frame, target, current, ids, slots=slots)
-            check_grand(crowns,target)
-            desired = desired_cards(slots, support, crowns)
-        frame = equip_plan(dev,frame,current,desired,target,crowns,slots)
-        frame, before_save, _ = read_editor(dev, frame, target, slots=slots)
-        if not step.get('_forms_ok'):paladin.verify(frame[1],slots,ce.MAA)
-        require_clear(before_save)
-        require(before_save == desired and not cancelled(), '编制复核未通过或操作已中止，未保存。')
-        if frame[2]=='edit':
-            log('已逐位核实从者和礼装，正在保存编制。')
-            final = dev.act(frame, (1159, 668), ('confirm',), save=True, delay=1.65)
-        else:
-            require(frame[2]=='confirm','未识别队伍确认页。')
-            log('游戏已自动返回确认页，正在复核整队。')
-            final=frame
-        ids = roster(final[1], support,dev.own_only)
-        require(ids == target, '保存后队伍与目标不符。')
-        frame, current, _ = read_cards(dev, final, ids, slots)
-        if not step.get('_forms_ok'):paladin.verify(frame[1],slots,ce.MAA)
-        require_clear(current)
-        if current != desired:
-            details = [f"{label(k)} 实际为「{current.get(k) or '无'}」，计划为「{desired.get(k) or '无'}」"
-                       for k in sorted(current.keys() | desired.keys()) if current.get(k)!=desired.get(k)]
-            raise RuntimeError('保存后礼装不符。'+'。'.join(details))
-        same = changed = True
-    require(not cancelled(), '已停止。')
-    dev.guard()
-    return dict(same=same, changed=changed, ids=ids, support=support, slots=slots,
-                cards=current, target_ids=target, target_cards=desired, own_only=dev.own_only)
+    io = FormationIO(
+        roster=roster, faces=faces, crowns=_crowns, read_cards=read_cards,
+        read_editor=read_editor, equip_plan=equip_plan,
+        fit_grand=fit_grand,
+        verify_form=None if step.get('_forms_ok') else lambda image, slots: paladin.verify(image, slots, ce.MAA),
+    )
+    task = FormationTask(dev, slots, io, log, cancelled)
+    return task.run(locked, switch=switch, apply=apply)

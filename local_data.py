@@ -13,7 +13,7 @@ import deskcfg as dc
 DATA=dc.STATE/'sync'
 FIELDS={
     'userSvtCollection': 'svtId status friendship friendshipRank friendshipExceedCount maxLimitCount costumeIds',
-    'userSvt': 'svtId status lv limitCount transformVal dispLimitCount2 dispLimitCount',
+    'userSvt': 'svtId status lv limitCount exceedCount transformVal dispLimitCount2 dispLimitCount',
     'userSvtGrand': 'svtId',
     'userSvtStorage': 'svtId status'
 }
@@ -48,6 +48,28 @@ def capture_roots():
             if current not in roots:roots.append(current)
     return roots
 
+def resource_fields(body,uid):
+    # 只转发可识别的数值，不向浏览器传送登录凭据、用户 ID 或其他道具。
+    def number(v):
+        if type(v) is int and 0<=v<=999999999:return v
+        if type(v) is str and v.isascii() and v.isdigit() and len(v)<=9:return int(v)
+    games=body.get('userGame')
+    if not isinstance(games,list) or len(games)!=1 or not isinstance(games[0],dict):return {}
+    if str(games[0].get('userId',uid))!=uid:return {}
+    g=games[0]
+    game={k:number(g[k]) for k in ('lv','actMax','stone','freeStone','chargeStone') if k in g}
+    items=body.get('userItem')
+    resources=[]
+    if isinstance(items,list):
+        for row in items:
+            if not isinstance(row,dict) or str(row.get('userId',uid))!=uid:continue
+            item=number(row.get('itemId'))
+            # 1000 为普通梦火，1001 大梦火不计入此次开放。
+            if item in (100,101,102,104,1000):
+                resources.append(dict(itemId=item,num=number(row.get('num'))))
+    return dict(userGame=[game],userItem=resources)
+
+
 def clean_capture(path):
     require(not path.is_symlink() and path.resolve().parent in capture_roots(), '登录数据路径异常。')
     stat=path.stat()
@@ -73,13 +95,15 @@ def clean_capture(path):
     require(data['userSvt'] and any(str(r.get('friendship','')).isdecimal() for r in rows),
             '登录数据缺少从者或羁绊点数。')
     require(path.stat().st_size==stat.st_size and path.stat().st_mtime_ns==stat.st_mtime_ns,'文件正在写入。')
-    return dict(stamp=stamp,profile=profile,data=data)
+    return dict(stamp=stamp,profile=profile,data=data,resources=resource_fields(body,uid))
 
 class Captures:
     def __init__(self):
         self.lock=threading.RLock()
         self.cache=None
         self.signature=None
+        # 仅缓存文件指纹对应的账号摘要和登录时间，不在内存中囤积整批抓包。
+        self.metadata={}
     def files(self):
         registered={}
         try:
@@ -96,25 +120,64 @@ class Captures:
         return sorted(registered.values(),reverse=True)[:100]
     def index(self):
         return [dict(key=k,date=t//1000000000) for t,k,_ in self.files()]
+    def _inventory(self):
+        files=self.files()
+        self.metadata={k:self.metadata[k] for _,k,_ in files if k in self.metadata}
+        return files
+    def _capture(self,key,path):
+        snap=clean_capture(path)
+        snap['captureName']=path.name
+        self.metadata[key]=(snap['profile'],snap['stamp'])
+        return snap
+    def source(self,profile,stamp=0):
+        """按需查询本账号的最新抓包与已载入底档。不会切换当前选档。"""
+        result=dict(latestStamp=0,latestName='',captureName='')
+        if not profile:return result
+        with self.lock:
+            for modified,key,path in self._inventory():
+                if key not in self.metadata:
+                    if time.time()-modified/10**9<2:continue
+                    try:self._capture(key,path)
+                    except (ValueError,IndexError,KeyError,TypeError,AttributeError):
+                        self.metadata[key]=('',0)
+                    except Exception:continue
+                owner,login=self.metadata[key]
+                if owner!=profile:continue
+                if login>result['latestStamp']:
+                    result.update(latestStamp=login,latestName=path.name)
+                if login==stamp and not result['captureName']:
+                    result['captureName']=path.name
+            return result
     def latest(self,file=''):
         with self.lock:
-            files=self.files()
+            files=self._inventory()
             if not files:return None
-            item=files[0] if not file else next((row for row in files if row[1]==file),None)
-            require(item,'所选记录已经变化，请刷新列表。')
-            stamp,k,path=item
-            if self.signature!=(k,path):
+            if file:
+                files=[row for row in files if row[1]==file]
+                require(files,'所选记录已经变化，请刷新列表。')
+            # 文件复制会改变修改时间。用登录时间选新快照，同一批目录只解析一次。
+            signature=tuple((k,path) for _,k,path in files)
+            if self.signature==signature:return self.cache
+            best=None
+            for modified,key,path in files:
+                # 正常写入的文件不会早于该次登录，避免每次轮询都读遍历史。
+                if best and modified//10**9<=best['stamp']:break
                 try:
-                    require(time.time()-stamp/1000000000>=2,'文件尚未写完。')
-                    fresh=clean_capture(path)
-                except Exception:raise RuntimeError('文件尚未写完或不是有效的登录数据，已保留原账号。') from None
-                self.cache=fresh
-                self.signature=(k,path)
-            return self.cache
+                    require(time.time()-modified/10**9>=2,'文件尚未写完。')
+                    fresh=self._capture(key,path)
+                except Exception:
+                    if best is not None:continue
+                    raise RuntimeError('文件尚未写完或不是有效的登录数据，已保留原账号。') from None
+                if not best or fresh['stamp']>best['stamp']:best=fresh
+            self.cache=best
+            self.signature=signature
+            return best
     def summary(self,full=False,file=''):
         snap=self.latest(file)
         if not snap:return None
         result={k:snap[k] for k in ('profile','stamp')}
+        result['captureName']=snap.get('captureName','')
+        result['resources']=snap.get('resources',{})
         result['verified']=confirmed(snap['profile'])
         if full:result['data']=snap['data']
         return result

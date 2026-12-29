@@ -1,4 +1,4 @@
-羁绊手帐 / FGO Bond Desk  1.0.3
+羁绊手帐 / FGO Bond Desk  1.1.1-beta
 2026-12-26  Windows x64
 
 FGO Bond Desk desktop modifications © 2026 donkey
@@ -18,7 +18,7 @@ progress tracking and optional budgeted bond-cap operations. No original player
 account, hand-written test plan or login response is required to build this package.
 
 The matching complete application source is provided alongside the Windows ZIP
-as BondDesk-1.0.3-source.zip. Distributors should make the corresponding
+as BondDesk-1.1.1-beta-source.zip. Distributors should make the corresponding
 source and these notices available with the executable.
 
 Game catalog and quest data are derived from Chaldea.
@@ -33,7 +33,7 @@ Rights to game materials are separate from the application code license.
 Bundled runtime notices are under notices/. Python and its library notices, Tcl/Tk,
 NumPy and OpenBLAS, OpenCV, PyInstaller bootloader and related licenses are included
 where applicable. Microsoft system runtime libraries are provided under their
-respective Microsoft terms. Pillow is used only to build the icon. MuMu, MaaFgo,
+respective Microsoft terms. Pillow is used for the icon and desktop widget. MuMu, MaaFgo,
 BBchannel, game clients, game accounts and login data providers are not included.
 
 

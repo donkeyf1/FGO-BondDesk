@@ -20,13 +20,14 @@
 .rotation-tag.dim {background:#edf1f4;color:#566a76}
 .rotation-tag.warn {background:#fff1d4;color:#79521a}
 .rotation-details {display:grid;grid-template-columns:repeat(2,minmax(90px,1fr)) minmax(164px,1.5fr);gap:10px}
-.rotation-details label,.rotation-budget label {font-size:13px;min-width:0;font-weight:600;display:grid;gap:6px}
-.rotation-details input,.rotation-budget input {width:100%;min-width:0;font-weight:400}
+.rotation-details label {font-size:13px;min-width:0;font-weight:600;display:grid;gap:6px}
+.rotation-details input {width:100%;min-width:0;font-weight:400}
 .rotation-footer {display:flex;gap:8px;flex-wrap:wrap}
 .rotation-footer .primary {min-width:128px;flex:1}
 .rotation-stop {background:#fff5f4;border:1px solid #e3b4aa;color:#872d20}
 .rotation-sub {padding:10px 12px;display:grid;gap:7px;border-radius:8px;background:#f3f7f7}
-.rotation-budget {display:grid;max-width:18rem}
+.rotation-lantern {display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;font-size:14px;font-variant-numeric:tabular-nums}
+.rotation-lantern span {flex:1 1 240px}
 .rotation-box progress {display:block;appearance:none;width:100%;height:8px;border-radius:8px;overflow:hidden;background:#e3ebeb}
 .rotation-box progress::-webkit-progress-bar {background:#e3ebeb}
 .rotation-box progress::-webkit-progress-value {background:var(--accent);border-radius:8px}
@@ -34,6 +35,29 @@
 .rotation-box details {border-top:1px solid var(--line);padding-top:10px}
 .rotation-box summary {font-size:13px;color:var(--muted)}
 .rotation-box summary+pre {padding:8px 0 0}
+.run-clock {display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px;color:var(--muted)}
+.run-clock b {color:var(--accent);font:600 14px/1.55 Consolas,monospace;font-variant-numeric:tabular-nums}
+.rotation-box #rot-count {margin-left:6px}
+#rot-config {min-width:0;border:0;padding:0}
+#rot-config > summary {display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 10px;color:var(--accent-dark);background:#f0f6f5;border-radius:7px;font-size:14px;cursor:pointer;list-style:none}
+#rot-config > summary::-webkit-details-marker {display:none}
+#rot-config > summary:hover {background:#e6f2ef}
+#rot-config > summary::after {content:'展开 ▾';font-size:13px;font-weight:500;color:var(--accent);margin-left:auto}
+#rot-config[open] > summary::after {content:'收起 ▴'}
+#rot-config-range {font-size:12px;font-weight:400;color:var(--muted)}
+.rot-config-body {display:grid;gap:12px;min-width:0;margin-top:12px}
+#widget-settings {background:#f0f7f6;border:1px solid #d3e6e1;border-radius:10px;padding:12px 14px;margin:14px 0}
+#widget-settings .actions {gap:14px}
+#widget-settings .check {font-size:13px;cursor:pointer}
+#widget-settings .check:has(:disabled) {opacity:.55;cursor:default}
+#widget-settings input {appearance:none;width:32px;height:18px;margin:0;border:0;border-radius:12px;background:#92a4ae;position:relative;cursor:inherit}
+#widget-settings input::after {content:'';position:absolute;top:3px;left:3px;width:12px;height:12px;border-radius:50%;background:white}
+#widget-settings input:checked {background:var(--accent)}
+#widget-settings input:checked::after {left:17px}
+#widget-settings p {margin:7px 0 0;font-size:13px;color:var(--muted);line-height:1.6}
+#widget-settings #widget-warning {color:#922e21}
+#desk-options.widget-only > :not(:first-child):not(#widget-settings) {display:none!important}
+@media (forced-colors:active) {#widget-settings input {appearance:auto} #widget-settings input::after {display:none}}
 .rotation-box button,.rotation-data button,.rotation-strip button{min-height:34px}
 .stage.rot-finished summary::after {content:"已结算";color:var(--accent);font-size:12px;font-weight:600}
 #rot-nav {font-size:12px}

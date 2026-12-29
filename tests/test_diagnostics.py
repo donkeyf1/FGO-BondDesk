@@ -48,7 +48,7 @@ class JournalTest(unittest.TestCase):
             dg.finish(True)
         files=self.archive()
         names=[k for k in files if k.startswith('view-')]
-        self.assertEqual(len(names),6)
+        self.assertEqual(len(names),7)
         events=[json.loads(line) for k,b in files.items() if k.endswith('jsonl') for line in b.splitlines()]
         self.assertEqual(set(names),{x['detailImage'] for x in events if x['event']=='任务暂停'} & set(files))
         self.assertTrue(all(x['recent'][-1]['page']=='ce' for x in events if x['event']=='报错'))
@@ -66,7 +66,8 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(cv2.imdecode(np.frombuffer(crop,np.uint8),1).shape,(490,878,3))
 
     def test_journal(self):
-        self.assertFalse(self.api('info')['enabled'])
+        self.assertTrue(self.api('info')['enabled'])
+        self.api('set',enabled=False)
         dg.start('auto', self.plan, 1, 6)
         self.jobs.log('换段准备  ·  custom-secret-name')
         self.jobs.log('准备第 4 至 6 局。')
@@ -97,6 +98,19 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(rows[-2]['run'], 5)
         self.assertEqual([e['type'] for e in rows[-2]['trace']], ['RuntimeError','FileNotFoundError'])
         self.assertTrue(any('test_diagnostics.py:' in f for f in rows[-2]['trace'][0]['frames']))
+
+    def test_current_module_and_transition_are_visible_in_export(self):
+        dg.start('auto', self.plan, 1, 2)
+        dg.phase('出击准备')
+        dg.phase('战斗与结算')
+        dg.phase('do-not-include-private-input')
+        dg.error('run', RuntimeError('test'))
+        dg.finish(True)
+        archive = self.archive()
+        page = archive['故障索引.html'].decode('utf8')
+        self.assertIn('模块 战斗与结算', page)
+        self.assertIn('进入模块 · 出击准备', page)
+        self.assertNotIn(b'do-not-include-private-input', b''.join(archive.values()))
 
     def test_separate_capture_and_export_consent(self):
         self.assertTrue(self.api('set', enabled=True)['enabled'])
@@ -188,13 +202,40 @@ class JournalTest(unittest.TestCase):
                 self.assertNotIn(item,content)
         self.assertEqual(json.loads(dg._files(dg._LOG)[0].read_text('utf-8').splitlines()[0])['formation'],2)
 
-    def test_last_matching_frame_only(self):
+    def test_all_matching_frames(self):
         self.api('set',enabled=True)
         for _ in range(2):
             dg.start('auto',self.plan,1,5)
             dg.recognition(self.frame,'confirm','PNG')
             dg.finish(True)
-        self.assertEqual(len(dg._files(dg._PHOTO)),1)
+        self.assertEqual(len(dg._files(dg._PHOTO)),2)
+
+    def test_recovery_and_failure_zip(self):
+        import cv2
+        dg.start('auto',self.plan,1,6)
+        dg.recognition(self.frame,'confirm','PNG')
+        dg.message('准备第 4 至 6 局。')
+        dg.incident('恢复预览',self.frame)
+        first=self.api('info')
+        dg.recognition(self.frame+42,'ce','PNG')
+        dg.error('run',RuntimeError('预览失败<script>'))
+        dg.finish(True)
+        state=self.api('info')
+        with self.assertRaises(ValueError):
+            self.archive(attach=True,image=state['image'],revision=first['revision'])
+        f=self.archive(attach=True,image=state['image'],revision=state['revision'])
+        cases=json.loads(f['incidents.json'])
+        self.assertEqual(len(cases),2)
+        self.assertEqual(cases[1]['run'],4)
+        self.assertEqual(len(cases[1]['frames']),2)
+        self.assertNotIn(b'<script>',f['故障索引.html'])
+        for case in cases:
+            for pic in case['frames']:
+                im=cv2.imdecode(np.frombuffer(f[pic['file']],np.uint8),1)
+                self.assertEqual(im.shape,self.frame.shape)
+                self.assertIn(pic['file'].encode(),f['故障索引.html'])
+        self.api('set',enabled=False)
+        self.assertFalse(dg._photos())
 
     def test_daily_rotation_is_bounded(self):
         with patch.object(dg,'_MAX',350):
@@ -205,7 +246,92 @@ class JournalTest(unittest.TestCase):
             self.assertEqual(len([n for n in self.archive() if n.endswith('.jsonl')]),2)
 
     def test_disallow_toggle_while_busy(self):
+        self.api('set',enabled=False)
         self.jobs.busy = True
         with self.assertRaises(RuntimeError):
             self.api('set',enabled=True)
         self.assertFalse(self.api('info')['enabled'])
+
+
+    def test_commands_attached_to_precise_before_frame_and_snapshot(self):
+        import device,bridge,cv2
+        from unittest.mock import Mock
+        dg.start('auto',self.plan,1,6)
+        dev=device.Device(Mock(),lambda:False)
+        status=dict(success=True,device_running=False,device_available=True,ready=True,popup_queue_size=2,
+                    battle_settings=dict(battle_type_index=0,run_times='5',secret='never-export'),
+                    arbitrary='never-export',popups=[dict(title='never-export')])
+        with patch.object(bridge,'_exchange',return_value=status):
+            bridge._request('get_status')
+            bridge._request('get_status')
+        with patch.object(device.subprocess,'check_output',return_value=b''):
+            dg.recognition(self.frame,'ce','PNG')
+            dev.run('shell','input','tap',618,292)
+            dg.recognition(self.frame+11,'ce','PNG')
+            dev.run('shell','input','swipe',616,285,610,680,540)
+            dev.run('shell','dumpsys','never-export')
+            for i in range(6):dg.recognition(self.frame+i+40,'edit' if i%2 else 'sv','PNG')
+        dg.error('run',RuntimeError('测试报错'))
+        dg.message('报错后步骤')
+        dg.finish(True)
+        info=self.api('info')
+        z=self.archive(attach=True,image=info['image'])
+        case=json.loads(z['incidents.json'])[0]
+        self.assertEqual(case['bbcState']['run_times'],5)
+        self.assertEqual(case['bbcState']['popup_queue_size'],2)
+        self.assertIn('bbcAgeMs',case)
+        self.assertEqual(sum(e['event']=='BBC状态' for e in case['before']),1)
+        self.assertEqual(case['after'][0]['message'],'报错后步骤')
+        marked={m['seq']:(m,cv2.imdecode(np.frombuffer(z[pic['file']],np.uint8),1)) for pic in case['frames'] for m in pic.get('marks',[])}
+        self.assertEqual(marked[1][0]['xy'],[618,292])
+        self.assertEqual(marked[2][0]['xy'],[616,285,610,680])
+        self.assertTrue(np.array_equal(marked[1][1],self.frame))
+        self.assertTrue(np.array_equal(marked[2][1],self.frame+11))
+        html=z['故障索引.html'].decode()
+        for key in ['操作时间线','BBC 快照','cx="618" cy="292"','x2="610" y2="680"']:self.assertIn(key,html)
+        self.assertNotIn(b'never-export',b''.join(z.values()))
+        plain=self.archive()
+        self.assertNotIn('<svg',plain['故障索引.html'].decode())
+        self.assertFalse(any(name.startswith('game-') for name in plain))
+
+    def test_static_scene_with_no_model_and_recovery(self):
+        import ds_recovery
+        from unittest.mock import Mock
+        dev=Mock(ds_quest=dict(name='test'),bbc_active=True)
+        dev.cancelled.return_value=False
+        w=dg.BBCStallWatch()
+        dg.start('auto',self.plan,1,6)
+        with patch.object(ds_recovery,'enabled',return_value=False),patch.object(ds_recovery,'decide') as ai:
+            for second in [0,1,12,13,14]:
+                dg.recognition(self.frame,'confirm','PNG',dev)
+                w.observe(self.frame,'disconnect',second,'BBC 网络提示',12)
+            ai.assert_not_called()
+        dev.run.assert_not_called()
+        dg.message('连接已经恢复')
+        dg.finish(False)
+        z=self.archive(attach=True,image=self.api('info')['image'])
+        rows=json.loads(z['incidents.json'])
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['event'],'卡顿')
+        self.assertEqual(rows[0]['seconds'],12)
+        self.assertEqual(rows[0]['after'][0]['message'],'连接已经恢复')
+        self.assertTrue(rows[0]['included'])
+
+    def test_manual_screen_stall_without_capture_and_failed_input(self):
+        import device
+        self.api('set',enabled=False)
+        dg.start('team',self.plan,1,6)
+        dev=device.Device(lambda _:None,lambda:False)
+        with patch('time.monotonic') as clock:
+            for second in range(40):
+                clock.return_value=second
+                dg.recognition(self.frame,'sv','PNG',dev)
+        with patch.object(device.subprocess,'check_output',side_effect=OSError('never-export')):
+            with self.assertRaises(RuntimeError):dev.run('shell','input','tap',380,320)
+        dg.finish(True)
+        z=self.archive()
+        cases=json.loads(z['incidents.json'])
+        self.assertEqual([c['event'] for c in cases],['卡顿','任务暂停'])
+        self.assertFalse(cases[0]['included'])
+        self.assertFalse(cases[0]['after'][0]['sent'])
+        self.assertNotIn(b'never-export',b''.join(z.values()))

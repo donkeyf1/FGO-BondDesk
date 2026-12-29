@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+import bbc_embers
 import bridge
 import embers
 import engine
@@ -25,8 +26,12 @@ class ResumeAfterOverflow(TestCase):
         self.addCleanup(self.lab.doCleanups)
         self.lab.setUp()
         self.lab.mock(rotation_host.dc,'status',return_value={'ocr':True})
-        self.plan,preview=self.lab.prep(embers=dict(mode='store',stars=[5],limit=63,authorized=False))
-        self.assertEqual(preview['embers']['mode'],'store')
+        self.version=self.lab.mock(bbc_embers,'check_version')
+        self.policy=dict(mode='store',stars=[5],nativeBBC=True,limit=0,authorized=False)
+        self.plan,preview=self.lab.prep(embers=self.policy)
+        self.assertEqual(preview['embers'],self.policy)
+        self.version.assert_called_once_with()
+        self.version.reset_mock()
         self.cleaned=[]
         self.handle=embers.handle
         self.clean=self.lab.mock(embers,'handle',side_effect=self.cleanup_inventory)
@@ -43,6 +48,33 @@ class ResumeAfterOverflow(TestCase):
     def tearDown(self):
         self.assertEqual(self.lab.leases,[])
         self.assertEqual(self.lab.live,fixture.strategy())
+
+    def test_old_ui_cannot_request_storage_sale_or_training(self):
+        for mode,limit in [('store',63),('sell',105),('both',0),('train',0)]:
+            old=dict(mode=mode,stars=[5],limit=limit,authorized=mode in ('sell','both'))
+            with self.subTest(mode=mode),self.assertRaisesRegex(RuntimeError,'处理方式已更新'):
+                self.lab.prep(embers=old,training=[dict(id=800100,level=90)] if mode=='train' else [])
+        self.version.assert_not_called()
+        self.clean.assert_not_called()
+        watch.launch.assert_not_called()
+
+    def test_native_authorizations_checked_before_connecting(self):
+        target=[dict(id=800100,level=90)]
+        for opts,training in [(self.policy,target),(dict(self.policy,trainAuthorized=True),[]),
+                              (dict(self.policy,mode='sell',stars=[3],qpOverflow=False),[])]:
+            with self.subTest(opts=opts),self.assertRaisesRegex(RuntimeError,'授权|同意'):
+                self.lab.prep(embers=opts,training=training)
+        self.version.assert_not_called()
+        self.clean.assert_not_called()
+        watch.launch.assert_not_called()
+
+    def test_old_bbc_cannot_fall_back_to_legacy_cleanup(self):
+        self.version.side_effect=RuntimeError('旧版 BBC')
+        with self.assertRaisesRegex(RuntimeError,'旧版 BBC'):
+            self.lab.prep(embers=self.policy)
+        self.version.assert_called_once_with()
+        self.clean.assert_not_called()
+        watch.launch.assert_not_called()
 
     def test_partial_commit_full_then_only_remaining_runs(self):
         # Watch sees a real battle/loot transition and a full-dialog handoff.
@@ -152,6 +184,7 @@ class ResumeAfterOverflow(TestCase):
     def test_default_stop_leaves_full_dialog_intact(self):
         plan,preview=self.lab.prep()
         self.assertEqual(preview['embers']['mode'],'stop')
+        self.version.assert_not_called()
         self.clean.side_effect=self.handle
         dismiss=self.lab.mock(overflow,'dismiss')
         watch.launch.side_effect=overflow.Full(0)

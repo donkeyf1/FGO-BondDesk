@@ -19,6 +19,27 @@ def panel(state='off',x=687):
 
 
 class Gear(unittest.TestCase):
+    def test_confirm_thumbnail_does_not_override_verified_outfit(self):
+        dev=Mock()
+        dev.wait.return_value=(None,np.zeros((720,1280,3),np.uint8),'confirm')
+        with patch.object(gear,'wait_selector'),patch.object(gear,'selector',return_value=True), \
+                patch.object(gear,'preview',return_value=9) as preview,patch.object(gear,'tap') as tap, \
+                patch.object(gear,'equipped',side_effect=AssertionError('unexpected thumbnail check')), \
+                patch.object(gear,'on_team',return_value=True):
+            gear.choose_master(dev,'决战服',[])
+            self.assertTrue(tap.call_args.args[2]((None,object(),None)))
+            preview.return_value=65
+            self.assertFalse(tap.call_args.args[2]((None,object(),None)))
+
+    def test_rounded_thumbnail(self):
+        import cv2
+        t=np.random.default_rng(17).integers(0,256,(143,98,4),dtype=np.uint8)
+        t[:,:,3]=255
+        a=np.zeros((720,1280,3),np.uint8)
+        a[654:707,36:73]=cv2.resize(t,(37,53),interpolation=cv2.INTER_AREA)[:,:,:3]
+        self.assertLess(gear.equipped(a,[t]),1)
+        self.assertGreater(gear.equipped(a,[t[::-1].copy()]),26)
+
     def test_tea_follows_icon_not_column(self):
         for x in [437,687]:
             for state in ['off','on']:
@@ -64,15 +85,45 @@ class Gear(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'关闭出击道具'):gear.master(dev,{})
         dev.run.assert_not_called()
 
-    def test_placeholder_keeps_card_but_not_empty_or_conflict(self):
-        k=(1,'ce')
-        slots=[{'ce':'其它五星'}]
-        for value in [runner.REMOVE,'普通礼装']:
-            self.assertEqual(runner.keep_cards({k:value},slots)[k],'其它五星')
-        for value in ['',runner.Conflict('其它')]:
-            with self.assertRaisesRegex(RuntimeError,'手动装备'):runner.keep_cards({k:value},slots)
-        with self.assertRaisesRegex(RuntimeError,'其他栏'):
-            runner.keep_cards({k:'午餐'},slots+[{'ce':'午餐'}])
+    def placeholders(self,normal,other='',goal='',grand=''):
+        slots=[dict(ce='',grand='') for _ in range(6)]
+        slots[1].update(ce='其它五星',grand=grand)
+        slots[2].update(name='助战',ce='助战礼装')
+        slots[3]['ce']=goal
+        current={(i,'ce'):'' for i in (1,2,4,5,6)}
+        current[2,'ce']=normal
+        current[2,'grand']=''
+        current[4,'ce']=other
+        runner.keep_cards(current,slots)
+        desired=runner.desired_cards(slots,3,{2},current,Mock())
+        return current,desired
+
+    def test_placeholder_accepts_manual_empty_and_preserves_existing_ce(self):
+        for value in ['',runner.REMOVE,'普通礼装','助战礼装']:
+            current,desired=self.placeholders(value)
+            self.assertEqual(current[2,'ce'],'其它五星' if value else '')
+            self.assertEqual(runner.sequence(current,desired),[])
+            self.assertNotIn((3,'ce'),desired)
+
+    def test_placeholder_empty_does_not_skip_named_grand_or_other_slots(self):
+        current,desired=self.placeholders('',other='午餐',goal='午餐',grand='检查报告')
+        self.assertEqual(runner.sequence(current,desired),[((2,'grand'),'','检查报告')])
+
+    def test_placeholder_conflict_clears_and_named_target_gets_card(self):
+        current,desired=self.placeholders(runner.Conflict('午餐'),runner.Conflict('午餐'),'午餐')
+        moves=runner.sequence(current,desired)
+        self.assertEqual(desired[2,'ce'],'')
+        self.assertEqual(moves[0][0],(2,'ce'))
+        self.assertTrue(all(new not in runner.PLACEHOLDERS for _,_,new in moves))
+        for key,old,new in moves:current[key]=new
+        self.assertEqual(current,desired)
+        self.assertEqual(current[4,'ce'],'午餐')
+
+    def test_placeholder_yields_to_named_target_before_search(self):
+        current,desired=self.placeholders('午餐',goal='午餐')
+        self.assertEqual(runner.transfer.candidate(current,desired,3,{2}),((2,'ce'),(4,'ce')))
+        self.assertEqual(desired[2,'ce'],'')
+        self.assertEqual(runner.sequence(current,desired),[((2,'ce'),'午餐',''),((4,'ce'),'','午餐')])
 
     def test_badge_timeout_inspects_only_owned_and_cancels(self):
         frame=(None,np.zeros((720,1280,3),np.uint8),'confirm')

@@ -5,6 +5,8 @@ import re, threading, time, csv, os, secrets
 import batchcfg, scriptbank, embers
 import bridge, engine, local_data as pd, planbundle, runner, stagegoals, lineup
 import deskcfg as dc
+import widget_events
+from widget_status import RunDisplay
 from device import require
 captures=pd.Captures()
 KEY=re.compile('[0-9a-f]{24}')
@@ -30,6 +32,16 @@ def save_run(k,lo,hi,rows=None):
     rec['modified']=int(time.time())
     pd.write(byplan(k),rec)
 
+def save_extra(k,at,ordinal,rows,sid):
+    rec=history(k)
+    require(rec['intervals'] and rec['intervals'][-1][1]==at,'补刷未关联已结算段末。')
+    extra=rec.setdefault('extras',{}).setdefault(str(at),[])
+    require(len(extra)+1==ordinal,'补刷记录有变化，未重复入账。')
+    extra.append(dict(id=sid,rows=rows))
+    rec['modified']=int(time.time())
+    pd.write(byplan(k),rec)
+
+
 def save_cut(k,after,end,targets):
     rec=history(k)
     require(rec['intervals'] and rec['intervals'][-1][1]==after and after<end and targets
@@ -38,6 +50,32 @@ def save_cut(k,after,end,targets):
     rec.setdefault('cuts',[]).append(dict(after=after,end=end,targets=list(targets.items())))
     rec['modified']=int(time.time())
     pd.write(byplan(k),rec)
+
+def save_supply(k,snapshot):
+    # 回调按同一任务启动前的基数生成绝对值。必须重读进度，避免覆盖其他结算字段。
+    rec=history(k)
+    previous=rec.get('supply',{})
+    if previous==snapshot:return
+    # 实测补给可能先于结算。预估、待确认和 AP 余量变动不刷新实耗时间。
+    def observed(data):
+        fruit=data.get('observed',{} if data.get('estimated') else data.get('fruit',{}))
+        return data.get('stones',0)+sum(fruit.values())
+    if observed(snapshot)>observed(previous):rec['supplyModified']=int(time.time())
+    rec['supply']=snapshot
+    pd.write(byplan(k),rec)
+
+def save_level(k,run_number,sid,level):
+    if type(sid) is str and sid.isascii() and sid.isdigit() and len(sid)<=10:sid=int(sid)
+    if not (type(run_number) is int and run_number>0 and type(sid) is int and sid>0
+            and type(level) is int and 1<=level<=15):return False
+    rec=history(k)
+    if not any(lo<=run_number<=hi for lo,hi in rec['intervals']):return False
+    changes=rec.setdefault('levels',{}).setdefault(str(run_number),[])
+    if [sid,level] in changes:return False
+    changes.append([sid,level])
+    rec['modified']=int(time.time())
+    pd.write(byplan(k),rec)
+    return True
 
 def cap(n,lo,hi):
     return type(n) is int and lo<=n<=hi
@@ -58,9 +96,12 @@ def form_reminders(bundle,first,last,own):
             out.append(dict(name=s['name'],form=form,condition=rule,first=max(step['start'],first)))
     return out
 
+import supply
+
 class Jobs:
     def __init__(self):
         self.lock=threading.RLock()
+        self.display=RunDisplay(dc.USER)
         self.plans={}
         self.busy=False
         self.active=''
@@ -73,6 +114,7 @@ class Jobs:
         self.failed=False
         self.last=time.monotonic()
         self.pause_dialogs=0
+        self.exiting=False
         self.ticket=None
         self.picking=False
         self.launching=False
@@ -85,6 +127,19 @@ class Jobs:
         # 浏览器在后台可能长时间不再轮询。等待玩家查看暂停提醒期间仍需提供存档和日志。
         with self.lock:
             return self.working() or time.monotonic()-self.last<180
+
+    def request_exit(self):
+        # 使用与手动暂停相同的取消信号，让任务自行归还 BBC 脚本并写完回执。
+        with self.lock:
+            self.exiting=True
+            self.ticket=None
+            self.stop.set()
+            if dc.installer.state['busy']:dc.installer.cancel.set()
+
+    def finishing(self):
+        # 已弹出的暂停提醒和未提交的目录选择框均不应使主进程常驻。
+        with self.lock:
+            return self.busy or self.launching or dc.installer.state['busy']
 
     def notify_pause(self,text):
         try:
@@ -130,6 +185,8 @@ class Jobs:
     def status(self,k):
         with self.lock:
             return dict(busy=self.busy,active=self.active,job=self.job,mode=self.mode,
+                        widget=self.display.state(),
+                        supply=self.meter.stats() if self.active==k and getattr(self,'meter',None) else None,
                         title=self.title,message=self.line,logs=list(self.logs),failed=self.failed,**self.progress(k))
     def preflight(self,d):
         with self.lock:
@@ -143,15 +200,31 @@ class Jobs:
             require(type(own) is bool,'编队核对开关无效。')
             # 仅绑定本次确认。切换核对策略不应改变方案标识或清空结算历史。
             selected=lineup.normalize(d.get('fixedSlots'))
-            b=dict(b,_own_only=own,_fixed=selected)
-            batchcfg.associate(b,d)
+            exact=d.get('strictSlots',False)
+            require(type(exact) is bool,'站位设置无效。')
+            b=dict(b,_own_only=own,_fixed=selected,_strict_slots=exact)
             b['_embers']=embers.policy(d.get('embers') if d.get('mode')=='auto' else None)
+            import training
+            b['_training']=training.targets(d.get('training') if d.get('mode')=='auto' else None)
+            if b['_embers']['mode']=='train':require(b['_training'],'请选择强化目标。')
+            if b['_training']:require(b['_embers']['mode']!='stop','请设置满仓处理方式。')
+            require(b['_embers']['mode']=='stop' or b['_embers'].get('nativeBBC'),
+                    '种火处理方式已更新，请重新打开手帐选择 BBC 处理范围并授权。')
+            if b['_embers'].get('nativeBBC'):
+                require(bool(b['_training'])==b['_embers'].get('trainAuthorized',False),'请重新核对 BBC 强化名单并授权。')
+                import bbc_embers
+                if b['_embers'].get('trainLimit'):
+                    bbc_embers.check_version(b['_embers']['trainLimit'])
+                else:
+                    bbc_embers.check_version()
             if b['_embers']['mode']!='stop':
                 require(dc.status()['ocr'],'自动处理种火需要本机文字识别组件，请先在设置中获取资源。')
             first,last=d['first'],d['last']
             require(cap(first,1,b['runs']) and cap(last,first,b['runs']),'起始局或结束局超出计划。')
             mode=d['mode']
             require(mode in ('check','team','auto'),'不支持的操作。')
+            b['_stone']=supply.policy(d.get('stone'),mode)
+            if b['_stone']:require(dc.status()['ocr'],'碎石需要本机文字识别组件。')
             early=d.get('endOnCap',False)
             require(type(early) is bool and (not early or mode=='auto'),'提前收段设置无效。')
             b['_end_on_cap']=early
@@ -161,7 +234,9 @@ class Jobs:
             pending=current.get('pending') or current.get('state')=='running'
             ack=bool(pending or (current and current.get('next')!=first))
             auto=mode=='auto' and d.get('autoFeed') is True
-            limit=d.get('limit',0)
+            require(type(d.get('catchUp',True)) is bool,'补刷开关无效。')
+            b['_catch_up']=auto and d.get('catchUp',False)
+            verify_first=first
             if mode=='auto':
                 if profile and not b['_manual']:
                     latest=captures.latest()
@@ -171,35 +246,44 @@ class Jobs:
                 if rec['intervals']:require(first>rec['intervals'][-1][1],'该局已核实结算，不能重复开战。')
                 if rec.get('cuts'):
                     require(first>rec['cuts'][-1]['end'],'该段已经提前满绊，请从下一段开始。')
+                b['_extras']=rec.get('extras',{})
                 if rec['intervals'] and first==rec['intervals'][-1][1]+1:
+                    if b['_catch_up'] and any(f['afterRun']==first-1 and pd.feed_record(profile,f['id'],f.get('level')).get('state')!='done' for f in b['feeds']):
+                        verify_first=first-1
+                        b['_resume_extra']=True
                     lo=max(first-5,rec['intervals'][-1][0])
                     b['_score_history']={n:rec.get('scores',{}).get(str(n)) for n in range(lo,first)}
-                require(b['_allow_items'] or not any(s['tea'] for s in b['steps'] if s['start']<=last and s['end']>=first),
-                        '本段规划需要茶壶。请核对游戏设置并勾选「允许自动使用出击道具」。')
                 if current.get('state')=='feeds':
                     require(current.get('next')==first,'请先确认当前时点全部梦火并从存档的下一局恢复。')
-            events=[f for f in b['feeds'] if first-1<=f['afterRun']<=last]
+            batchcfg.associate(b,dict(d,first=verify_first))
+            if mode=='auto':
+                require(b['_allow_items'] or not any(s['tea'] for s in b['steps'] if s['start']<=last and s['end']>=first),
+                        '本段规划需要茶壶。请核对游戏设置并勾选「允许自动使用出击道具」。')
+            # 同一账号可能在另一个方案中已开放相同上限。仅计本次仍需执行的节点。
+            opened={(str(row['id']),row['level']) for row in pd.confirmed(profile)}
+            events=[f for f in b['feeds'] if first-1<=f['afterRun']<=last
+                    and (str(f['id']),f.get('level')) not in opened]
             if auto:
                 require(profile and dc.status()['ocr'],'自动喂梦火需要已同步的账号及本机文字识别组件。')
-                require(cap(limit,1,9999),'请限定本次可用的梦火数。')
                 require(all(f.get('level') in range(11,16) for f in events),'计划缺少梦火目标等级。')
-            forms=form_reminders(b,first,last if mode=='auto' else first,own)
+            forms=form_reminders(b,verify_first,last if mode=='auto' else first,own)
             b['_forms']=forms
             fixed=support=None
-            if selected is not None or b['_auto_slots'] or b['_bindings'] or b['_auto_master']:
+            if exact or selected is not None or b['_auto_slots'] or b['_bindings'] or b['_auto_master']:
                 cfg=bridge.bbc_idle(serial)
-                fixed,sync=runner.validate_range(b,cfg,first,last if mode=='auto' else first)
+                fixed,sync=runner.validate_range(b,cfg,first-int(bool(b.get('_resume_extra'))),last if mode=='auto' else first)
                 support=b['_preview'][0]['support']
                 if b['_bindings'] and mode!='check':bridge.scripts_ready()
                 if mode=='auto' and sync:bridge.slots_ready()
                 b['_script']=bridge.config_id(cfg)
             self.ticket=(secrets.token_hex(16),time.monotonic()+180,k,b,profile,mode,first,last,serial,ack,
-                         dict(remain=limit,profile=profile,plan=k) if auto else None,current)
-            return dict(ticket=self.ticket[0],saved=current,ack=ack,events=events,auto=auto,ownOnly=own,endOnCap=early,
+                         dict(profile=profile,plan=k) if auto else None,current)
+            return dict(ticket=self.ticket[0],stone=b['_stone'],training=b['_training'],catchUp=b['_catch_up'],saved=current,ack=ack,events=events,auto=auto,ownOnly=own,endOnCap=early,
                         title=b['quest']['name'],ap=b['quest'].get('ap'),forms=forms,
                         fixedSlots=selected,locked=fixed,supportSlot=support,bindings=b.get('_preview',[]),allowItems=b['_allow_items'],embers=b['_embers'])
     def start(self,d):
         with self.lock:
+            require(not self.exiting,'手帐正在退出。')
             t=self.ticket
             require(not self.busy and not self.picking and not self.launching and not dc.installer.state["busy"] and t and t[0]==d.get('ticket') and time.monotonic()<t[1],
                     '确认已过期或任务已启动，请重新核对。')
@@ -211,14 +295,28 @@ class Jobs:
                 require(latest and latest['profile']==profile and latest['stamp']==b.get('_snapshot'),
                         '登录数据变化，请先同步后重算。')
             if mode=='auto' and ack:require(d.get('ack') is True,'请先确认战果和梦火状态。')
+            if d.get('claimBond') is True:
+                require(mode=='auto' and ack and engine.can_claim(current,first)
+                        and not engine.feed_message(b,first-1),'此任务不适用牵绊结算补记。')
+                b['_claim_bond']=True
             if mode!='check' and b['_forms']:
                 require(d.get('formsConfirmed') is True,'请在启动时确认所选局数范围内的战斗形象。')
+            if b.get('_training'):require(d.get('trainAck') is True,'本次强化未授权。')
+            self.meter=b['_supply']=supply.Meter(b.get('_stone'),d.get('stoneAck'),b['quest'].get('ap')) if mode=='auto' else None
+            if self.meter:
+                def record_supply(snapshot):
+                    with self.lock:save_supply(k,snapshot)
+                self.meter.start_estimate(d.get('apMax'),d.get('apStart'),
+                                          previous=history(k).get('supply'),save=record_supply)
             b['_forms_ok']=True
+            if mode=='auto':prior=history(k)
             self.busy=True
             self.stop=threading.Event()
             self.job=secrets.token_hex(10)
             self.active=k
             self.mode=mode
+            if mode=='auto':
+                self.display.begin(self.job,k,b.get('runs',last),prior,first,last,d.get('widgetSeed'))
             self.title=b['quest']['name']
             self.logs.clear()
             self.failed=False
@@ -226,6 +324,7 @@ class Jobs:
             self.log(f'{self.title} · 第 {first} 至 {last} 局')
             self.log('仅核对自有编队，保留助战位置，跳过助战从者和礼装。' if b['_own_only']
                      else '同时核对助战从者和礼装。')
+            @widget_events.bind(self.display if mode=='auto' else None)
             def work():
                 diagnostics.start(mode,b,first,last)
                 failed=False
@@ -236,7 +335,7 @@ class Jobs:
                         if b.get('_script') and bridge.config_id(cfg)!=b['_script']:
                             raise RuntimeError('BBC 脚本已改变，请重新确认固定站位。')
                         if mode=='auto':engine.validate_config(cfg,allow_clear=True)
-                        fixed,sync=runner.validate_range(b,cfg,first,last if mode=='auto' else first)
+                        fixed,sync=runner.validate_range(b,cfg,first-int(bool(b.get('_resume_extra'))),last if mode=='auto' else first)
                         if mode=='auto' and sync:bridge.slots_ready()
                         if self.stop.is_set():raise RuntimeError('已请求暂停。')
                         if b['_bindings'] and mode!='check':bridge.scripts_ready()
@@ -251,8 +350,20 @@ class Jobs:
                         nonlocal actual
                         with self.lock:
                             save_run(k,n-1,n-1,rows)
+                            self.display.advance()
                             actual+=1
                             self.line=f'计划第 {n-1} 局已结算 · 本次实刷 {actual} 局'
+                    def extra(at,ordinal,rows,sid):
+                        nonlocal actual
+                        with self.lock:
+                            save_extra(k,at,ordinal,rows,sid)
+                            self.display.advance()
+                            actual+=1
+                            self.line=f'第 {at} 局后补刷已结算 {ordinal} 局 · 本次实刷 {actual} 局'
+                    b['_record_extra']=extra
+                    def record_level(run_number,sid,level):
+                        with self.lock:return save_level(k,run_number,sid,level)
+                    b['_record_level']=record_level
                     def complete_stage(after,end,targets):
                         with self.lock:save_cut(k,after,end,targets)
                     transport=dc.devices(True).transport(serial)
@@ -263,10 +374,17 @@ class Jobs:
                     failed=True
                     text=str(exc) or '执行异常，请核对游戏与 BBC。'
                     need=True
-                notify=need and os.name=='nt'
+                if self.meter:
+                    try:self.meter.flush()
+                    except Exception as exc:
+                        diagnostics.error('supply',exc)
+                        failed=need=True
+                        text+=' 补给记录未能写入，请检查存档目录。'
                 with self.lock:
+                    notify=need and os.name=='nt' and not self.exiting
                     if notify:self.pause_dialogs+=1
                     self.busy=False
+                    if mode=='auto':self.display.finish(self.stop.is_set(),need or failed,text)
                     self.failed=need
                     self.line=text
                     self.log(text)
@@ -278,6 +396,13 @@ class Jobs:
     def api(self,d):
         self.last=time.monotonic()
         op=d['op']
+        if op=='widget-settings':
+            if 'visible' not in d and 'topmost' not in d:return self.display.state()
+            return self.display.configure(d.get('visible'),d.get('topmost'))
+        if op=='widget-rewards':
+            return dict(accepted=self.display.update_rewards(d))
+        if op=='widget-wait':
+            return dict(changed=self.display.wait(d.get('job'),d.get('completed')))
         if op in ('diag-info','diag-set','diag-export','diag-web'):
             with self.lock:
                 if op=='diag-set':
@@ -287,6 +412,13 @@ class Jobs:
         if op=='state':return self.status(k)
         if op=='instance':return d['challenge']
         if op=='version':return dict(version=dc.VERSION)
+        if op in ('ds-status','ds-save','ds-test','ds-clear'):
+            import ds_recovery
+            if op in ('ds-save','ds-clear'):
+                with self.lock:
+                    require(not self.busy,'请等待本次周回结束后再修改 AI 设置。')
+                    return ds_recovery.api(d)
+            return ds_recovery.api(d)
         if op=='settings':return dc.status(scan=True)
         if op=='install-state':return dc.installer.state
         if op=='cancel-install':
@@ -294,6 +426,7 @@ class Jobs:
             return dc.installer.state
         if op in ('install','diagnose'):
             with self.lock:
+                require(not self.exiting,'手帐正在退出。')
                 require(not self.busy and not self.picking and not self.launching and not dc.installer.state['busy'],'请等待当前任务或资源导入结束。')
                 if op=='diagnose':return dc.diagnose(d.get('serial',''))
                 self.ticket=None
@@ -301,6 +434,7 @@ class Jobs:
         if op in ('launch-bbc','ensure-bbc'):
             automatic=op=='ensure-bbc'
             with self.lock:
+                require(not self.exiting,'手帐正在退出。')
                 require(not self.launching,'手帐正在连接 BBC，请稍候。')
                 require(not self.busy and not self.picking and not dc.installer.state['busy'],'请先完成当前任务或目录设置。')
                 if automatic:require(k in self.plans,'方案已变化，请重新选择方案。')
@@ -312,7 +446,10 @@ class Jobs:
             finally:
                 with self.lock:self.launching=False
         if op=='script-catalog':
-            return dict(scripts=scriptbank.catalog())
+            with self.lock:
+                plan=self.plans.get(k)
+                steps=plan[0]['steps'] if plan and d.get('match') is True else None
+            return dict(scripts=scriptbank.catalog(steps) if steps else scriptbank.catalog())
         if op=='read-slots':
             with self.lock:
                 require(not self.busy and not self.launching,'请等待当前任务结束。')
@@ -324,11 +461,15 @@ class Jobs:
                 return dict(locked=sorted(lineup.fixed_slots(cfg,pins)),support=cfg['assistIdx']+1)
         if op=='detect-device':
             require(not self.busy,'请等待当前任务结束。')
-            return dc.detect()
+            return dc.detect(allow_exit=d.get('rotation') is True)
         if op=='receipts':
             profile=d.get('profile','')
             require(valid(profile,KEY),'请选择账号。')
             return pd.confirmed(profile)
+        if op=='folder-source':
+            profile,stamp=d.get('profile'),d.get('stamp',0)
+            require(valid(profile,KEY) and cap(stamp,0,10**11),'账号或抓包时间无效。')
+            return captures.source(profile,stamp)
         if op=='folder-state':return captures.summary(d.get('full') is True, d.get('file',''))
         if op=='folder-files':return captures.index()
         if op=='choose':

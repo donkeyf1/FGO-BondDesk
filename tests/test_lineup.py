@@ -48,6 +48,44 @@ class Rules(TestCase):
             with self.subTest(change=change),self.assertRaisesRegex(RuntimeError,'依赖第'):
                 lineup.fixed_slots(cfg(**change),[1,2])
 
+    def test_swap_out_placeholder_all_front_reserve_pairs_and_directions(self):
+        for front in (1,2,3):
+            for reserve in (4,5,6):
+                for pair in ([front,reserve],[reserve,front]):
+                    with self.subTest(pair=pair):
+                        script=cfg(round1_turn0_skill=[[12,*pair],front*3,[front*3-1,front]],
+                                   round1_turn0_np=[front],usedServant=[reserve-1,0,1,2])
+                        ref=lineup.references(script)
+                        self.assertEqual(ref,{reserve:{'换人','技能','技能目标','宝具','操作序列'}})
+                        script['round1_turn0_skill'].insert(0,front*3)
+                        self.assertIn('技能',lineup.references(script)[front])
+
+    def test_swap_real_script_front_is_free_only_after_swap(self):
+        script=cfg(assistIdx=2,servant_2_name='角色3',servant_3_name='角色4',
+                   usedServant=[3,0,1],round1_turn0_skill=[1,2,3,[12,2,4],4,[5,1],[6,1]])
+        self.assertEqual(lineup.fixed_slots(script,[1,4]),{1,3,4})
+        with self.assertRaisesRegex(RuntimeError,'第 4 位'):lineup.fixed_slots(script,[1])
+        script['round1_turn0_skill'].insert(0,[1,2])
+        with self.assertRaisesRegex(RuntimeError,'技能目标依赖第 2 位'):lineup.fixed_slots(script,[1,4])
+
+    def test_swap_chain_card_order_and_rounds(self):
+        cards=dict(card1=dict(cards=['2B']),card2=dict(cards=[]),card3=dict(cards=[]))
+        script=dict(round2_turn0_np=[2],round1_turn10_skill=[[12,2,6],5],
+                    round1_turn2_strategy=cards,round1_turn2_skill=[[12,2,5]],
+                    round1_turn10_np=[2])
+        self.assertEqual(lineup.references(script),{5:{'换人','选卡'},6:{'换人','技能','宝具'}})
+        script['round3_turn0_skill']=[[12,2,5],6]
+        self.assertIn('技能',lineup.references(script)[2])
+        self.assertEqual(lineup.references(dict(reversed(list(script.items())))),lineup.references(script))
+
+    def test_branch_does_not_assume_optional_swap(self):
+        for script in (dict(round1_extraSkill=[[12,1,6]]),
+                       dict(round1_turn0_skill=[['Start',1,[1]],[12,1,6],['End']])):
+            ref=lineup.references(dict(script,round2_turn0_np=[1]))
+            for n in (1,6):self.assertIn('宝具',ref[n])
+        for pair in ([True,5],[2,2],[7,1],[0,4]):
+            with self.assertRaises(RuntimeError):lineup.references(cfg(round1_turn0_skill=[[12,*pair]]))
+
     def test_strategies(self):
         s=dict(card1=dict(type=0,cards=[1]),card2=dict(type=1,cards=['3B','2A']),card3=dict(type=2,cards=[]))
         for key in ('round1_turn0_condition','round2_extraStrategy','round1_turn0_strategy'):
@@ -90,6 +128,24 @@ class Teams(TestCase):
     def mock(self,target,k,**kw):
         return self.stack.enter_context(patch.object(target,k,**kw))
 
+    def test_owned_equipment_keys_exclude_support_and_allow_multiple_regular_four_stars(self):
+        root=runner.ce.PLANNER
+        first='迦勒底午餐时光'
+        family=['英灵肖像：贞德','英灵肖像：阿蒂拉']
+        cards=json.JSONDecoder().raw_decode((root/'catalog.js').read_text('utf-8-sig').split('=',1)[1].lstrip())[0]['ces']
+        lower=next(c['name'] for c in cards if c['cost']==9 and '英灵逢魔' not in c['name'] and c['id']>0)
+        with patch.object(runner.ce,'_gallery',return_value=[(s,0,None) for s in [first,lower,*family]]):
+            test=row(1)
+            a,b,c=test['slots'][:3]
+            a['ce']=b['ce']=first+runner.MLB
+            runner.targets(test,cfg())
+            c['grand']=first+runner.MLB
+            with self.assertRaisesRegex(RuntimeError,'自有礼装重复'):runner.targets(test,cfg())
+            b['ce']=c['grand']=lower+runner.MLB
+            runner.targets(test,cfg())
+            b['ce'],c['grand']=[name+runner.MLB for name in family]
+            with self.assertRaisesRegex(RuntimeError,'自有礼装重复'):runner.targets(test,cfg())
+
     def test_legacy(self):
         with self.assertRaisesRegex(RuntimeError,'第 3 位未填写'):runner.targets(row(1,fixed=None),cfg())
         self.assertEqual(runner.targets(row(1,fixed=None),cfg(servant_2_name='角色3'))[1],{0:'@support',1:'2',2:'3'})
@@ -100,6 +156,36 @@ class Teams(TestCase):
         self.assertEqual(runner.sync_names(row(1),cfg(),slots),{'servant_2_name':'角色3'})
         self.assertEqual(s,1)
         self.assertEqual(runner.sync_names(row(1),cfg(servant_2_name='角色4'),slots),{'servant_2_name':'角色3'})
+
+    def test_mash_keeps_bbc_form_on_fixed_and_fill_slots(self):
+        with patch.dict(NAMES,{'玛修':'800100','奥特瑙斯':'800101','圣骑士':'800102'}):
+            for form in ('圣骑士','奥特瑙斯','玛修'):
+                config=cfg(servant_2_name=form)
+                for fixed in ([1,2],[1,2,3],None):
+                    step=row(1,(0,2,800100,4,5,6),fixed)
+                    slots,locked,_=runner.targets(step,config)
+                    self.assertEqual(slots[2]['id'],'800100')
+                    self.assertEqual(runner.sync_names(step,config,slots),{})
+            step=row(1,(0,2,800100,4,5,6))
+            step['slots'][2]['form']='圣骑士'
+            self.assertEqual(runner.sync_names(step,cfg()),{'servant_2_name':'圣骑士'})
+            self.assertEqual(runner.sync_names(row(1),cfg(servant_2_name='圣骑士')),{'servant_2_name':'角色3'})
+
+    def test_swap_filler_validates_across_stages_manual_and_auto(self):
+        import scriptbank
+        base=cfg(assistIdx=2,servant_2_name='角色3',servant_3_name='角色4',
+                 usedServant=[3,0,1],round1_turn0_skill=[1,2,3,[12,2,4],4,[5,1],[6,1]])
+        initial=deepcopy(base)
+        steps=[row(n,(1,s,0,4,5,6)) for n,s in [(1,2),(86,7)]]
+        for step in steps:step.pop('_fixed')
+        self.assertEqual(scriptbank.matching_starts(base,steps,NAMES),[1,86])
+        for fixed in ([1,4],None):
+            bundle=dict(steps=steps,_own_only=True,_fixed=fixed,_auto_slots=True,_strict_slots=True)
+            locked,sync=runner.validate_range(bundle,base,1,86)
+            self.assertEqual(locked,[1,3,4])
+            self.assertTrue(sync)
+            self.assertEqual(runner.sync_names(dict(steps[1],_fixed=[1,4]),base,steps[1]['slots']),{'servant_1_name':'角色7'})
+        self.assertEqual(base,initial)
 
     def test_automatic_support_and_front(self):
         a=cfg(assistIdx=1,round1_turn0_skill=[1],servant_0_name='角色2',servant_1_name='角色1')
@@ -238,6 +324,7 @@ class Teams(TestCase):
         def roster(*args):return current[:]
         self.mock(runner,'roster',side_effect=roster)
         self.mock(device,'roster',side_effect=roster)
+        self.mock(runner,'_crowns',return_value=set())
         self.mock(runner,'faces')
         self.mock(device.Device,'find_servant',side_effect=lambda page,sid:(page,(101,int(sid))))
         def touch(frame,point,expect,target=None,save=False,**kw):
@@ -335,6 +422,7 @@ class Reorder(TestCase):
             d.reorder.return_value=((None,'after','confirm'),after)
             with patch.object(runner,'Device',return_value=d),patch.object(runner,'roster',return_value=before), \
                  patch.object(runner,'targets',return_value=(slots,{0:'@support',1:'5'},1)), \
+                 patch.object(runner,'_crowns',return_value=set()), \
                  patch.object(runner,'read_cards',side_effect=lambda dev,frame,ids,s:(frame,cards,set())) as read:
                 result=runner.prepare(step,cfg(),Mock(),lambda:False,apply)
                 self.assertEqual(result['changed'],apply)

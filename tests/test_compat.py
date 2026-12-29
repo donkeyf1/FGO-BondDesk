@@ -22,7 +22,64 @@ def endpoints(a,b):
     return dict(snapshot=ep(a),operate=ep(b))
 
 class BondReward(TestCase):
-    def test_double_check_each_step_and_ignore_transient_frame(self):
+    def test_multiple_cards_and_bbc_grace(self):
+        import navigation as n
+        def frame(kind,color):
+            a=np.full((720,1280,3),color,np.uint8)
+            for key,x,y in ([('ceTouch',505,672),('ceFrame',548,48),('ceType',595,597)]
+                    if kind==n.CE_SHOW else [('ceBack',3,10),('ceInfo',708,106),('ceSkill',518,471),('ceLabel',1162,62)]):
+                t=n.REF[key]
+                a[y:y+len(t),x:x+len(t[0])]=t
+            return a
+        dev=Mock()
+        dev.cancelled.return_value=False
+        cards=n.BondCardTask()
+        def handle(a,active=False):
+            dev.snap.return_value=(None,a,None)
+            return cards.step(dev,a,n.bond_card_action(a),active=active)
+        with patch('time.sleep'),patch('time.monotonic',return_value=10) as now, \
+                patch('bridge.state',return_value={'device_running':True}):
+            a=frame(n.CE_SHOW,80)
+            self.assertFalse(handle(a,True))
+            now.return_value=15
+            self.assertFalse(handle(a,True))
+            now.return_value=16
+            self.assertTrue(handle(a,True))
+            self.assertFalse(handle(a,True))
+            for c in [110,160,205,250]:
+                now.return_value+=1
+                self.assertTrue(handle(frame(n.CE_SHOW,c)))
+                if c>=160:self.assertTrue(handle(frame(n.CE_INFO,c)))
+            self.assertEqual([c.args[-2:] for c in dev.run.call_args_list],
+                    [(640,688)]*2+[(640,688),(35,40)]*3)
+            dev.snap.return_value=(None,frame(n.CE_INFO,20),None)
+            self.assertFalse(cards.step(dev,a,n.bond_card_action(a),active=True))
+            now.return_value+=7
+            self.assertFalse(cards.step(dev,a,n.bond_card_action(a),active=True))
+            self.assertEqual(dev.run.call_count,8)
+
+    def test_unplayed_raid_only_before_initial_feed(self):
+        import lantern as l,navigation as n
+        a=np.zeros((720,1280,3),np.uint8)
+        a[172:238,710:1233,2]=245
+        q=dict(name='漩涡·剃刀 追忆战α',ap=40)
+        b=dict(quest=q,feeds=[dict(afterRun=0)])
+        dev=Mock(first_raid=False)
+        dev.snap.return_value=(None,a,None)
+        with patch.object(l,'ispage',return_value=True),patch.object(n,'last_quest',return_value=None), \
+                patch.object(l,'read',return_value=[('新！',.91),('AP40',.99),('旋涡·剃刀追忆战α',.8)]) as read,patch('time.sleep'):
+            self.assertIsNone(l.first_location(dev,dict(quest=q,feeds=[dict(afterRun=1)]),a))
+            read.assert_not_called()
+            hit=l.first_location(dev,b,a)
+            self.assertEqual(hit,(894,220))
+            self.assertEqual(n.checked_card(dev,q,a,hit)[1],hit)
+            self.assertIsNone(l.new_raid(a,dict(q,name='漩涡·剃刀 追忆战β')))
+            self.assertIsNone(l.new_raid(a,dict(q,ap=30)))
+            read.return_value[0]=('已完成',.98)
+            with self.assertRaises(RuntimeError):n.checked_card(dev,q,a,hit)
+            dev.run.assert_not_called()
+
+    def test_advance_each_reward_immediately(self):
         import navigation as n
         dev=Mock()
         dev.cancelled.return_value=False
@@ -34,7 +91,7 @@ class BondReward(TestCase):
             return None,a,None
         show=frame(('ceTouch',505,672),('ceFrame',548,48),('ceType',595,597))
         detail=frame(('ceBack',3,10),('ceInfo',708,106),('ceSkill',518,471),('ceLabel',1162,62))
-        dev.snap.side_effect=[show,detail,show,show,detail,detail,(None,frame()[1],'confirm')]
+        dev.snap.side_effect=[show,detail,(None,frame()[1],'confirm')]
         with patch.object(n,'targets'),patch.object(n,'_check_capacity'),patch.object(n,'assist_page',return_value=False),patch.object(n.apguard,'panel',return_value=None),patch('time.sleep'):
             n.back_to_team(dev,{}, {}, {})
         self.assertEqual([c.args[-2:] for c in dev.run.call_args_list],[(640,688),(35,40)])
@@ -53,6 +110,9 @@ class BondReward(TestCase):
                 frame[y:y+h,x:x+w]=t
             self.assertEqual(n._action(frame,{}),action)
             frame[:100]=0
+            if action[0]==n.CE_SHOW:
+                self.assertEqual(n.bond_card_action(frame),action)
+                frame[590:630]=0
             self.assertIsNone(n.bond_card_action(frame))
 
 class Preview(TestCase):
@@ -183,7 +243,7 @@ class Filter(TestCase):
     def test_extra_intro_row_moves_class_and_star_buttons(self):
         menu=Mock(active=False,kind='sv')
         menu.a=self.frame(0,41,set())
-        def tap(point):
+        def tap(point,*,refresh=True):
             choices={(828,400):{8},(265,244):{0,8}}
             menu.a=self.frame(0,41,choices[point])
         menu.tap.side_effect=tap
@@ -254,11 +314,45 @@ class Filter(TestCase):
             a[y+dy-12:y+dy+12,x+dx+61:x+dx+74]=0
             with self.assertRaisesRegex(RuntimeError,'颜色'):f._sv_state(a)
 
+    def test_class_star_no_capture_between_taps(self):
+        menu=object.__new__(f.Menu)
+        menu.a=self.frame(0,0,set())
+        menu.kind='sv'
+        menu.valid=Mock(return_value=True)
+        events=[]
+        menu.dev=Mock()
+        menu.dev.run.side_effect=lambda *a:events.append(a[3:])
+        menu.refresh=lambda delay:events.append('refresh')
+        f._tap_filters(menu,{0,8},(0,41))
+        self.assertEqual(events,[(828,400),(265,244),'refresh'])
+
+    def test_class_star_repair_only_missing_condition(self):
+        for seen,need in [({0},8),({8},0)]:
+            menu=Mock()
+            menu.a=self.frame(0,0,seen)
+            def tap(pt):
+                self.assertEqual(pt,f.CELLS[need])
+                menu.a=self.frame(0,0,{0,8})
+            menu.tap.side_effect=tap
+            self.assertEqual(f._settle(menu,{0,8},repair=True),(0,0))
+            menu.tap.assert_called_once_with(f.CELLS[need])
+
+    def test_no_repair_for_late_state_or_unexpected_selection(self):
+        menu=Mock()
+        menu.a=self.frame(0,0,{8})
+        menu.refresh.side_effect=lambda _:setattr(menu,'a',self.frame(0,0,{0,8}))
+        self.assertEqual(f._settle(menu,{0,8},repair=True),(0,0))
+        menu.tap.assert_not_called()
+        menu.a=self.frame(0,0,{0,8,9})
+        menu.refresh.side_effect=None
+        with self.assertRaises(f._Unstable):f._settle(menu,{0,8},repair=True)
+        menu.tap.assert_not_called()
+
     def test_class_only_after_star_failed_twice(self):
         dev=Mock()
         menu=Mock(active=False)
         menu.a=self.frame(0,0,set())
-        def tap(pt):
+        def tap(pt,*,refresh=True):
             menu.a=self.frame(0,0,set() if pt==(222,635) else {14})
         menu.tap.side_effect=tap
         menu.apply.side_effect=lambda active,check:active and check(menu.a)
@@ -266,7 +360,7 @@ class Filter(TestCase):
             self.assertTrue(f.servants(dev,None,'1100300'))
         self.assertIs(dev.sv_group_only,True)
         self.assertEqual([c.args[0] for c in menu.tap.call_args_list],
-                         [(1015,440),(265,203),(222,635),(1015,440),(265,203)])
+                         [(1015,440),(265,203),(265,203),(222,635),(1015,440),(265,203)])
         menu.apply.assert_called_once()
 
     def test_transient_failure_retries_then_applies_target(self):
@@ -274,7 +368,7 @@ class Filter(TestCase):
         menu=Mock(active=False)
         menu.a=self.frame(0,0,set())
         menu.a[265:314,586:713]=0
-        def tap(pt):
+        def tap(pt,*,refresh=True):
             menu.a=self.frame(0,0,{(222,635):set(),(1015,440):{14},(265,203):{0,14}}[pt])
         menu.tap.side_effect=tap
         menu.apply.side_effect=lambda active,check:active and check(menu.a)

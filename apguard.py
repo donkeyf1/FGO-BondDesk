@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import time
 import cv2
 from device import require
-import bridge
+import bridge,supply
 
 FRUIT={'gold':'黄金果实','silver':'白银果实','blue':'青铜果实','copper':'赤铜果实'}
 STOP='请手动核对行动力，回到原关卡的助战选择页或队伍确认页后，从未结算局继续。'
@@ -38,7 +38,7 @@ def _rows(a):
 
 
 def _icon(a,y):
-    # 仅比较完整行左侧的小图。圣晶石参与排除，绝不能成为选择目标。
+    # 常规苹果路径始终排除圣晶石。
     from navigation import REF
     patch=cv2.resize(a[y-40:y+95,300:450],(50,45),interpolation=cv2.INTER_AREA)
     scores=[]
@@ -130,6 +130,8 @@ def _scroll(dev,a,apple,bottom):
     return a
 
 
+class MissingApple(RuntimeError):pass
+
 def choose(dev,a,apple,allow_other):
     # 先遍历首选所在页。在确认首选用尽后，才按游戏列表顺序寻找其他可用苹果。
     visible=choices(a)
@@ -140,7 +142,7 @@ def choose(dev,a,apple,allow_other):
         visible=choices(a)
         if apple in visible:return a,apple,visible[apple]
     if not allow_other:
-        raise RuntimeError(f'未找到 BBC 指定的{FRUIT[apple]}，BBC 未允许其他苹果，已暂停。'+STOP)
+        raise MissingApple(f'未找到 BBC 指定的{FRUIT[apple]}，BBC 未允许其他苹果，已暂停。'+STOP)
     if lower:
         a=_scroll(dev,a,apple,False)
         visible=choices(a)
@@ -153,7 +155,7 @@ def choose(dev,a,apple,allow_other):
         if page==0:
             a=_scroll(dev,a,apple,True)
             visible=choices(a)
-    raise RuntimeError('未找到可用苹果，绝不使用圣晶石。'+STOP)
+    raise MissingApple('未找到可用苹果，绝不使用圣晶石。'+STOP)
 
 
 def replenish(dev,a,*,previous=None):
@@ -163,7 +165,15 @@ def replenish(dev,a,*,previous=None):
     require(panel(a)=='list','未确认补给列表，不接管已有的确认框。'+STOP)
     allow_other=_check(dev,apple)
     if previous is None:dev.log(f'换段回关 AP 不足，优先使用 BBC 所选的{FRUIT[apple]}。')
-    a,chosen,row=choose(dev,a,apple,allow_other)
+    m=supply.meter(dev)
+    if m and m.strategy=='direct':return supply.stone(dev,a,apple,m,previous)
+    try:a,chosen,row=choose(dev,a,apple,allow_other)
+    except MissingApple:
+        if not m or m.strategy!='after':raise
+        m.check()
+        current=dev.snap()[1]
+        require(panel(current)=='list' and supply.exhausted(dev,current,apple),'未确认四种苹果全部耗尽，不自动碎石。')
+        return supply.stone(dev,dev.snap()[1],apple,m,previous)
     _press(dev,a,apple,'list','tap',610,row+28,chosen=chosen)
     for _ in range(14):
         time.sleep(.35)
@@ -174,6 +184,7 @@ def replenish(dev,a,*,previous=None):
         if kind=='amount' and _icon(b,137)==chosen:break
     else:raise RuntimeError('未出现所选苹果的确认框，不重复选择。'+STOP)
     _press(dev,b,apple,kind,'tap',840,582 if kind=='amount' else 564,chosen=chosen)
+    if m:m.apple(b,chosen,kind=='amount')
     dev.log(f'已确认{FRUIT[chosen]}，沿用游戏默认用量，等待回关。')
     time.sleep(1.4)
     return Submitted(chosen,1 if previous is None else previous.count+1)
