@@ -206,7 +206,7 @@ function summary(state,plan,supply){
   const f=row(item(ids[i+1],28),el('b','','× '+(supply?.estimate?.[k]??supply?.fruit?.[k]??'—')));f.title=resources[i+1];spent.append(f);
  }
  box.append(top,metrics);
- if(supply)box.append(el('small','bd-obs',(!supply.estimate&&supply.unknown?'另有 '+supply.unknown+' 次未识别数量。':'')+(supply.pending?'有一次补给待确认。':'')+(supply.estimate?'苹果按本次已结算局数、起始 AP、自然恢复和 BBC 首选苹果估算，备用苹果可能有偏差。圣晶石按实际确认计数。':'苹果按本次启动以来的观测累计，BBC 连续出击可能漏记。')));
+ if(supply)box.append(el('small','bd-obs',(supply.unknown?'另有 '+supply.unknown+' 次补给未计入。':'')+(supply.pending?'有一次补给待确认。':'')+(supply.estimate?'苹果优先按实读计数，数量缺失时按 AP 缺口估算。段内未看到补给时按 BBC 首选苹果估算。圣晶石按实际确认计数。':'苹果按本次启动以来的观测累计，BBC 连续出击可能漏记。')));
  if(state.ten.length){
   const list=el('div','bd-gifts');box.append(el('b','','新增 10 绊礼装 · '+state.ten.length+' 张'),list);
   for(const sid of state.ten){

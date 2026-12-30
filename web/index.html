@@ -28,6 +28,7 @@
   <script defer src="embers.js"></script>
   <script defer src="advanced.js"></script>
   <script defer src="bond-ce-names.js"></script>
+  <script defer src="run-report.js"></script>
   <script defer src="actions.js"></script>
   <script defer src="diagnostics.js"></script>
   <link rel="stylesheet" href="custom-teams.css">
@@ -44,6 +45,7 @@
       </div>
     </div>
     <p class="shell header-status" id="team-update-status" role="status" hidden></p>
+    <p class="shell header-status" id="ds-screen-upgrade" role="status" hidden>AI 恢复可发送完整游戏画面。此设备沿用旧版遮挡，可在「设置 → 高级选项」确认发送范围。</p>
     <p class="shell header-status" id="app-update-controls" hidden>
       <button type="button" id="app-update">检查程序更新</button>
       <span id="app-update-status" role="status"></span>
@@ -93,7 +95,7 @@
 </section>
 <dialog class="desk-dialog" id="desk-about" aria-labelledby="desk-about-title">
   <div class="desk-dialog-head"><h2 id="desk-about-title">关于羁绊手帐</h2><button type="button" class="desk-close" id="about-close" aria-label="关闭关于">×</button></div>
-  <p class="note">FGO Bond Desk · Windows x64 · 1.1.1-beta 测试版</p>
+  <p class="note">FGO Bond Desk · Windows x64 · 1.1.2 正式版</p>
   <div class="desk-safety">
     <strong>桌面版开发与维护 · <span id="author-name">donkey</span></strong>
     <p><a id="author-video" href="https://www.bilibili.com/video/BV1ZCStznEpG/" target="_blank" rel="noopener noreferrer">在 B 站观看使用教程 ↗</a></p>
@@ -108,10 +110,11 @@
       <strong>周回小窗</strong>
       <div class="actions">
         <label class="check"><input type="checkbox" id="widget-visible" role="switch">显示桌面小窗</label>
+        <label class="check"><input type="checkbox" id="widget-characters" role="switch" checked disabled>显示咕哒子和玛修</label>
         <label class="check"><input type="checkbox" id="widget-topmost" role="switch" disabled>始终置顶</label>
       </div>
     </div>
-    <p>查看周回状态、运行时间和本方案收益。拖动小窗可调整位置，右键可关闭。设置自动保存。</p>
+    <p>悬停查看圣晶石、羁绊礼装和梦火进度。拖动可移动小窗，右键可预约本局结束后暂停、立即暂停、继续周回或切换置顶。</p>
     <p id="widget-warning" role="status" hidden></p>
     <p id="widget-busy-note" hidden>周回期间只可调整小窗，其他设置在任务停止后可用。</p>
   </section>
@@ -156,10 +159,19 @@
   <details class="desk-safety">
     <summary><strong>高级选项 · AI 辅助操作与自动恢复（DeepSeek）</strong></summary>
     <label class="check"><input id="ds-enabled" type="checkbox">周回卡住时，让 AI 判断画面并协助手帐恢复周回</label>
-    <p><strong>遇到异常时</strong>，手帐会先尝试自行处理。启用后，AI 可根据游戏画面建议等待、关闭提示、重连或重选助战。手帐核对页面后执行，再检查是否已恢复。</p>
+    <label class="check"><input id="ds-mask-game" type="checkbox" disabled>发送前遮挡游戏信息</label>
+    <p id="ds-screen-note">默认发送完整游戏画面，可能包含御主昵称、资源数量、好友信息和留言。开启遮挡后会按页面隐藏部分信息，可能遮住操作按钮。手帐不会截取 Windows 桌面。</p>
+    <p><strong>遇到异常时</strong>，手帐会先尝试自行处理。启用后，AI 根据当前目标、游戏画面和已尝试的操作逐步指路。手帐核对位置后点击，重新截图检查进展，恢复后接着原任务运行。</p>
     <p><strong>常见场景</strong>包括助战失效、换队筛选卡住、礼装预览异常和战后无法回关。游戏闪退后会尝试重新登录，续接原战斗或回到原关卡。</p>
-    <p><strong>操作范围</strong>　BBC 选助战、战斗或处理种火期间，手帐仅在本机监测，不向 DeepSeek 发送游戏画面。BBC 停止后，手帐才会按需请求 AI 协助恢复。AI 不能决定新出击、碎石、喂梦火或变还。</p>
-    <p><strong>隐私与费用</strong>　默认关闭。启用后仅在异常恢复时向 DeepSeek 官方 API 发送关卡名、当前步骤和部分遮挡或裁剪的游戏截图，可能含昵称和库存，按 API 用量计费。报错截图可随诊断包导出。</p>
+    <fieldset class="ds-recovery-options">
+      <legend>长时间无响应</legend>
+      <label class="check"><input id="ds-takeover" type="checkbox" disabled>允许手帐在 BBC 长时间无进展时停止本批并尝试恢复</label>
+      <label>画面和局数持续不变 <input type="number" id="ds-timeout" min="3" max="60" step="1" value="8" disabled> 分钟后接管（3–60）</label>
+      <label class="check"><input id="ds-restart" type="checkbox" disabled>允许在安卓系统确认国服 FGO 无响应后关闭并重启游戏</label>
+      <p>两项默认关闭，需先启用 AI。BBC 运行中要重启游戏，需同时开启两项。手帐会保留已结算局数，优先续接原战斗。暂停、脚本变化或消耗结果待核实时不会接管。</p>
+    </fieldset>
+    <p><strong>操作范围</strong>　BBC 运行时只在本机监测，确认 BBC 已停止后才会请求 AI。AI 不能新增出击、碎石、变还或自行指定梦火目标。仅对已允许的自动梦火，卡面异常恢复时可由 AI 定位「开放」和「决定」。手帐核实从者、等级及提交记录后执行，不重复提交。</p>
+    <p><strong>隐私与费用</strong>　AI 默认关闭。启用后，异常恢复会向 DeepSeek 官方 API 发送游戏画面、关卡名、当前步骤、已完成的进度、种火处理用量及近期恢复动作。梦火恢复还会提供目标从者、等级及匹配情况。请求按 API 用量计费。测试连接只发送文本。本机诊断截图始终保留原图，分享前请检查。</p>
     <label>DeepSeek API Key <input type="password" id="ds-key" autocomplete="off" spellcheck="false" maxlength="256" placeholder="留空沿用本机密钥"></label>
     <p>密钥由 Windows 当前用户加密保存，也可使用环境变量 DEEPSEEK_API_KEY。无需启动 DeepSeek Harness。勾选后请点「保存 AI 设置」生效。</p>
     <div class="desk-actions"><button type="button" id="ds-test">测试连接</button><button type="button" id="ds-save">保存 AI 设置</button><button type="button" id="ds-clear">关闭并清除本机密钥</button></div>
@@ -174,7 +186,7 @@
   </div>
   <p class="note" id="desk-error" role="status"></p>
   <div class="desk-dialog-head"><button type="button" id="desk-forget" class="desk-link">清除本机账号缓存</button><button type="button" class="primary" id="desk-save">完成</button></div>
-  <p class="desk-foot">羁绊手帐 · Windows 1.1.1-beta 测试版 · 非官方工具<br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
+  <p class="desk-foot">羁绊手帐 · Windows 1.1.2 正式版 · 非官方工具<span id="desk-build"></span><br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
 </dialog>
 <dialog class="desk-dialog" id="desk-picker" aria-labelledby="pick-title">
   <div class="desk-dialog-head"><h2 id="pick-title">选择历史数据</h2><button type="button" id="pick-close" class="desk-close" aria-label="关闭">×</button></div>
@@ -398,6 +410,8 @@
     <div class="actions"><span class="run-clock">本次运行 <b id="rot-elapsed">00:00:00</b></span><strong id="rot-count">等待载入</strong></div>
   </div>
   <p class="note" id="rot-quest"></p>
+  <p class="note" id="rot-timing" hidden></p>
+  <p class="note" id="rot-watch-warning" role="status" style="color:#ae4d0c;font-weight:600" hidden></p>
   <progress id="rot-meter" max="1" value="0" aria-label="本方案已核实的结算进度"></progress>
   <details id="rot-config" open>
     <summary>详细设置<span id="rot-config-range"></span></summary>
@@ -423,8 +437,8 @@
       <summary>按编队切换 BBC 脚本<span id="rot-script-count" class="note"></span></summary>
       <div class="rotation-row"><p class="note">读取已选 BBC 目录下的 settings。编队可重复使用同一份脚本。</p>
       <button id="rot-script-refresh" type="button">刷新脚本</button></div>
-      <label class="check"><input type="checkbox" id="rot-match" checked>多队时自动匹配 BBC 脚本</label>
-      <p class="note">按脚本实际使用的自有从者及站位匹配，忽略助战姓名和未使用的占位。仅自动选择唯一匹配。手动选择优先，切换副本请核对脚本。</p>
+      <label class="check"><input type="checkbox" id="rot-match" checked>自动匹配 BBC 脚本</label>
+      <p class="note">单队优先沿用第一标签页，不兼容时查找已保存脚本。按本次区间、主力站位和换人顺序核对，多份同样匹配时请手选。手选后不会自动替换。</p>
       <div id="rot-script-list"></div><p class="note" id="rot-script-note" role="status"></p>
     </details>
     <div class="rotation-row"><strong>御主装备</strong><label class="check"><input type="checkbox" id="rot-master" checked>按 BBC 脚本切换御主服</label></div>
@@ -464,7 +478,7 @@
       <div class="rotation-row"><label>首选苹果 <select id="rot-pref"><option value="0">金</option><option value="1">银</option><option value="2">青铜</option><option value="3">赤铜</option></select></label>可按实际库存修改，空白表示未读取</div>
       <div class="supply-stock">
       <label>金 <input type="number" min="0" id="rot-stock0" style="width:5em" placeholder="0"></label><label>银 <input type="number" min="0" id="rot-stock1" style="width:5em" placeholder="0"></label><label>青铜 <input type="number" min="0" id="rot-stock2" style="width:5em" placeholder="0"></label><label>赤铜 <input type="number" min="0" id="rot-stock3" style="width:5em" placeholder="0"></label>
-      </div><p class="note">库存按最近抓包和之后的周回记录估算，当前 AP 请按游戏填写。未读取的库存按 0 估算，不含自然恢复、升级与额外补刷。</p>
+      </div><p class="note">优先沿用结算后剩余 AP。首次可按抓包的回满时间推算，缺少数据时从 0 起算，可手动修正。首选苹果用于估算，实际补给按 BBC 设置。预算不含升级与额外补刷。</p>
     </details>
     <p class="note" id="rot-forecast"></p>
     <div id="rot-embers"></div>
@@ -498,6 +512,7 @@
   <p id="rot-estimate" class="note" hidden></p>
   <div id="rot-spent" hidden></div>
   <div id="rot-rewards" hidden></div>
+  <details id="rot-report" hidden></details>
   <details id="rot-logbox"><summary>运行日志</summary><pre id="rot-log" class="rotation-log">本次尚未执行任务。</pre></details>
 </section>
 

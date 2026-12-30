@@ -148,9 +148,21 @@ def apply_equipment(dev, frame, current, desired, ids, crowns, slots, *,
                     continue
                 require(now==cur,'取消转移后礼装发生变化，已暂停。')
             rejected.add(pair)
-            dev.log('未能直接转移，改为卸下原礼装后按方案补装。')
-            frame=change_card(dev,frame,src,cur[src],'',ids,crowns)
-            cur[src]=''
+            # 原位的目标卡若未被占用，换上它就能腾出旧卡，无需先卸除再进一次。
+            # 互换、占位和目标为空仍按原顺序先卸除，避免再次触发转移弹窗。
+            replacement=desired[src]
+            if replacement and replacement not in PLACEHOLDERS and replacement not in cur.values():
+                dev.log(f'未能直接转移，先给{label(src)}换上「{replacement}」腾出原礼装。')
+            else:
+                replacement=''
+                dev.log('未能直接转移，改为卸下原礼装后按方案补装。')
+            require(not dev.cancelled(),'已停止。')
+            frame=change_card(dev,frame,src,cur[src],replacement,ids,crowns)
+            cur[src]=replacement
+            # 本轮已腾出的卡先装到目标，互换场景不再对同一对栏位反向尝试转移。
+            require(not dev.cancelled(),'已停止。')
+            frame=change_card(dev,frame,dst,cur[dst],desired[dst],ids,crowns)
+            cur[dst]=desired[dst]
             continue
         for key,old,new in sequence(cur,desired):
             require(not dev.cancelled(),'已停止。')

@@ -163,6 +163,92 @@ class SupplyHistory(TestCase):
         self.assertEqual(self.history()['supply']['unknown'],1)
         self.assertEqual(self.history()['supply']['stones'],1)
 
+    def test_timestamped_usage_does_not_duplicate_on_settlement_or_resume(self):
+        m=self.meter()
+        with patch('rotation_host.time.time',return_value=110):
+            m.settled('gold')
+            host.save_run(self.key,1,1)
+            host.save_supply(self.key,m.totals())
+        with patch('rotation_host.time.time',return_value=120):
+            resumed=self.meter()
+            resumed.settled('gold')
+            host.save_extra(self.key,1,1,None,3)
+        with patch('rotation_host.time.time',return_value=130),patch('supply.read',return_value=['','','']):
+            resumed.apple(None,'silver')
+            self.assertEqual(len(self.history()['supplyEvents']),1)
+            resumed.finish()
+            resumed.finish()
+        h=self.history()
+        self.assertEqual(h['settledAt'],{'1':110})
+        self.assertEqual(h['extras']['1'][0]['stamp'],120)
+        self.assertEqual(h['supplyEvents'],[
+            [110,{'fruit':{'gold':1},'estimatedAfter':0}],
+            [130,{'fruit':{'silver':1},'observed':{'silver':1}}]])
+
+    def test_first_action_and_estimate_window_survive_resume(self):
+        m=self.meter(start=40)
+        self.assertFalse(m.stats()['progressed'])
+        with patch('supply.time.time',return_value=160):
+            m.settled('copper')
+        self.assertTrue(m.stats()['progressed'])
+        self.assertNotIn('supplyEvents',self.history())
+        resumed=self.meter()
+        self.assertFalse(resumed.stats()['progressed'])
+        with patch('supply.time.time',return_value=180):
+            resumed.settled('copper')
+        self.assertEqual(self.history()['supplyEvents'],[
+            [180,{'fruit':{'copper':4},'estimatedAfter':160}]])
+        observed=self.meter()
+        with patch('supply.read',return_value=['','','']):
+            observed.apple(None,'silver')
+        self.assertFalse(observed.stats()['progressed'])
+        observed.finish()
+        self.assertTrue(observed.stats()['progressed'])
+        self.assertNotIn('estimatedAfter',self.history()['supplyEvents'][-1][1])
+
+    def test_remaining_ap_is_carried_once_and_explicit_zero_overrides(self):
+        one=self.meter()
+        one.settled('gold')
+        first=one.totals()
+        self.assertEqual(first['balance'],110)
+        two=supply.Meter(None,None,40)
+        two.start_estimate(150,first['balance'])
+        two.settled('gold')
+        self.assertEqual(two.totals()['balance'],70)
+        self.assertEqual(two.totals()['fruit']['gold'],0)
+        fresh=supply.Meter(None,None,40)
+        fresh.start_estimate(150,0,previous=first,explicit=True)
+        fresh.settled('gold')
+        self.assertEqual(fresh.totals()['fruit']['gold'],2)
+
+    def test_claim_reuses_paused_start_once_and_honors_post_battle_ap(self):
+        def resume(n,ap=0,explicit=False,post=False):
+            m=supply.Meter(None,None,40)
+            m.start_estimate(150,ap,first=n,previous=host.history(self.key).get('supply'),
+                             save=lambda row:host.save_supply(self.key,row),explicit=explicit,post_battle=post)
+            return m
+        resume(1,87,True).remember_start(1)
+        self.assertEqual(resume(2).balance,0)
+        m=resume(1)
+        self.assertEqual(m.balance,87)
+        m.claim(1,'gold')
+        m.claim(1,'gold')
+        resume(1).claim(1,'gold')
+        self.assertEqual(self.history()['supply']['balance'],47)
+        self.assertNotIn('resumeAp',self.history()['supply'])
+        resume(2,0,True,True).claim(2,'gold')
+        self.assertEqual(self.history()['supply']['balance'],0)
+        self.assertNotIn('supplyEvents',self.history())
+        resume(3).claim(3,'gold')
+        self.assertEqual(self.history()['supply']['balance'],110)
+        self.assertEqual(self.history()['supply']['fruit']['gold'],1)
+
+    def test_legacy_totals_are_not_new_events(self):
+        h={}
+        supply.record_delta(h,{'fruit':{'copper':4}},{
+            'fruit':{'copper':4},'observed':{'copper':4},'balance':20},210)
+        self.assertNotIn('supplyEvents',h)
+
     def test_spend_timestamp_tracks_confirmed_consumption_only(self):
         m=self.meter(stone=dict(strategy='after',limit=1))
         m.settled('gold')
@@ -183,15 +269,71 @@ class SupplyHistory(TestCase):
         self.assertEqual(self.history()['supplyModified'],22)
         self.assertEqual(self.history()['modified'],19)
 
-    def test_unreadable_amount_and_missing_ap_are_not_invented(self):
-        m=self.meter()
+    def test_slider_read_separates_quantity_from_current_ap_and_does_not_guess(self):
+        m=self.meter(start=7)
+        def fixture(a,boxes):
+            x,y,X,Y=boxes[1]
+            valid=x<=493 and X>=787 and y<=356 and 384<=Y<393
+            return ['', '赤铜果实的消耗数：2个' if valid else '', '']
+        with patch('supply.read',side_effect=fixture):
+            m.apple(None,'copper',True)
+        m.finish()
+        m.settled('gold')
+        r=self.history()['supply']
+        self.assertEqual(r['observed']['copper'],2)
+        self.assertEqual(r['fruit'],r['observed'])
+        self.assertFalse(r['estimated'])
+        self.assertEqual(r['unknown'],0)
+
+    def test_unreadable_quantity_uses_confirmed_fruit_and_ap_gap_only_once(self):
+        m=self.meter(start=12)
+        with patch('supply.read',return_value=['','','']):
+            m.apple(None,'copper',True)
+        self.assertEqual(sum(self.history()['supply']['fruit'].values()),0)
+        m.finish()
+        m.finish()
+        m.settled('gold')
+        h=self.history()
+        self.assertEqual(h['supply']['unknown'],0)
+        self.assertEqual(h['supply']['balance'],2)
+        self.assertEqual(h['supply']['projected']['copper'],3)
+        self.assertEqual(h['supply']['observed']['copper'],0)
+        self.assertEqual(sum(h['supply']['fruit'].values()),3)
+        self.assertNotIn('supplyModified',h)
+        self.assertEqual(len(h['supplyEvents']),1)
+        self.assertEqual(h['supplyEvents'][0][1]['fruit'],{'copper':3})
+
+    def test_default_apple_estimate_survives_restart_and_counts_natural_ap_once(self):
+        with patch('supply.time.monotonic',return_value=10):
+            m=self.meter(start=19)
+        with patch('supply.time.monotonic',return_value=310),patch('supply.read',return_value=['','','']):
+            m.apple(None,'copper',True)
+            m.finish()
+            self.assertEqual(m.totals()['balance'],39)
+            m.settled('blue')
+            self.assertEqual(m.totals()['balance'],0)
+            self.assertEqual(m.totals()['projected']['copper'],2)
+            m.apple(None,'blue',True)
+            m.finish()
+        self.meter().settled('gold')
+        h=self.history()['supply']
+        self.assertEqual(h['fruit'],dict(gold=0,silver=0,blue=1,copper=2))
+        self.assertEqual(h['balance'],0)
+
+    def test_unknown_kind_and_missing_ap_are_not_invented(self):
+        m=self.meter(maximum=None)
         with patch('supply.read',return_value=['','','']):
             m.apple(None,'copper',True)
         m.finish()
         m.settled('gold')
         self.assertEqual(self.history()['supply']['unknown'],1)
         self.assertEqual(sum(self.history()['supply']['fruit'].values()),0)
-        self.meter(maximum=None).settled('gold')
+        m=self.meter()
+        with patch('supply.read',return_value=['','','']):
+            m.apple(None,None,True)
+        m.finish()
+        m.settled('gold')
+        self.assertEqual(self.history()['supply']['unknown'],2)
         self.assertEqual(sum(self.history()['supply']['fruit'].values()),0)
 
     def test_level_only_for_settled_runs_and_preserved_by_supply(self):

@@ -1,4 +1,5 @@
 """离线编队测试。所有画面、识别结果和动作均来自内存。"""
+from dataclasses import replace
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
@@ -32,6 +33,42 @@ class FormationTests(TestCase):
         self.cancelled = Mock(return_value=False)
         self.task = FormationTask(self.dev, self.slots, self.io, self.log, self.cancelled)
         self.locked = {0: '1', 2: '@support'}
+
+    def test_timing_logs_readonly_and_failed_stage_without_error_payload(self):
+        with patch('formation.perf_counter',side_effect=[0,.25,.75]):
+            self.task.run(self.locked,switch=False,apply=False)
+        summary=self.log.call_args.args[0]
+        self.assertIn('编队只读 · 符合方案，共 0.75 秒',summary)
+        self.assertIn('识别与调位 0.25 秒，礼装识别 0.50 秒',summary)
+        self.slots[3]['ce']='午餐'
+        self.io.equip_plan.side_effect=RuntimeError('隐藏异常内容')
+        with self.assertRaisesRegex(RuntimeError,'隐藏异常内容'):
+            self.task.run(self.locked,switch=False,apply=True)
+        summary=self.log.call_args.args[0]
+        self.assertIn('编队调整 · 中断',summary)
+        self.assertIn('礼装调整',summary)
+        self.assertNotIn('核对与保存',summary)
+        self.assertNotIn('隐藏异常内容',summary)
+        self.assertFalse(self.dev.batch_formation)
+
+    def test_grand_phase_changes_only_when_member_selection_has_finished(self):
+        self.io.crowns.return_value={6}
+        self.io.roster.side_effect=[[*self.target[:5],'9'],self.target,self.target]
+        self.slots[5]['grand']='午餐'
+        final=(EDIT,{**self.cards,(6,'grand'):'午餐'},{6})
+        self.io.read_editor.return_value=final
+        with patch('formation.diagnostics.phase') as phase:
+            def pick(*_):
+                self.assertEqual(phase.call_args.args,('调位与换人',))
+                return EDIT
+            def fit(*_):
+                self.assertEqual(phase.call_args.args,('礼装调整',))
+                return final
+            self.dev.servant.side_effect=pick
+            task=replace(self.task,io=replace(self.io,fit_grand=fit))
+            task.run(self.locked,switch=False,apply=True)
+        self.io.crowns.assert_called_once_with(CONFIRM[1])
+        self.assertEqual(phase.call_args.args,('保存编队',))
 
     def test_afterglow_gets_one_new_frame_and_never_repeats_input(self):
         from device import UnclearPortrait

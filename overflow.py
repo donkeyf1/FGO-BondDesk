@@ -36,12 +36,19 @@ def _notice(lines):
     return bool(_FULL.search(text))
 
 
+def _capacity_layout(buttons):
+    """国服的变还、强化、保管室三按钮和下方居中关闭键。底图随关卡变化。"""
+    if len(buttons)!=4:return False
+    row=sorted(p for p,_ in buttons if 432<=p[1]<=516)
+    lower=[p for p,_ in buttons if 526<=p[1]<=600]
+    return (len(row)==3 and len(lower)==1 and max(y for x,y in row)-min(y for x,y in row)<=6
+            and all(abs(x-cx)<=34 for (x,_),cx in zip(row,(346,640,934)))
+            and abs(lower[0][0]-640)<=30 and 62<=lower[0][1]-row[1][1]<=115)
+
+
 def _buttons(a):
-    # Fast geometry filter before loading the local OCR process. CN dialogs
-    # have a translucent blue panel and bright rounded action buttons.
+    # 先做便宜的按钮几何检查，再检查满仓原文。暗色半透明弹窗不依赖背景颜色。
     if not isinstance(a,np.ndarray) or a.shape!=(720,1280,3) or a.dtype!=np.uint8:return []
-    blue,green,red=cv2.split(a[146:480:9,212:1068:9])
-    if ((blue.astype('int16')-red>33)&(green>51)&(blue>95)).mean()<.60:return []
     mask=cv2.inRange(a[340:644,180:1100],(178,178,178),(255,255,255))
     contours=cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)[0]
     hits=[]
@@ -56,7 +63,14 @@ def _buttons(a):
         if abs(13+(xx.min()+xx.max())/2-w/2)>w*.12:continue
         box=[int(x+xx.min()+6),int(y+yy.min()+1),int(x+xx.max()+21),int(y+yy.max()+12)]
         hits.append(((x+w//2,y+h//2),box))
-    return sorted(hits) if 1<=len(hits)<=6 else []
+    if not 1<=len(hits)<=6:return []
+    hits.sort()
+    if _capacity_layout(hits):return hits
+    # 旧版弹窗可能只有一个或两个按钮。没有满仓标志性布局时，只检查居中排列的弹窗。
+    if len(hits)<=3 and abs(hits[0][0][0]+hits[-1][0][0]-1280)<=55:
+        if max(p[1] for p,_ in hits)-min(p[1] for p,_ in hits)<=8:return hits
+    blue,green,red=cv2.split(a[146:480:9,212:1068:9])
+    return hits if ((blue.astype('int16')-red>33)&(green>51)&(blue>95)).mean()>=.60 else []
 
 
 def _lines(a,end):

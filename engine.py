@@ -20,8 +20,11 @@ import run_recovery
 import stage_task
 import stagegoals
 import sortie
+import task_wake
+import stalled_game
 from deskcfg import STATE as STORE
 from device import require
+from widget_control import RoundPause
 from runstate import Action, Result, Run, Services, feed_message, segment
 
 # 旧入口仍可独立调用，桌面端、诊断工具与已有用例不用改调用方式。
@@ -59,6 +62,26 @@ def save(bundle,number,last,status,reason='',pending=False):
     tmp=path.with_suffix('.tmp')
     row=dict(plan=plan,next=number,last=last,state=status,reason=reason,pending=pending,
              updated=time.strftime('%Y-%m-%d %H:%M:%S'))
+    control=bundle.get('_pause_control')
+    if status in ('paused','ready','uncertain') and bundle.get('_resume_fight')==number:
+        # 包括重登中途关闭手帐，以及二次接管失败。不能把这一局当成未出击。
+        status,pending='uncertain',True
+        row.update(state=status,pending=True,battlePaused=True,unsettledBattle=True,resumeLogin=True)
+    if status=='uncertain' and pending and control and control.battle_paused:
+        row['battlePaused']=True
+    if status=='uncertain' and pending and run_entry.can_claim(row,number):
+        row['pauseDevice']=run_entry.pause_device(device.SERIAL)
+    if status=='paused' and not pending and control and control.stopped and control.ap_list_paused:
+        row['apListPaused']=True
+    if status=='paused' and not pending and bundle.get('_resume_login')==number:
+        row['resumeLogin']=True
+    elif reason=='DeepSeek 回关超时，已保留进度。' and not row.get('unsettledBattle'):
+        row['resumeLogin']=False
+    if row.get('apListPaused') or row.get('battlePaused') or row.get('resumeLogin'):
+        row['pauseDevice']=run_entry.pause_device(device.SERIAL)
+    columns=bundle.get('_battle_columns')
+    if pending and status=='uncertain' and columns and columns[0]<=number<=columns[1]:
+        row['scoreOrder']=columns[2]
     with tmp.open('w',encoding='utf-8') as f:
         json.dump(row,f,ensure_ascii=False,indent=2)
         f.flush()
@@ -182,6 +205,9 @@ def _dispatch(task: Run, due: str) -> Result:
 
     while task.number <= task.last:
         require(not task.cancelled(), '已请求暂停。')
+        # 已核对的原战斗已经开局。重接 BBC 的准备阶段不能提前兑现「本局后暂停」。
+        if not task.live_battle and task.bundle.get('_pause_control'):
+            task.bundle['_pause_control'].boundary()
         diagnostics.phase('编队脚本')
         task.select(task.number, task.last)
         task.step['_ds_quest'] = task.dev.ds_quest
@@ -192,12 +218,20 @@ def _dispatch(task: Run, due: str) -> Result:
             task.returned = True
         if task.number > task.first:
             task.refresh()
-        with task.script():
-            runner.targets(task.step, task.cfg)
-            diagnostics.phase('回关与助战')
-            result = run_entry.to_team(task, entry, due)
-            if result.action is Action.NEXT:
-                result = stage_task.execute(task)
+        before=task.number
+        try:
+            with task.script():
+                runner.targets(task.step, task.cfg)
+                diagnostics.phase('回关与助战')
+                task.preparing=not (task.in_battle or task.live_battle)
+                result = run_entry.to_team(task, entry, due)
+                if result.action is Action.NEXT:
+                    result = stage_task.execute(task)
+        except RuntimeError as exc:
+            if not run_recovery.prepare_retry(task,before,exc):raise
+            continue
+        finally:
+            task.preparing=False
         if result.terminal:
             return result
         if result.action is Action.RETRY:
@@ -217,24 +251,56 @@ def run(mode, bundle, first, last, serial, log, cancelled, progress, ack=False, 
         device.SERIAL = serial
         bridge.select_device(serial)
         dev = device.Device(log, cancelled)
+        dev.save_training_level = bundle.get('_save_training_level') if mode=='auto' else None
         dev.supply = bundle.get('_supply')
         dev.ds_quest = bundle['quest'] if mode == 'auto' else None
         dev.route = QuestRoute(log)
         if mode != 'auto':
             step, _ = segment(bundle, first, last)
             step['_ce_session'] = {}
-            return _preview(mode, bundle, step, dev, log, cancelled)
+            with task_wake.scope(cancelled,log) if mode=='team' else contextlib.nullcontext():
+                return _preview(mode, bundle, step, dev, log, cancelled)
 
         info = resume_info(bundle)
+        if info and info.get('next')==first:dev._resume_number=first
         if info and (info['pending'] or info['state'] == 'running' or info['next'] != first):
             require(ack, '请核实存档、实际进度和梦火后使用「恢复」。')
         services = Services(save, after_batch, validate, verify_launch, refresh_apple)
+        dev.recovery_policy=stalled_game.Policy.load()
         task = Run(bundle, first, last, dev, log, cancelled, progress, services, info, ack, lanterns)
         due = feed_task.due_on_start(task)
         if due and not lanterns:
             return feed_task.manual(task, due).message
         try:
-            return _dispatch(task, due).message
+            with task_wake.scope(cancelled,log,bundle.get('_pause_control')):
+                return _dispatch(task, due).message
+        except RoundPause as pause:
+            # 已在发出开战指令前拦下，或已提交结算并确认 BBC 停止。
+            # 保留主计划序号，补刷只算进 extras，不消耗下一段的局号。
+            if task.number > task.last and not feed_message(bundle, task.number - 1):
+                task.checkpoint('done')
+                return task.summary()
+            bundle['_pause_control'].stopped = True
+            label = '已立即暂停' if pause.immediate else '已按预约暂停'
+            msg = (f'{label}，下一局为第 {task.number} 局。' if task.number <= task.last
+                   else '已到本次结束局，暂停后续梦火处理。')
+            if bundle['_pause_control'].ap_list_paused:
+                msg += '已保留行动力回复列表，继续时仅关闭列表，不确认补给。'
+            task.checkpoint('paused', msg)
+            return msg
+        except run_entry.PauseDeviceMismatch:
+            # 本次没有接管战斗、补给或推进局数，保留旧断点供切回原设备后继续。
+            raise
         except Exception as exc:
+            if task.bundle.get('_claim_bond') is True and task.number==task.first and not task.sent:
+                # 补记核验失败时保留原始战斗断点，允许画面稳定后重试。
+                raise
+            # 接管前的取消没有改变原战斗。特别是刚点继续就又暂停时，
+            # 入口可能还没有读到战斗画面，不能用普通 paused 覆盖原设备和未结算标记。
+            if task.live_battle or (
+                    not task.sent and not task.feeding and ack and not due
+                    and info.get('battlePaused') is True and info.get('state') == 'uncertain'
+                    and info.get('pending') and info.get('next') == first == task.number and task.cancelled()):
+                raise RuntimeError(f'{exc} 未接管原战斗，原断点已保留。') from exc
             result = run_recovery.pause(task, exc)
             raise RuntimeError(result.message) from exc

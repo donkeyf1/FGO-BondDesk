@@ -79,3 +79,103 @@ class Cold(TestCase):
     with patch.object(supply,'stone_preview') as preview,self.assertRaisesRegex(RuntimeError,'上限'):
         supply.stone(dev,None,'gold',supply.Meter(None,None,40),None)
     preview.assert_not_called()
+
+
+class LoginRoutes(TestCase):
+ def setUp(self):
+    self.frame=np.full((720,1280,3),72,np.uint8)
+    for x in (58,1101):
+        self.frame[552:555,x:x+120]=220
+        self.frame[603:606,x:x+120]=220
+    self.ids=[('清除缓存',.92),('区服选择',.99),('',.13)]
+
+ def test_title_buttons_survive_blink_and_background(self):
+    alternate=self.frame.copy()
+    alternate[:510]=245
+    with patch('lantern.read',return_value=self.ids):
+        self.assertTrue(game.title_layout(self.frame))
+        for frame in (self.frame,alternate):
+            self.assertEqual(game.known(frame,{}),('标题页',(640,542)))
+    with patch('lantern.read',return_value=[('清除缓存',.98),('区服不同',.99),('点击屏幕',.99)]):
+        self.assertTrue(game.title_identity(self.frame))
+    with patch('lantern.read',return_value=[('删除',.98),('区服选择',.99),('',.99)]):
+        self.assertFalse(game.title_identity(self.frame,assisted=True))
+    with patch('lantern.read',return_value=self.ids) as reader:
+        for f in (np.full_like(self.frame,255),np.zeros_like(self.frame),self.frame[:550]):
+            self.assertFalse(game.title_identity(f))
+        reader.assert_not_called()
+
+ def test_only_login_can_suggest_center_and_only_buttons_are_sent(self):
+    import ds_steps,ds_privacy
+    self.assertTrue(ds_steps.allowed('闪退重登回关','title'))
+    self.assertIn('title=',ds_steps.prompt('闪退重登回关','原关卡'))
+    for stage in ('中断战斗','结算回关','支援失效回关','梦火目标恢复'):
+        self.assertFalse(ds_steps.allowed(stage,'title'))
+    masked=ds_privacy.view(self.frame,self.frame,'闪退重登回关')
+    self.assertFalse(masked[:505].any())
+    self.assertFalse(masked[610:].any())
+    self.assertTrue(masked[575,118].any())
+    with patch('lantern.read',return_value=self.ids),patch.object(nav,'assist_page',return_value=False),patch('resultvision.detect_frame',return_value={'kind':'unknown'}):
+        for x in (120,1150):
+            with self.assertRaises(RuntimeError):
+                ds.local_point(self.frame,dict(action='title',x=x,y=565),{})
+        self.assertEqual(ds.local_point(self.frame,dict(action='title',x=611,y=554),{}),(640,542))
+
+ def test_first_run_login_is_scoped_and_not_a_normal_pause(self):
+    info=dict(next=1,last=2,state='paused',pending=False,plan='known',reason='DeepSeek 回关超时，已保留进度。')
+    self.assertTrue(game.can_resume(info,1,2))
+    self.assertFalse(game.can_resume(info,1,3))
+    for delta in (dict(resumeLogin=False),dict(next=2),dict(state='uncertain'),dict(pending=True),dict(plan=''),dict(reason='手动暂停')):
+        self.assertFalse(game.can_resume(dict(info,**delta),1,2))
+    self.assertTrue(game.can_resume(dict(info,resumeLogin=True,reason='断网'),1,2))
+
+ def test_dark_load_and_spinner_do_not_spend_model_budget(self):
+    black=np.zeros_like(self.frame)
+    self.frame[:240]=184
+    dim=black.copy()
+    dim[705]=202
+    self.assertTrue(game.loading(dim))
+    self.assertFalse(game.loading(black))
+    dev=Mock(bbc_active=False)
+    dev.cancelled.return_value=False
+    for route in (game.lobby,ds.recover):
+        dev.snap.side_effect=[(None,dim)]*13+[(None,self.frame)]
+        with patch.object(ds,'enabled',return_value=True),patch.object(game,'focus',return_value=game.PKG),patch.object(game,'battle_prompt',side_effect=lambda a:a is self.frame),patch('time.sleep'),patch('time.monotonic',side_effect=range(80)),patch.object(ds,'advise') as ask:
+            result=route(dev,{}) if route is game.lobby else route(dev,{},stage='闪退重登回关')
+            self.assertEqual(result,'battle')
+            ask.assert_not_called()
+    dev.run.assert_not_called()
+
+ def test_avoid_duplicate_tap_while_title_connects(self):
+    a=self.frame
+    a[704:708]=248
+    a[678:689,935:1003]=245
+    a[634:671,1167:1200]=245
+    with patch('lantern.read',return_value=self.ids):
+        self.assertTrue(game.title_identity(a))
+        self.assertTrue(game.loading(a))
+        self.assertIsNone(game.known(a,{}))
+        dev=Mock()
+        self.assertFalse(game.click_known(dev,{},a))
+        dev.run.assert_not_called()
+
+ def test_health_notice_is_wait_only(self):
+    a=np.full_like(self.frame,255)
+    a[150:175,550:685]=128
+    for y in (249,310,371,433):a[y:y+18,474:770]=140
+    self.assertTrue(game.loading(a))
+    self.assertIsNone(game.known(a,{}))
+    a[418:485]=255
+    self.assertFalse(game.loading(a))
+
+ def test_gate_and_daily_label_are_scoped_to_daily_quests(self):
+    a=self.frame
+    q={'name':'【2027年新年】每日替换 搜集种火〈剑·骑篇〉极级'}
+    with patch.object(nav,'image',return_value=np.zeros((32,80,3),np.uint8)),patch.object(nav,'title_position',return_value=(878,200)),patch.object(nav,'title_hit',return_value=True) as home:
+        self.assertIsNone(game.daily_entry(a,{'name':'其他活动'}))
+        self.assertEqual(game.daily_entry(a,q),('迦勒底之门',(918,216)))
+        home.return_value=False
+        with patch('lantern.read',return_value=[('每日任务',1)]):
+            self.assertIsNone(game.daily_entry(a,q))
+        with patch('lantern.read',return_value=[('迦勒底之门',.93)]):
+            self.assertEqual(game.daily_entry(a,q),('每日任务',(918,216)))

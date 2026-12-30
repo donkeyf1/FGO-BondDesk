@@ -116,17 +116,24 @@ def _file(path, expected=None):
     return digest, doc
 
 
-def matching_starts(doc,steps,names):
-    """按脚本依赖匹配自有位置，不根据文件名、助战姓名或未使用的前排占位猜测。"""
+def match_requirements(cfg,names):
+    """自动选脚本需要可验证的自有角色，不能只按助战或前排占位推断。"""
     import lineup
-    from planlib import project
-    cfg=_strategy(doc,{})
     support=cfg['assistIdx']+1
-    if not cfg.get(f'servant_{support-1}_name'):return []
+    if not cfg.get(f'servant_{support-1}_name'):return {}
     fixed=lineup.references(cfg)
     lineup.fixed_slots(cfg,sorted(fixed))
     needed={n:lineup.roster_id(names.get(cfg.get(f'servant_{n-1}_name'))) for n in fixed if n!=support}
-    if not needed or not all(needed.values()):return []
+    return needed if all(needed.values()) else {}
+
+
+def matching_starts(doc,steps,names):
+    """列表中的快速提示只按原站位，启动预检再用本次固定站位和完整脚本验证。"""
+    from planlib import project
+    cfg=_strategy(doc,{})
+    support=cfg['assistIdx']+1
+    needed=match_requirements(cfg,names)
+    if not needed:return []
     hits=[]
     for step in steps:
         slots=project(step,support)
@@ -204,6 +211,10 @@ def _strategy(doc, base):
         strategy['assistEquip'] = [equip or None, None, None]
     if isinstance(equip, list) and len(equip)!=3:
         raise ValueError('BBC 助战礼装栏数无效。')
+    # BBC 3.96 的冠位首栏和第三栏是多选框。旧配置的 null 在 reset 后
+    # 会变成 []，按界面回读格式传递。中间栏是单选，保留空值和已有条件。
+    if strategy.get('assistMode')=='冠位助战' and isinstance(equip,list):
+        strategy['assistEquip']=[[] if i in (0,2) and v is None else v for i,v in enumerate(equip)]
     if levels is not None:
         if not isinstance(levels, list) or len(levels) > 8:
             raise ValueError('BBC 助战技能等级格式无效。')
@@ -225,6 +236,10 @@ def load(name, digest, base_cfg):
         _, doc = _file(path, digest)
     except OSError:
         raise ValueError('读取 BBC 脚本失败，请确认文件仍在 settings 目录中。') from None
+    return _compose(doc,base_cfg)
+
+
+def _compose(doc,base_cfg):
     result = deepcopy({k:v for k,v in base_cfg.items() if not action(k)})
     result.update(_strategy(doc, base_cfg))
     try:
@@ -233,3 +248,21 @@ def load(name, digest, base_cfg):
     except (RecursionError, ValueError):
         raise ValueError('BBC 脚本包含无效数据或超过联动接口容量。') from None
     return result
+
+
+def candidates(base,names):
+    """预检时每个文件最多读取一次。选中后仍由 load 重新核对原文件摘要。"""
+    if base.get('server')!='CH':return
+    try:
+        paths=sorted(_folder().iterdir(),key=lambda p:p.name.casefold())
+    except (ValueError,OSError):
+        return
+    for path in paths:
+        if not _name(path.name):continue
+        try:
+            digest,doc=_file(path)
+            cfg=_compose(doc,base)
+            required=match_requirements(cfg,names)
+            if required:yield path.name,digest,cfg,required
+        except (ValueError,OSError,RuntimeError,TypeError,KeyError,IndexError,OverflowError):
+            continue

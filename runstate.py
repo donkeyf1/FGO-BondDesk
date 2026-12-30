@@ -34,6 +34,7 @@ class Interrupt(Enum):
     FULL = '满仓'
     SUPPORT = '支援失效'
     EXIT = '游戏退出'
+    STALL = '超时接管'
 
 
 @dataclass(frozen=True)
@@ -83,8 +84,11 @@ class Run:
     skipped: int = 0
     extra_count: int = 0
     sent: bool = False
+    preparing: bool = False
+    prepared_route: str = ''
     feeding: bool = False
     in_battle: bool = False
+    live_battle: bool = False
     returned: bool = False
     initial_assist: bool = False
     last_team: dict | None = None

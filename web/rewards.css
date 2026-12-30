@@ -36,3 +36,45 @@
 #rot-rewards details { margin: 4px 0 0 }
 #rot-rewards details p { margin: 4px 0 }
 #rot-rewards summary { cursor: pointer; width: fit-content }
+
+#rot-report {
+  min-width: 0;
+  border: 1px solid #c6dfdb;
+  border-radius: 9px;
+  color: var(--ink);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#rot-report > summary {
+  padding: 10px 12px;
+  background: #f0f7f6;
+  border-radius: 8px;
+  font-size: 14px;
+  color: var(--accent-dark);
+}
+#rot-report[open] > summary { border-radius: 8px 8px 0 0 }
+#rot-report > summary span { display: inline-block }
+#rot-report .report-body { padding: 12px; display: grid; gap: 12px }
+#rot-report dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(130px,100%),1fr));
+  gap: 10px 16px;
+  margin: 0;
+}
+#rot-report dt, #rot-report .report-footer { color: var(--muted) }
+#rot-report dd {
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+#rot-report .report-gains dd { color: var(--accent-dark); font-size: 20px }
+#rot-report .report-supply {
+  padding: 8px 0;
+  border-block: 1px solid var(--line);
+  color: var(--muted);
+}
+#rot-report .report-supply strong { color: var(--ink); margin-right: 12px }
+#rot-report .report-footer { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap }
+#rot-report button { margin-left: auto; font-size: 13px }
+#rot-report [role="alert"] { color: #922e21 }

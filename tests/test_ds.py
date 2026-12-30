@@ -93,6 +93,41 @@ class StallTests(unittest.TestCase):
         self.enterContext(patch.object(ds,'enabled',return_value=True))
         self.enterContext(patch.object(ds,'incident'))
 
+    def test_menu_recovery_only_after_ember_receipt(self):
+        dev=self.dev
+        dev.bbc_active=False
+        stage='种火处理后回关'
+        dev.snap.return_value=(None,self.a,None)
+        ans=dict(action='back_menu',x=90,y=45)
+        with patch('embers.return_menu',return_value='强化') as menu,patch.object(ds,'_checked_tap',return_value=True) as tap:
+            self.assertFalse(ds.apply_hint(dev,self.a,'种火页面',ans))
+            self.assertFalse(ds.apply_hint(dev,self.a,stage,dict(ans,y=550)))
+            menu.return_value=''
+            self.assertFalse(ds.apply_hint(dev,self.a,stage,ans))
+            menu.side_effect=['强化','', '强化','强化']
+            self.assertTrue(ds.apply_hint(dev,self.a,stage,ans))
+            tap.assert_not_called()
+            self.assertTrue(ds.apply_hint(dev,self.a,stage,ans))
+            tap.assert_called_once_with(dev,stage,'back_menu',90,45,self.a)
+        dev.run.assert_not_called()
+
+    def test_advice_wait_and_stale_screen_are_distinct(self):
+        d=self.dev
+        d.bbc_active=False
+        d.snap.return_value=(None,self.a,None)
+        with patch.object(ds,'decide',return_value=dict(action='wait')) as decide:
+            answer=ds.advise(d,self.a,'网络重连',d.ds_quest)
+            self.assertTrue(ds.apply_hint(d,self.a,'网络重连',answer))
+            self.assertIn('建议等待',d.log.call_args.args[0])
+            self.assertNotIn('变化',d.log.call_args.args[0])
+            with patch.object(ds.time,'monotonic',return_value=d._ds_last_wait[2]+12):
+                ds.advise(d,self.a,'网络重连',d.ds_quest)
+            self.assertIn('12 秒，画面仍相同',decide.call_args.kwargs['progress'])
+            self.assertEqual(ds._waiting_context(d,self.a,'助战选择',d.ds_quest),'')
+        self.assertTrue(ds.apply_hint(d,self.a+50,'网络重连',dict(action='retry',x=650,y=550)))
+        self.assertIn('画面已变化',d.log.call_args.args[0])
+        d.run.assert_not_called()
+
     def test_bbc_stall_is_local_even_if_ai_is_on(self):
         import diagnostics
         w=diagnostics.BBCStallWatch()
@@ -105,6 +140,31 @@ class StallTests(unittest.TestCase):
             self.assertEqual(stall.call_count,2)
             decide.assert_not_called()
             api.assert_not_called()
+
+    def test_close_then_retry_resnap_until_task_ready(self):
+        d=self.dev
+        d.bbc_active=False
+        screens=[self.a,self.a+64,self.a+128]
+        state=[0]
+        d.snap.side_effect=lambda:(None,screens[state[0]],None)
+        def tap(*args):state[0]+=1
+        d.run.side_effect=tap
+        answers=[dict(action='close',x=615,y=562),dict(action='retry',x=812,y=533)]
+        with patch('time.sleep'),patch.object(ds,'decide',side_effect=answers) as decide, \
+                patch('lantern.read',side_effect=[[('关闭',1.)],[('重试',1.)]]):
+            ok=ds.fallback(d,self.a,'网络重连',ready=lambda frame:frame[1] is screens[2])
+        self.assertTrue(ok)
+        self.assertEqual([c.args[-2:] for c in d.run.call_args_list],[(615,562),(812,533)])
+        self.assertEqual(decide.call_args.kwargs['history'],(('close',615,562),))
+        self.assertIs(decide.call_args.args[0],screens[1])
+        self.assertFalse(d._ds_in_step)
+
+    def test_fake_done_never_skips_local_readiness(self):
+        self.dev.bbc_active=False
+        self.dev.snap.return_value=(None,self.a,None)
+        with patch.object(ds,'decide',return_value={'action':'done'}):
+            self.assertFalse(ds.fallback(self.dev,self.a,'种火页面',ready=lambda frame:False))
+        self.dev.run.assert_not_called()
 
     def test_assist_never_sends_frames_or_stops_active_worker(self):
         import bridge,diagnostics

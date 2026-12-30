@@ -58,6 +58,10 @@ def resource_fields(body,uid):
     if str(games[0].get('userId',uid))!=uid:return {}
     g=games[0]
     game={k:number(g[k]) for k in ('lv','actMax','stone','freeStone','chargeStone') if k in g}
+    # 国服登录结果给的是自然回满时刻（Unix 秒），不是当前 AP。
+    when=g.get('actRecoverAt')
+    if type(when) is str and len(when)==10 and when.isascii() and when.isdigit():when=int(when)
+    if type(when) is int and 1400000000<when<4102444800:game['actRecoverAt']=when
     items=body.get('userItem')
     resources=[]
     if isinstance(items,list):
@@ -205,4 +209,7 @@ def record(profile,sid,level,state,plan,at):
             require(not old,'有一笔梦火尚未核实，不能重复使用。')
         data[k]=dict(id=int(sid),level=int(level),state=state,plan=plan,afterRun=at,stamp=int(time.time()))
         write(path,data)
+    if state=='done':
+        import widget_events
+        widget_events.touch()
 

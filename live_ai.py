@@ -13,13 +13,15 @@ _FONT = 'Microsoft YaHei UI'
 _INK, _MUTED, _TEAL, _DANGER = '#193342', '#536d79', '#115c55', '#ac362a'
 
 
-def _call(op, key='', enabled=False):
+def _call(op, key='', enabled=False, *, mask_game=None, confirmed=False, screen_flags=False):
     """只向界面返回开关状态和固定提示，不转发响应正文、路径或凭据。"""
     if op not in ('ds-status', 'ds-test', 'ds-save', 'ds-clear'):
         return None, '不支持的操作。'
     payload = dict(op=op)
     if op in ('ds-test', 'ds-save'):
         payload.update(token=key.strip(), enabled=bool(enabled))
+    if op=='ds-save' and mask_game is not None:
+        payload.update(maskGame=mask_game,screenConfirmed=confirmed)
     try:
         if op in ('ds-save', 'ds-clear'):
             with engine.exclusive():
@@ -30,6 +32,8 @@ def _call(op, key='', enabled=False):
             # 试用新密钥时，测试响应中的 saved 仅表示临时内存里有密钥。
             return {}, '连接成功。若修改了密钥或开关，请点「保存 AI 设置」。'
         flags = {k:result.get(k) is True for k in ('enabled', 'saved', 'env')}
+        if screen_flags:
+            flags.update({k:result.get(k) is True for k in ('maskGame','screenNotice')})
         return flags, {'ds-status':'', 'ds-save':'已保存，手帐和测试器共用此设置。',
                        'ds-clear':'已关闭 AI 并清除本机密钥。环境变量保持原样。'}[op]
     except RuntimeError as exc:
@@ -64,6 +68,8 @@ class _Dialog(tk.Toplevel):
         self.waiting = False
         self._pending = None
         self.enabled = tk.BooleanVar(self)
+        self.mask_game = tk.BooleanVar(self)
+        self.screen_seen = self.was_masked = False
         self.protocol('WM_DELETE_WINDOW', self.destroy)
         self.bind('<Escape>', self._close)
 
@@ -87,7 +93,10 @@ class _Dialog(tk.Toplevel):
                                      command=self._changed, font=(_FONT,-15,'bold'), bd=0,
                                      fg=_INK, bg='white', activebackground='white', anchor='w')
         self.switch.pack(fill='x')
-        label(body, '与手帐主程序共用。启用后，遇到卡顿时主程序可能向 DeepSeek 发送处理过的游戏截图和关卡名称，辅助判断如何恢复。', _MUTED).pack(fill='x', pady=(4,15))
+        self.mask_switch=tk.Checkbutton(body,variable=self.mask_game,text='发送前遮挡游戏信息',
+                                      command=self._changed,font=(_FONT,-14),bd=0,bg='white',anchor='w')
+        self.mask_switch.pack(fill='x')
+        label(body, '与手帐共用。AI 恢复默认向 DeepSeek 发送完整游戏画面、关卡名及恢复步骤，可能包含昵称、好友留言和资源数量。遮挡仅隐藏部分信息。不会截取 Windows 桌面。', _MUTED, 13).pack(fill='x', pady=(4,10))
         label(body, 'DeepSeek API Key', _INK, 14, 'bold').pack(fill='x')
         self.entry = tk.Entry(body, show='●', exportselection=False, font=(_FONT,-16), width=40,
                               relief='flat', highlightthickness=1, highlightbackground='#b9cece',
@@ -106,7 +115,7 @@ class _Dialog(tk.Toplevel):
         self.save_button.pack(side='right')
         self.test_button = button(bar, '测试连接', self.probe)
         self.test_button.pack(side='right', padx=8)
-        self._result(*_call('ds-status'))
+        self._result(*_call('ds-status',screen_flags=True))
         self.update_idletasks()
         width = max(552, self.winfo_reqwidth())
         height = self.winfo_reqheight()
@@ -135,6 +144,11 @@ class _Dialog(tk.Toplevel):
         if flags:
             self.entry.delete(0, 'end')
             self.enabled.set(flags['enabled'])
+            self.screen_seen=flags.get('screenNotice',False)
+            self.was_masked=flags.get('maskGame',False)
+            self.mask_game.set(self.was_masked)
+            if flags['enabled'] and not self.screen_seen:
+                message='保存并确认发送范围前，沿用旧版遮挡。'
             self.state_label.configure(text='   ·   '.join((
                 '已启用' if flags['enabled'] else '已关闭',
                 '本机已保存密钥' if flags['saved'] else '本机未保存密钥',
@@ -143,7 +157,16 @@ class _Dialog(tk.Toplevel):
 
     def save(self):
         if not self.waiting:
-            self._result(*_call('ds-save', self.entry.get(), self.enabled.get()))
+            mask=self.mask_game.get()
+            confirm=self.enabled.get() and (not self.screen_seen or (self.was_masked and not mask))
+            if confirm:
+                scope=('已选择遮挡，仍可能保留部分玩家信息。' if mask else
+                       '默认发送完整游戏画面，可能包含昵称、好友信息、留言和资源数量。')
+                if not messagebox.askokcancel('确认启用 AI 辅助恢复',scope+'\n\n出现异常时，手帐会向 DeepSeek 在线服务发送游戏画面、关卡名和恢复步骤，按 API 用量计费。不会截取 Windows 桌面。\n\n确认保存吗？',parent=self):
+                    self.feedback.configure(text='已取消，原设置保持不变。',fg=_MUTED)
+                    return
+            self._result(*_call('ds-save',self.entry.get(),self.enabled.get(),mask_game=mask,
+                                confirmed=confirm,screen_flags=True))
 
     def clear_key(self):
         if self.waiting:
@@ -154,7 +177,7 @@ class _Dialog(tk.Toplevel):
 
     def _busy(self, busy):
         self.waiting = busy
-        for w in (self.test_button,self.save_button,self.clear_button,self.entry,self.switch):
+        for w in (self.test_button,self.save_button,self.clear_button,self.entry,self.switch,self.mask_switch):
             w.configure(state='disabled' if busy else 'normal')
 
     def probe(self):

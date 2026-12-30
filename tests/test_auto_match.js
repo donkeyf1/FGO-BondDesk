@@ -3,6 +3,15 @@ const assert=require('node:assert/strict');
 const js=require('node:fs').readFileSync(require('node:path').join(__dirname,'../web/actions.js'),'utf8');
 const part=(a,b)=>js.slice(js.indexOf(a),js.indexOf(b,js.indexOf(a)));
 const {suggestScripts}=new Function(part('function suggestScripts(','function rememberScripts(')+';return {suggestScripts}')();
+test('只为所选范围内未手选的队伍启用自动匹配，明确沿用第一标签页也不会被替换',()=>{
+ const select=new Function(part('function scriptSelection(','function rememberScripts(')+'return scriptSelection;')();
+ const manual={formation:2,name:'手选.json',digest:'1'};
+ const bindings=new Map([[2,manual],[4,{...manual,formation:4}],[5,{...manual,formation:5,auto:true}]]);
+ const run=enabled=>select(new Set([1,2,3,5]),enabled,bindings,new Set([3]));
+ assert.deepEqual(run(true),{scripts:[manual],autoFormations:[1,5]});
+ assert.deepEqual(run(false),{scripts:[manual],autoFormations:[]});
+ assert.deepEqual(select(new Set([1]),true,new Map(),new Set()),{scripts:[],autoFormations:[1]});
+});
 test('自动匹配五队，顺序和文件名无关，同一队覆盖全部出场段',()=>{
  const steps=[0,1,2,3,4,0].map(formationIndex=>({runs:2,formationIndex}));
  const files=[0,1,2,3,4].map(n=>({name:'默认'+(9-n),starts:n?[2*n+1]:[1,11]}));

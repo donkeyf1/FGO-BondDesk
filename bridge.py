@@ -6,6 +6,7 @@ import socket
 import emulators as em
 import threading
 import time
+import task_wake
 
 __all__ = ["bbc_idle", "set_count", "start_batch", "stop", "state", "settings"]
 
@@ -16,6 +17,9 @@ _LOCK = threading.RLock()
 
 class ReadInterrupted(RuntimeError):
     """本机通道短时中断。仅可重试只读请求。"""
+
+class DeviceUnavailable(RuntimeError):
+    """状态查询已返回，但 BBC 未就绪或设备暂时离线。"""
 
 
 class _Busy(RuntimeError):
@@ -70,7 +74,7 @@ def _request(command, count=None):
     import diagnostics
     reply=None
     try:
-        reply=_exchange(command,count)
+        reply=task_wake.bbc(command,lambda:_exchange(command,count))
         return reply
     finally:
         diagnostics.bbc_status(command,reply)
@@ -81,7 +85,7 @@ def _exchange(command, count=None):
                    "start_battle", "stop_battle","bond_assist_status","bond_assist_select","bond_assist_stop",
                  "bond_compat","bond_devices","bond_slots_status","bond_script_status") and count is None:
         args = {}
-    elif command in ("bond_ember_start","bond_ember_status","bond_ember_stop","bond_ember_drag","bond_ember_prepare","bond_ap_off","bond_slots_bind","bond_slots_release","bond_script_bind","bond_script_touch","bond_script_release") and type(count) is dict:
+    elif command in ("bond_ember_start","bond_ember_status","bond_ember_stop","bond_ember_drag","bond_ember_prepare","bond_ap_off","bond_slots_bind","bond_slots_touch","bond_slots_release","bond_script_bind","bond_script_touch","bond_script_release") and type(count) is dict:
         args=count
     elif command=="popup_response" and isinstance(count,str) and count and len(count)<64:
         args={"popup_id":count,"action":"ok"}
@@ -89,10 +93,14 @@ def _exchange(command, count=None):
         args = {"battle_type": 0}
     elif command == "set_run_times" and _valid_count(count):
         args = {"times": count}
+    elif (command=='connect_adb' and isinstance(count,str) and count.startswith('127.0.0.1:')
+          and em.serial(count)==count):
+        # BBC 会把这个字段传给其自带的 adb，禁止转发任意主机、参数或混入空白的地址。
+        args={'ip':count}
     else:
         raise ValueError("不支持该 BBC 操作或参数。")
     payload = json.dumps({"cmd": command, "args": args}, separators=(",", ":")).encode("utf-8")
-    timeout=15 if command in ("bond_ember_drag","bond_ember_prepare","bond_slots_bind","bond_slots_release","bond_script_bind","bond_script_release") else _TIMEOUT
+    timeout=15 if command in ("connect_adb","bond_ember_drag","bond_ember_prepare","bond_slots_bind","bond_slots_release","bond_script_bind","bond_script_release") else _TIMEOUT
     deadline = time.monotonic() + timeout
     try:
         with socket.create_connection(_ENDPOINT, timeout=timeout) as sock:
@@ -118,7 +126,15 @@ def _exchange(command, count=None):
         if command=='bond_slots_bind':
             raise RuntimeError('BBC 未接受本段编成，请核对第一标签页的脚本、从者和设备状态。')
         if command=='bond_script_bind':
-            raise RuntimeError('BBC 未接受本段脚本。请检查脚本版本、从者名称，并确认 BBC 第一标签页没有正在编辑或运行的任务。')
+            reason=reply.get('error') if isinstance(reply,dict) else None
+            hint={
+                'stale or busy':'第一标签页仍在运行或设置已变化，请核对当前脚本和弹窗。',
+                'editing':'请先结束 BBC 的脚本编辑。',
+                'invalid strategy':'请检查助战位和脚本的特殊按键设置。',
+                'unknown servant':'请检查脚本中的从者名称与 BBC 国服资料是否一致。',
+                'readback':'切换后的配置回读不一致，请核对第一标签页的从者和助战条件。',
+            }.get(reason) if isinstance(reason,str) else None
+            raise RuntimeError('BBC 未接受本段脚本。'+(hint or '请检查脚本版本、从者名称，并确认 BBC 第一标签页没有正在编辑或运行的任务。'))
         raise RuntimeError(f"BBC 未能完成 {command}，请检查 BBC 窗口。")
     return reply
 
@@ -257,12 +273,28 @@ def set_count(n: int) -> str:
 def state():
     status = _request("get_status")
     if status.get("ready") is not True or status.get("device_available") is not True:
-        raise RuntimeError("BBC 设备未就绪。")
+        raise DeviceUnavailable("BBC 设备未就绪。")
     if type(status.get("device_running")) is not bool:
         raise RuntimeError("BBC 运行状态未知。")
-    if not status['device_running'] and status.get("popup_queue_size"):
-        status["popups"] = _request("get_popups").get("popups", [])
+    if status.get("popup_queue_size"):
+        if not status['device_running']:
+            status["popups"] = _request("get_popups").get("popups", [])
+        else:
+            # 原生通知可能在任务变为空闲之前已自行消失。只读事件队列，不响应弹窗。
+            import resume_retry
+            try:
+                items=_request("get_popups").get('popups')
+                status['retryNotice']=resume_retry.notice(items)
+                status['retryBlocked']=status['retryNotice']=='blocked'
+            except (OSError,RuntimeError,AttributeError,TypeError):
+                status['retryBlocked']=True
     return status
+
+
+def apple_hint(settings):
+    # 只传递四种苹果的枚举，不能由手帐的估算框改变 BBC 补给或启用碎石。
+    name=settings.get('apple_type') if isinstance(settings,dict) else None
+    return name if name in ('gold','silver','blue','copper') else None
 
 
 def settings():
@@ -334,6 +366,32 @@ def same_config(current,expected):
     used=list(expected.get('usedServant') or [])
     used.extend(i for i in range(3) if i not in used)
     return current==dict(expected,usedServant=used)
+
+
+def reconnect_assist(dev,expected):
+    """仅在选人之前的 ADB 准备失败后，重建 BBC 自己的同一条本机连接。"""
+    with _LOCK:
+        if dev.cancelled() or dev.bbc_active is not False:return False
+        failure=_request('bond_assist_status')
+        if (failure.get('state')!='failed' or
+                failure.get('detail')!='prepare / AdbShellError'):return False
+        endpoints=_request('bond_devices')
+        snap=endpoints.get('snapshot')
+        if (not isinstance(snap,dict) or snap!=endpoints.get('operate')
+                or em.mode(snap)!='ADB'):return False
+        addr=em.address(snap.get('serial'))
+        if not addr.startswith('127.0.0.1:'):return False
+        # guard() 同时核实 BBC 空闲、连接实例和游戏前台，绝不按默认端口重连。
+        before=dev.guard()
+        if not same_config(before,expected) or dev.cancelled():return False
+        dev.log('BBC 选助战前的 ADB 会话已失效，向 BBC 请求重连原设备。')
+        if dev.cancelled():return False
+        _request('connect_adb',addr)
+        if dev.cancelled():return False
+        after=dev.guard()
+        if not same_config(after,before) or _request('bond_devices')!=endpoints:
+            raise RuntimeError('BBC 重连后设备或脚本已变化，未选择助战。')
+        return True
 
 
 def config_id(cfg):
@@ -443,12 +501,12 @@ def scripts_ready():
         raise RuntimeError('BBC 仍在使用临时脚本或站位，请等待还原后再试。')
 
 
-def _touch_script(stop,token,dev):
-    # Team editing can take several minutes. If the planner exits, the companion
-    # restores its original script after the device has stayed idle long enough.
+def _touch_override(stop,token,dev,command):
+    # Loading, recovery or team editing can outlive the idle timeout. Only
+    # renew this scope's token. Native operations account for their own time.
     while not stop.wait(35):
         if getattr(dev,'bbc_active',False) is True:continue
-        try:_request('bond_script_touch',dict(token=token))
+        try:_request(command,dict(token=token))
         except RuntimeError:pass
 
 
@@ -476,7 +534,7 @@ def temporary_script(dev,base_cfg,cfg):
         bound=True
         if bbc_idle()!=cfg:raise RuntimeError('BBC 临时脚本回读不一致，未启动。')
         dev.expected=cfg
-        threading.Thread(target=_touch_script,args=(stop_lease,token,dev),daemon=True).start()
+        threading.Thread(target=_touch_override,args=(stop_lease,token,dev,'bond_script_touch'),daemon=True).start()
         dev.log('已核对本段 BBC 战斗脚本、站位与助战设置。')
         if dev.cancelled():raise RuntimeError('已请求暂停。')
         yield cfg
@@ -509,6 +567,7 @@ def temporary_team(dev,config,changes,*,cap_column=None):
     current=dict(config,**changes,**extra)
     previous=dev.expected
     bound=False
+    stop_lease=threading.Event()
     try:
         args=dict(token=token,expected=config_id(config),values=changes)
         if cap_column is not None:args['cap_column']=cap_column
@@ -516,6 +575,8 @@ def temporary_team(dev,config,changes,*,cap_column=None):
         bound=True
         if bbc_idle()!=current:raise RuntimeError('BBC 临时编成回读不一致，未启动。')
         dev.expected=current
+        if capabilities.get('leasePulse') is True:
+            threading.Thread(target=_touch_override,args=(stop_lease,token,dev,'bond_slots_touch'),daemon=True).start()
         if changes:dev.log('已核对 BBC 临时编成，第 '+'、'.join(str(int(k[8])+1) for k in changes)+' 位按本段使用。')
         if extra:
             labels='、'.join(map(str,columns))
@@ -524,6 +585,7 @@ def temporary_team(dev,config,changes,*,cap_column=None):
         if dev.cancelled():raise RuntimeError('已请求暂停。')
         yield current
     finally:
+        stop_lease.set()
         dev.expected=previous
         if getattr(dev,'bbc_active',False) is True:
             dev.log('尚未确认 BBC 空闲，保留临时设置，由助战版在空闲后还原。')

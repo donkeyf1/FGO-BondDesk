@@ -20,14 +20,32 @@ def enabled():
     return display is not None and display.visible
 
 
+def touch():
+    display = getattr(_worker, 'display', None)
+    if display is not None and hasattr(display, 'touch'):
+        display.touch()
+
+
+def observe(**data):
+    display = getattr(_worker, 'display', None)
+    if display is not None and hasattr(display, 'observe'):
+        display.observe(**data)
+
+
 def phase(name):
     display = getattr(_worker, 'display', None)
     if display is not None:
         display.phase(name)
 
 
+def pulse(**values):
+    display = getattr(_worker, 'display', None)
+    if display is not None and hasattr(display, 'pulse'):
+        display.pulse(**values)
+
+
 @contextmanager
-def scoped(name):
+def scoped(name, *, keep_on_error=False):
     display = getattr(_worker, 'display', None)
     if display is None:
         yield
@@ -37,5 +55,9 @@ def scoped(name):
         display.phase(name)
     try:
         yield
-    finally:
+    except BaseException:
+        if not keep_on_error:
+            display.phase(previous)
+        raise
+    else:
         display.phase(previous)

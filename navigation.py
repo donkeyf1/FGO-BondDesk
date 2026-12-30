@@ -3,6 +3,7 @@ import time, functools, json
 import numpy as np
 import cv2
 import frameio
+from theme_match import foreground_match
 import questguard
 import apguard
 import cevision as ce
@@ -28,8 +29,27 @@ def search(a,rect,t):
     _,v,_,(x,y)=cv2.minMaxLoc(s)
     return v,l+x,u+y
 
+def title_position(a,rect,t,minimum):
+    """仅对非交互标题启用笔画复核。图标状态、按钮和关卡身份仍由原有验证负责。"""
+    l,u,r,b=rect
+    h,w=t.shape[:2]
+    area=a[max(0,u):b,max(0,l):r]
+    if area.shape[0]<h or area.shape[1]<w:return None
+    score,x,y=search(a,rect,t)
+    if score>minimum or foreground_match(a[y:y+h,x:x+w],t):return (x,y)
+    # 底色复杂时彩色相关性峰值可能偏移，改用局部亮度差定位，再独立复核笔画。
+    def strokes(img):
+        gray=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
+        return cv2.subtract(gray,cv2.GaussianBlur(gray,(7,7),0))
+    _,_,_,(dx,dy)=cv2.minMaxLoc(cv2.matchTemplate(strokes(area),strokes(t),cv2.TM_CCORR_NORMED))
+    if foreground_match(area[dy:dy+h,dx:dx+w],t):
+        return max(0,l)+dx,max(0,u)+dy
+
+def title_hit(a,rect,t,minimum):
+    return title_position(a,rect,t,minimum) is not None
+
 def assist_page(a):
-    return search(a,(990,0,1280,87),image(CN/'助战选择界面标记.png'))[0]>.92
+    return title_hit(a,(990,0,1280,87),image(CN/'助战选择界面标记.png'),.92)
 
 class MultipleMarkers(RuntimeError):
     pass
@@ -208,17 +228,25 @@ def _select_support(dev,step,cfg):
             except RuntimeError:
                 dev.log('BBC 已占用临时脚本或不支持切换，继续按当前助战条件查找。')
             else:
-                require(dev.guard()==cfg and not dev.cancelled() and
+                require(bridge.same_config(dev.guard(),cfg) and not dev.cancelled() and
                         scriptbank.ordinary_support(dev.snap()[1],cfg)==ordinary,'助战选择页或 BBC 设置已变化。')
                 dev.log('普通助战列表已匹配目标和首栏满破礼装，临时使用从者礼装模式，选完即还原。')
                 with bridge.temporary_script(dev,cfg,ordinary) as bound:
                     return _select_support(dev,step,bound)
-    require(dev.guard()==cfg and assist_page(dev.snap()[1]),'未确认助战选择页或 BBC 配置已改变。')
+    def still_choosing():
+        # BBC 初始化战斗类时会在 usedServant 末尾补齐缺少的前排。
+        # 只接受这一个运行期差异，不能把更换脚本误报成列表变化。
+        require(not dev.cancelled(),'已请求暂停。')
+        require(bridge.same_config(dev.guard(),cfg),'BBC 助战配置已变化，未重试。')
+        require(assist_page(dev.snap()[1]),'助战列表已变化。')
+        require(not dev.cancelled(),'已请求暂停。')
+    still_choosing()
     dev.log('BBC 正在按第一标签页选助战，尚未发送出击指令。')
     require(not dev.cancelled(),'已请求暂停。')
     done=False
     deadline=None
     screen_retries=0
+    reconnected=False
     import ds_recovery as ds
     import diagnostics
     stalls=diagnostics.BBCStallWatch()
@@ -254,15 +282,25 @@ def _select_support(dev,step,cfg):
             if state=='failed':
                 phase=str(st.get('detail','')).split(' / ')[0]
                 diagnostics.detail('support',retry=screen_retries,working=dev.bbc_active,
-                                   step={'prepare':1,'screen':2,'class':3,'support':4,'stop':5}.get(phase,0))
+                                   step={'prepare':1,'screen':2,'class':3,'support':4,'stop':5}.get(phase,0),
+                                   rotation=cfg.get('screenRotation'),reconnected=reconnected)
+            if (state=='failed' and st.get('detail')=='prepare / AdbShellError'
+                    and not reconnected and not dev.bbc_active and not done):
+                still_choosing()
+                reconnected=True
+                if bridge.reconnect_assist(dev,cfg):
+                    still_choosing()
+                    dev.log('BBC 已重新连接原设备，仍在助战页，按原条件重新选人。')
+                    dev.bbc_active=True
+                    bridge._request('bond_assist_select')
+                    continue
             if (state=='failed' and st.get('detail')=='screen / RuntimeError'
                     and not dev.bbc_active and not done and screen_retries<3):
                 screen_retries+=1
                 dev.log(f'助战列表暂未就绪，等待加载后重试（{screen_retries}/3）。')
                 time.sleep(1.5*screen_retries)
                 require(not dev.cancelled(),'已请求暂停。')
-                require(dev.guard()==cfg and assist_page(dev.snap()[1]),'助战列表或 BBC 配置已改变，未重试。')
-                require(not dev.cancelled(),'已请求暂停。')
+                still_choosing()
                 dev.bbc_active=True
                 bridge._request('bond_assist_select')
                 continue
@@ -272,10 +310,15 @@ def _select_support(dev,step,cfg):
                     if rv.detect_frame(dev.snap()[1])['kind']=='support_lost':raise ds.Lost(0)
                 if not done and ds_checks<3 and ds.fallback(dev,a,'助战选择'):
                     ds_checks+=1
-                    require(dev.guard()==cfg and not dev.cancelled() and assist_page(dev.snap()[1]),'助战列表已变化。')
+                    still_choosing()
                     dev.bbc_active=True
                     bridge._request('bond_assist_select')
                     continue
+            if state=='failed' and st.get('detail')=='screen / RuntimeError' and not dev.bbc_active:
+                angle=cfg.get('screenRotation')
+                hint=f'（BBC 旋转 {angle}°）' if type(angle) is int and angle in (90,180,270,-90,-180,-270) else ''
+                raise RuntimeError('BBC 选择助战未完成，未识别「列表更新」'+hint+
+                                   '。请在 BBC 的「连接 → 测试连接状况」刷新画面，若侧转请转正后确定。')
             require(state in ('working','done'),'BBC 选择助战未完成，请检查配置和列表。'+str(st.get('detail',''))[:70])
             _,a,page=dev.peek()
             _check_capacity(a)
@@ -314,8 +357,8 @@ def _select_support(dev,step,cfg):
 
 
 def award_prompt(a):
-    return (search(a,(518,160,774,233),REF['masterXp'])[0]>.90 and
-            search(a,(508,610,770,685),REF['takeRewards'])[0]>.83)
+    return (title_hit(a,(518,160,774,233),REF['masterXp'],.90) and
+            title_hit(a,(508,610,770,685),REF['takeRewards'],.83))
 
 def friend_action(d,add_friend):
     k=d['kind']
@@ -360,20 +403,37 @@ def handle_friend(dev,a,add_friend,used):
 
 def finish_friend(dev,a):
     """只在已核实结算且 BBC 停止后收尾。停留在后续页面，不发起连续出击。"""
+    import ds_recovery as ds
+    import ds_steps
     config=getattr(dev,'expected',None)
     add=(config if isinstance(config,dict) else dev.guard()).get("addFriend",0)
     require(add in (0,1),"无法识别 BBC 好友申请设置。")
     used=set()
-    for _ in range(10):
-        if not handle_friend(dev,a,add==1,used):return
-        require(not dev.cancelled(),'已请求暂停。')
+    def ready(frame):
+        screen=rv.detect_frame(frame[1])
+        if screen['kind']!='friend':
+            return ds_steps.done('结算回关',frame[1],dev.ds_quest)
+        action=friend_action(screen,add==1)
+        return bool(action and action[0] not in used)
+    for attempt in range(2):
+        for _ in range(10):
+            require(not dev.cancelled() and dev.bbc_active is not True,'已请求暂停或 BBC 已接管。')
+            if not handle_friend(dev,a,add==1,used):
+                kind=rv.detect_frame(a)['kind']
+                if kind not in ('friend','disconnect'):return
+                time.sleep(.3)
+            _,a,_=dev.snap()
+        if rv.detect_frame(a)['kind'] not in ('friend','disconnect'):return
+        if attempt or not ds.fallback(dev,a,'好友申请后返回',ready=ready,
+                                    cause='结算后好友页未关闭，保留已执行操作，不再提交申请'):break
+        dev.guard()
         _,a,_=dev.snap()
     raise RuntimeError('好友申请界面没有关闭，未重复提交，请核对游戏画面。')
 
 
 def experience_page(a):
     return (getattr(a,'shape',None)==(720,1280,3)
-            and search(a,(668,173,853,231),REF['expHeading'])[0]>.91)
+            and title_hit(a,(668,173,853,231),REF['expHeading'],.91))
 
 
 CE_SHOW='继续羁绊礼装展示'
@@ -386,7 +446,10 @@ def bond_card_action(a):
     def hit(key,x,y,score=.88):
         t=REF[key]
         h,w=t.shape[:2]
-        return search(a,(x-5,y-5,x+w+5,y+h+5),t)[0]>=score
+        rect=(x-5,y-5,x+w+5,y+h+5)
+        if key in ('ceTouch','ceType','ceInfo','ceSkill','ceLabel'):
+            return title_hit(a,rect,t,score)
+        return search(a,rect,t)[0]>=score
     if rv.bond_reward(a):return BOND_UP,(641,641)
     if hit('ceTouch',505,672,.82) and hit('ceType',595,597,.80):
         return CE_SHOW,(640,688)
@@ -442,18 +505,18 @@ def _action(a,quest,allow_map=False,*,add_friend=False):
     k=d['kind']
     if k in ('disconnect','defeat','support_lost','battle'):
         raise RuntimeError('换段时遇到非预期画面。'+d['evidence'])
-    if k=='ap' or (k=='unknown' and search(a,(512,26,766,100),REF['recoverHeader'])[0]>.89 and
+    if k=='ap' or (k=='unknown' and title_hit(a,(512,26,766,100),REF['recoverHeader'],.89) and
                    search(a,(934,76,1072,224),REF['recoverList'])[0]>.81):
         raise RuntimeError('回关时出现行动力回复窗口。请处理补给，返回原关卡队伍确认页后再继续。')
     if k=='victory' and d.get('bond_summary') and d['proof']:
         return '确认已结算的牵绊页',(641,641)
-    if k=='unknown' and experience_page(a) and search(a,(481,0,801,86),REF['xpBattle'])[0]>.90:
+    if k=='unknown' and experience_page(a) and title_hit(a,(481,0,801,86),REF['xpBattle'],.90):
         return '确认已结算的经验页',(641,641)
     if k=='victory' and d['proof'] and experience_page(a):
         return '确认已结算的经验页',(641,641)
     if k=='victory' and d['proof'] and award_prompt(a):
         return '领取已结算的报酬',(641,641)
-    if k=='victory' and d['proof'] and search(a,(508,610,770,685),REF['takeRewards'])[0]>.83:
+    if k=='victory' and d['proof'] and title_hit(a,(508,610,770,685),REF['takeRewards'],.83):
         # BBC may have stopped one screen earlier, on the bond summary itself.
         from stagegoals import bond_page
         if bond_page(a):return '确认已结算的牵绊页',(641,641)
@@ -629,6 +692,10 @@ def grand_prompt(dev,a,expected):
     return action
 
 
+class ReturnPaused(RuntimeError):
+    """结算回关时收到停止请求，尚未点击下一场的关卡。"""
+
+
 def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
     """只在 BBC 已停止且上一段已结算时调用。每一步最多点击一次。"""
     dev.guard()
@@ -650,19 +717,31 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
     duel_until=0
     grand=None
     opened_ap=False
+    retried_menu=False
+    def check_stop():
+        if not dev.cancelled():return
+        if (not stop_at_list and not verified_list and '上次执行的关卡' not in used
+                and not submitted and reply_deadline is None and not (meter and meter.pending)
+                and used.intersection({'战利品下一步','关闭连续出击提示'})):
+            raise ReturnPaused('已请求暂停。')
+        raise RuntimeError('已请求暂停。')
+
     while True:
+        check_stop()
         if time.monotonic()>=deadline:
             import ds_recovery
-            if tried>=3 or not ds_recovery.fallback(dev,dev.snap()[1],'结算回关'):break
+            stage='补给后返回' if reply_deadline is not None else '结算回关'
+            if tried>=3 or not ds_recovery.fallback(dev,dev.snap()[1],stage,
+                    cause='回关等待超时，已处理 '+('、'.join(sorted(used)) or '无操作')):break
             tried+=1
             deadline=time.monotonic()+15
-        require(not dev.cancelled(),'已请求暂停。')
         _,a,k=dev.snap()
         popup=apguard.panel(a)
         if reply_deadline is not None:
             if time.monotonic()>=reply_deadline:
                 import ds_recovery
-                require(refill_tries<3 and ds_recovery.fallback(dev,a,'补给后返回'),
+                require(refill_tries<3 and ds_recovery.fallback(dev,a,'补给后返回',
+                        cause='已提交补给，等待返回原关卡、助战或队伍超时'),
                         '已提交补给，未能确认返回助战或队伍页，不重复点击。'+apguard.STOP)
                 refill_tries+=1
                 reply_deadline=time.monotonic()+12
@@ -759,9 +838,20 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
             elif time.monotonic()-idle_since>=25 and tried<3:
                 import ds_recovery as ds
                 if ds.enabled():
-                    if not ds.fallback(dev,a,'结算回关'):break
+                    stage='补给后返回' if reply_deadline is not None else '结算回关'
+                    if not ds.fallback(dev,a,stage,cause='回关 25 秒无进展，已处理 '+('、'.join(sorted(used)) or '无操作')):break
                     tried+=1
                     idle_since=None
+                    if (not retried_menu and stage=='结算回关' and not stop_at_list and not new_card
+                            and submitted is None and '上次执行的关卡' in used and not opened_ap
+                            and not grand and not duel_target and not dev.cancelled()):
+                        _,restored,kind=dev.snap()
+                        _check_capacity(restored)
+                        if (not kind and not apguard.panel(restored) and not assist_page(restored)
+                                and rv.detect_frame(restored)['kind']=='unknown' and last_quest(restored,quest)):
+                            retried_menu=True
+                            used.remove('上次执行的关卡')
+                            dev.log('异常提示已处理，重新核实原关卡入口后再进入一次。')
                     continue
         if action and action[0] in FRIEND_ACTIONS:
             handle_friend(dev,a,add_friend,used)
@@ -802,7 +892,7 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
                     continue
             label='方案同名关卡' if isinstance(point,questguard.NamedPoint) else ('首次执行的关卡' if new_card else title)
             dev.log('换段准备  ·  '+label)
-            require(not dev.cancelled(),'已请求暂停。')
+            check_stop()
             used.add(title)
             dev.run('shell','input','tap',*point)
             deadline=time.monotonic()+150

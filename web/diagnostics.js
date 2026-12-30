@@ -55,6 +55,8 @@
     try {
       state = change === null ? await call('diag-info') : await call('diag-set', typeof change==='object'?change:{enabled:change});
       msg = state.logs ? '近 7 天有 '+state.photos+' 张游戏画面、'+state.count+' 张局部图。解压后打开故障索引.html。' : '暂无运行记录。';
+      if(state.maxPictureBytes)msg+=' 截图已用 '+(state.pictureBytes/1048576).toFixed(1)+' MiB，最多保留 '+
+        state.maxPictures+' 张、共 '+Math.round(state.maxPictureBytes/1048576)+' MiB。达到上限时优先保留报错现场。';
     } catch (e) {
       msg = e.message;
     } finally {

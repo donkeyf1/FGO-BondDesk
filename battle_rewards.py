@@ -95,7 +95,11 @@ class BattleRewards:
                 return RewardResult.RESCAN
             if frame.get('bond_summary') and not self.summary_clicked:
                 dev.guard()
-                if not cancelled() and rv.bond_summary(dev.snap()[1]):
+                confirm = dev.snap()[1] if not cancelled() else None
+                if confirm is not None and rv.bond_summary(confirm):
+                    if self.settlement.pending_scores:
+                        self.settlement._late(confirm,kind,time.monotonic(),log)
+                    if cancelled():return RewardResult.OBSERVE
                     self.summary_clicked = True
                     log('处理末局牵绊结算，继续检查升绊和礼装奖励。')
                     dev.run('shell', 'input', 'tap', 641, 641)
@@ -136,7 +140,7 @@ class BattleRewards:
                 navigation.finish_friend(dev, image)
             return RewardResult.FINISHED
         for p in popups:
-            if '脚本停止' not in p['title'] and '免责声明' not in p['title']:
+            if not any(key in p['title'] for key in ('脚本停止','脚本已停止','脚本异常停止','免责声明')):
                 raise RuntimeError('BBC 已停止，弹窗需处理，' + p['title'])
 
         # 可能先看到经验页、升绊或礼装。等待稳定后再请求复核，不能推定满绊。

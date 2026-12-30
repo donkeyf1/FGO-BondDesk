@@ -197,6 +197,91 @@ class PassiveBBC(TestCase):
                 self.assertEqual(send.call_count,attempts*2)
         self.stop.assert_not_called()
 
+    def test_assist_retries_bbc_auto_added_front_slot_only(self):
+        import navigation
+        import ds_recovery as ds
+        cfg=dict(usedServant=[0,1],assistIdx=2)
+        after=dict(cfg,usedServant=[0,1,2])
+        self.dev.expected=cfg
+        self.dev.ds_quest={'name':'测试本'}
+        self.dev.snap.return_value=self.dev.peek.return_value=(None,None,'confirm')
+        self.state.return_value=dict(device_running=False)
+        with patch.object(bridge,'assist_ready'),patch.object(navigation,'assist_page',return_value=True), \
+                patch.object(navigation,'_check_capacity'),patch.object(navigation.rv,'detect_frame',return_value=frame('unknown')), \
+                patch.object(bridge,'_request') as send,patch.object(ds,'enabled',return_value=True),patch.object(ds,'fallback',return_value=True) as recover:
+            for detail in ('screen / RuntimeError','support / RuntimeError'):
+                with self.subTest(detail=detail):
+                    send.reset_mock()
+                    recover.reset_mock()
+                    self.dev.guard.side_effect=[cfg,after,after]
+                    send.side_effect=[{},dict(state='failed',detail=detail),{},dict(state='done')]
+                    self.assertEqual(navigation._select_support(self.dev,{},cfg)[2],'confirm')
+                    self.assertEqual(recover.call_count,int(detail.startswith('support')))
+                    self.assertEqual([x.args[0] for x in send.call_args_list].count('bond_assist_select'),2)
+            for change in (dict(after,assistIdx=1),dict(cfg,usedServant=[0,2,1]),dict(after,onlyFriendAssist=1)):
+                send.reset_mock()
+                self.dev.guard.side_effect=[cfg,change]
+                send.side_effect=[{},dict(state='failed',detail='screen / RuntimeError')]
+                with self.assertRaisesRegex(RuntimeError,'配置已变化'):
+                    navigation._select_support(self.dev,{},cfg)
+                self.assertEqual(send.call_count,2)
+        self.stop.assert_not_called()
+
+    def test_adb_reconnect_reuses_only_verified_local_endpoints(self):
+        addr='127.0.0.1:7555'
+        current=dict(usedServant=[0,1,2],assistIdx=2)
+        before=dict(usedServant=[0,1],assistIdx=2)
+        self.dev.bbc_active=False
+        self.dev.guard.return_value=current
+        endpoint=dict(kind='Android',serial=addr)
+        eps=dict(snapshot=endpoint,operate=endpoint)
+        failed=dict(state='failed',detail='prepare / AdbShellError')
+        with patch.object(bridge,'_request') as req:
+            req.side_effect=[failed,eps,dict(success=True),eps]
+            self.assertTrue(bridge.reconnect_assist(self.dev,before))
+            self.assertEqual(req.call_args_list[2].args,('connect_adb',addr))
+            for wrong in [dict(eps,operate=dict(endpoint,serial='127.0.0.1:16384')),
+                          dict.fromkeys(eps,dict(endpoint,serial='emulator-5554')),
+                          dict.fromkeys(eps,dict(endpoint,serial='192.168.0.1:7555')),
+                          dict.fromkeys(eps,dict(kind='Mumudevice',index=0))]:
+                req.side_effect=[failed,wrong]
+                self.assertFalse(bridge.reconnect_assist(self.dev,before))
+            for phase in ('screen / RuntimeError','class / AdbShellError','support / AdbShellError'):
+                req.side_effect=[dict(failed,detail=phase)]
+                self.assertFalse(bridge.reconnect_assist(self.dev,before))
+            req.side_effect=[failed,eps,dict(success=True),dict(snapshot=endpoint)]
+            with self.assertRaisesRegex(RuntimeError,'重连后设备'):
+                bridge.reconnect_assist(self.dev,before)
+            self.dev.bbc_active=True
+            req.reset_mock()
+            self.assertFalse(bridge.reconnect_assist(self.dev,before))
+            req.assert_not_called()
+        for wrong in ('127.0.0.1:0',addr+' ',addr+' & echo','localhost:7555','192.168.1.4:5555',dict(ip=addr)):
+            with self.assertRaises(ValueError):bridge._exchange('connect_adb',wrong)
+
+    def test_assist_preflight_adb_session_reconnected_once(self):
+        import navigation
+        self.dev.guard.return_value={}
+        self.dev.snap.return_value=self.dev.peek.return_value=(None,None,'confirm')
+        self.state.return_value=dict(device_running=False)
+        miss=dict(state='failed',detail='prepare / AdbShellError')
+        with patch.object(bridge,'assist_ready'),patch.object(navigation,'assist_page',return_value=True), \
+                patch.object(navigation,'_check_capacity'),patch.object(navigation.rv,'detect_frame',return_value=frame('unknown')), \
+                patch.object(bridge,'_request') as send,patch.object(bridge,'reconnect_assist',return_value=True) as reconnect:
+            send.side_effect=[{},miss,{},dict(state='done')]
+            self.assertEqual(navigation._select_support(self.dev,{},{})[2],'confirm')
+            reconnect.assert_called_once()
+            reconnect.reset_mock()
+            send.side_effect=[{},miss,{},miss]
+            with self.assertRaisesRegex(RuntimeError,'AdbShellError'):
+                navigation._select_support(self.dev,{},{})
+            reconnect.assert_called_once()
+            send.side_effect=[{},dict(state='failed',detail='screen / RuntimeError')]*4
+            self.dev.guard.return_value={'screenRotation':90}
+            with self.assertRaisesRegex(RuntimeError,'90°.*测试连接状况'):
+                navigation._select_support(self.dev,{},self.dev.guard.return_value)
+        self.stop.assert_not_called()
+
     def test_support_only_waits_for_bbc(self):
         import navigation
         self.dev.guard.return_value={}

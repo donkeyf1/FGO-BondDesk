@@ -3,28 +3,49 @@ const test=require('node:test')
 const assert=require('node:assert/strict')
 const {readFileSync}=require('node:fs')
 const source=readFileSync(require('node:path').resolve(__dirname,'../web/actions.js'),'utf8')
+test('运行监控只跟随当前方案，警告和预计时间随更新撤回',()=>{
+  const clock=new Function('widgetState',[
+    'const el={},ui=id=>el[id]??={},text=(id,s)=>ui(id).textContent=s,show=(id,v)=>ui(id).hidden=!v;',
+    'const performance={now:()=>0},view={key:"a"},connected=true,widgetAnchor=0,job={busy:true},setTimeout=()=>0;',
+    'let widgetTimer=0;',
+    source.slice(source.indexOf('function clockString('),source.indexOf('function widgetControls(')),
+    'drawClock();return el;'
+  ].join('\n'))
+  const w={job:'job',key:'a',module:'战斗与结算',elapsedMs:186000,running:true,roundSeconds:6,sessionRuns:2,
+           average:90,sinceMove:2,recovered:1,eta:174}
+  const active=clock(w)
+  assert.match(active['rot-timing'].textContent,/平均 00:01:30.*预计剩余 00:02:54/)
+  assert.equal(active['rot-watch-warning'].hidden,true)
+  const stalled=clock({...w,eta:null,warning:'BBC 等待战斗'})
+  assert.doesNotMatch(stalled['rot-timing'].textContent,/预计剩余/)
+  assert.equal(stalled['rot-watch-warning'].textContent,'BBC 等待战斗')
+  for(const stale of [{...w,key:'b'},{...w,running:false}]){
+    assert.ok(clock(stale)['rot-timing'].hidden)
+  }
+})
 const body=source.slice(source.indexOf('function equipmentNotes(plan,first,last)'),source.indexOf('async function pause()'))
 const make=new Function('options', [
   "const globalThis={emberUI:options.emberUI};",
   "const BDShelf={validTargets:()=>true,roster:()=>new Map()};",
   "const calls=[],el={},account=options.account,paper=options.paper,personName=String,plan={steps:options.steps||[]},view={key:'plan',rec:{plan,profile:'a',stamp:200},canFeed:options.canFeed},desk={};",
   "const ui=id=>el[id]??={value:'127.0.0.1:7555',checked:false};",
-  "const text=(id,x)=>{ui(id).label=x},visiblePlan=()=>plan,accountOk=()=>true,number=()=>1;",
+  "const text=(id,x)=>{ui(id).label=x},visiblePlan=()=>plan,accountOk=()=>true,number=id=>id==='rot-apnow'?(options.apStart??1):1;",
   "const localStorage={setItem(){},getItem(){return null}},worker=false,refreshRange=()=>{},report=()=>{},fmt=String;",
   "const autoDevice=options.autoDevice!==false,applyState=()=>{},banner=()=>{};",
-  "let job={},processing=false,warning='',last;",
+  source.slice(source.indexOf('let stockKey='),source.indexOf('function remainingAp(')),
+  "let job={},processing=false,warning='',last;manualAp=!!options.manualAp;",
   "const call=async(op,d)=>{calls.push(op);",
   " if(op==='ensure-bbc'){if(options.stale)view.stale=true; return {ready:!options.offline,started:true,note:'waiting'}}",
   " if(op==='detect-device')return {serial:'emulator-5554'};",
-  " if(op==='prepare'){options.req=d;return {ticket:'abc',auto:d.autoFeed,events:options.events??[],training:d.training,title:'test',ownOnly:false,endOnCap:false,ack:!!options.pending,saved:{next:1},fixedSlots:options.mismatch?null:d.fixedSlots,locked:options.locked??[1,2],supportSlot:1}}",
-  " if(op==='run')return {busy:true};throw Error(op)};",
-  "const confirm=()=>{calls.push('review');return false};",
+  " if(op==='prepare'){options.req=d;return {ticket:'abc',auto:d.autoFeed,events:options.events??[],training:d.training,title:'test',ownOnly:false,endOnCap:false,ack:!!options.pending,saved:options.saved||{next:1},fixedSlots:options.mismatch?null:d.fixedSlots,locked:options.locked??[1,2],supportSlot:1}}",
+  " if(op==='run'){options.run=d;return {busy:true,job:options.job||'j'}}throw Error(op)};",
+  "const confirm=()=>{calls.push('review');return !!options.claim};",
   "const confirmRotation=async(data,msg)=>{options.lines=msg;calls.push('confirm');return !options.cancel};",
   "const archive=async()=>calls.push('archive');",
   source.slice(source.indexOf('const slotNos='),source.indexOf('function refreshRange()')),
   "scriptPlan=view.key;",
   body,
-  "return {proceed,calls,el,get warning(){return warning},get processing(){return processing}}"
+  "return {proceed,calls,el,stop(s){applyApProgress(s);job={busy:false}},get warning(){return warning},get processing(){return processing}}"
 ].join('\n'))
 
 test('梦火库存不足只警告，旧版数量字段不参与启动',async()=>{
@@ -47,6 +68,43 @@ test('automatic start checks BBC before device discovery and confirms before run
   await Promise.all([app.proceed('auto'),app.proceed('auto')])
   assert.deepEqual(app.calls,['ensure-bbc','detect-device','prepare','confirm','archive','run'])
   assert.equal(app.el['rot-device'].value,'emulator-5554')
+})
+test('only explicit AP entry overrides the saved estimate',async()=>{
+  for(const manualAp of [true,false]){
+    const options={manualAp},app=make(options)
+    await app.proceed('auto')
+    assert.equal(options.run.apExplicit,manualAp)
+  }
+})
+test('手填 0 AP 在未结算和未确认补给的暂停后继续有效，仅本次任务的进度能释放它',async()=>{
+  const options={manualAp:true,apStart:0},app=make(options)
+  for(const [id,reported,progressed] of [['one','one',false],['two','one',true],['three','three',true]]){
+    options.job=id
+    await app.proceed('auto')
+    assert.equal(options.run.apStart,0)
+    assert.equal(options.run.apExplicit,true)
+    app.stop({job:reported,supply:{progressed}})
+  }
+  await app.proceed('auto')
+  assert.equal(options.run.apExplicit,false)
+})
+test('补记沿用开战时手填 AP，只有补记时新输入的战后余额免扣',async()=>{
+  const saved={next:1,pending:true,state:'uncertain',reason:'只核实到 0/2 次结算'}
+  for(const fresh of [false,true]){
+    const options={manualAp:true,apStart:87},app=make(options)
+    if(!fresh){await app.proceed('auto');app.stop({job:'j',supply:{progressed:false}})}
+    Object.assign(options,{saved,pending:true,claim:true})
+    await app.proceed('auto')
+    assert.equal(options.run.claimBond,true)
+    assert.equal(options.run.apAfterClaim,fresh)
+  }
+})
+test('战斗内手动暂停也能从原局牵绊结算页只补记一局',async()=>{
+  const saved={next:1,pending:true,state:'uncertain',battlePaused:true,reason:'已请求暂停。'}
+  const options={saved,pending:true,claim:true},app=make(options)
+  await app.proceed('auto')
+  assert.equal(options.run.claimBond,true)
+  assert.match(options.lines.join(' '),/只核验第 1 局.*不会重新出击/)
 })
 test('manual device still starts BBC, cancel never issues a run',async()=>{
   const app=make({autoDevice:false,cancel:true})
@@ -77,10 +135,10 @@ test('inventory policy is sent only in automatic mode and shown in its confirmat
   }
 })
 test('周回确认展示满仓强化总额和游戏星级，非周回模式不发送强化设置',async()=>{
-  const policy={mode:'train',nativeBBC:true,limit:0,stars:[4,5],authorized:false,trainLimit:7,trainAuthorized:true}
+  const policy={mode:'train',nativeBBC:true,limit:7,stars:[4,5],authorized:false,trainAuthorized:true}
   const team=[{id:1,level:60,name:'A'},{id:2,level:90,name:'B'}]
   for(const mode of ['auto','team','check']){
-    const opts={emberUI:{options:()=>policy,training:()=>team,describe:()=>'每次满仓整份强化名单合计最多用 7 张。'}}
+    const opts={emberUI:{options:()=>policy,training:()=>team,describe:()=>'每次满仓合计最多处理 7 张。'}}
     const app=make(opts)
     app.el['ember-train']={checked:true}
     await app.proceed(mode)
@@ -88,7 +146,7 @@ test('周回确认展示满仓强化总额和游戏星级，非周回模式不�
     assert.deepEqual(opts.req.training,mode==='auto'?team:[])
     assert.deepEqual(opts.req.embers,mode==='auto'?policy:undefined)
     if(mode==='auto'){
-      assert.match(opts.lines.join(' '),/最多用 7 张.*按游戏内自动配置选择种火星级.*不影响存放和已授权的贩卖/)
+      assert.match(opts.lines.join(' '),/最多处理 7 张.*按游戏内自动配置选择种火星级.*强化、存放和变还共用上限/)
     }
   }
 })

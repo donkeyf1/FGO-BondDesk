@@ -21,7 +21,8 @@ def targets(raw):
 
 def hit(a,key):
     k='train'+key
-    return e.score(a,*e.T[k+'XY'],e.T[k],32 if key=='Menu' else 3)>.90
+    xy=e.T[k+'XY']
+    return e.score(a,*xy,e.T[k],32 if key=='Menu' else 3)>.90 or e.header(a,*xy,k)
 
 def picker(a):return hit(a,'Title') and hit(a,'Pick')
 def home(a):return hit(a,'Title') and hit(a,'Empty')

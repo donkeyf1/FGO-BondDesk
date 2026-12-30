@@ -1,6 +1,7 @@
 """单段编队任务。由 runner 绑定识别和点击接口，独立执行调位、换人、配装、保存。"""
 from collections.abc import Callable
 from dataclasses import dataclass
+from time import perf_counter
 import diagnostics
 
 from device import Device, UnclearPortrait, require
@@ -142,6 +143,8 @@ class FormationTask:
         require(all(not s['grand'] or n in equipment.crowns or team.ids[n-1] != team.target[n-1]
                     for n, s in enumerate(self.slots, 1)), '固定从者缺少计划所需的冠位礼装槽。')
         frame = equipment.frame
+        if team.replacements:
+            diagnostics.phase('调位与换人')
         for slot, sid in team.replacements:
             require(not self.cancelled(), '已停止。')
             self.log(f"正在选择第 {slot} 位 {self.slots[slot-1]['name']}…")
@@ -161,6 +164,7 @@ class FormationTask:
                 frame = self.correct_members(frame, observed, team.target, 1)
                 repairs = 1
                 observed = None
+        diagnostics.phase('礼装调整')
         options = {'observed_ids': observed} if observed is not None else {}
         if direct and not repairs:
             frame, current, crowns = self.io.fit_grand(self.dev,frame,team.target,self.slots)
@@ -207,6 +211,7 @@ class FormationTask:
         self.dev.batch_formation = False
         self.log(f'第 {places} 位从者不符，仅修正差异位置（{attempt}/2）。')
         diagnostics.incident('批量换队后从者不符', frame[1])
+        diagnostics.phase('调位与换人')
         return self.repair_members(frame, actual, target)
 
     def verify_and_save(self, frame: Frame, target: list[str], desired: Cards, *, repairs=0) -> tuple[list[str], Cards]:
@@ -220,6 +225,7 @@ class FormationTask:
             if actual != target:
                 repairs += 1
                 frame = self.correct_members(frame, actual, target, repairs)
+                diagnostics.phase('保存编队')
                 continue
             frame, current, crowns = self.io.read_editor(
                 self.dev, frame, actual, slots=self.slots, observed_ids=actual)
@@ -255,24 +261,39 @@ class FormationTask:
     def run(self, locked: dict, *, switch: bool, apply: bool) -> dict:
         previous = getattr(self.dev, 'batch_formation', False)
         self.dev.batch_formation = apply
+        checkpoints = []
+        def begin(name):
+            checkpoints.append((name,perf_counter()))
+        result = None
         try:
-            return self._execute(locked, switch=switch, apply=apply)
+            result = self._execute(locked, switch=switch, apply=apply, begin=begin)
+            return result
         finally:
             self.dev.batch_formation = previous
+            begin('结束')
+            outcome = '中断' if result is None else '符合方案' if result['same'] else '发现差异'
+            elapsed = checkpoints[-1][1]-checkpoints[0][1]
+            parts = [f'{name} {end-start:.2f} 秒' for (name,start),(_,end) in zip(checkpoints,checkpoints[1:])]
+            mode = '调整' if apply else '只读'
+            self.log(f'编队{mode} · {outcome}，共 {elapsed:.2f} 秒（{"，".join(parts)}）。')
 
-    def _execute(self, locked: dict, *, switch: bool, apply: bool) -> dict:
+    def _execute(self, locked: dict, *, switch: bool, apply: bool, begin: Callable[[str], None]) -> dict:
+        begin('识别与调位')
         diagnostics.phase('调位与换人')
         self.dev.guard()
         team = self.arrange(locked, switch=switch, apply=apply)
-        diagnostics.phase('礼装调整')
         # 先换到规划从者，再打开他的冠位栏。弹窗既用于读取，也用于当场配装。
-        direct = (apply and self.dev.own_only and self.io.fit_grand is not None and
-                  bool(self.io.crowns(team.frame[1])-{self.dev.support}
-                       or any(s['grand'] for i,s in enumerate(self.slots,1) if i!=self.dev.support)))
+        can_fit = apply and self.dev.own_only and self.io.fit_grand is not None
+        crowns = self.io.crowns(team.frame[1]) if can_fit else set()
+        direct = can_fit and bool(crowns-{self.dev.support}
+                                  or any(s['grand'] for i,s in enumerate(self.slots,1) if i!=self.dev.support))
         if direct:
+            begin('换人与冠位配装')
             self.log('先完成换人，再逐个打开自有冠位栏，按差异配装。')
-            equipment=self.replace(team,Equipment(team.frame,{},self.io.crowns(team.frame[1]),{}),direct=True)
+            equipment=self.replace(team,Equipment(team.frame,{},crowns,{}),direct=True)
         else:
+            begin('礼装识别')
+            diagnostics.phase('礼装调整')
             equipment = self.inspect(team)
         ids, current = (team.target if direct else team.ids), equipment.current
         same = (ids == team.target and current == equipment.desired
@@ -292,9 +313,13 @@ class FormationTask:
                     self.log(f'{label(key)}无法核验。只读检查未卸除，换队时将先卸下再按方案补装。')
         elif not same:
             self.log('批量换队 · 连续换人和配装，保存前统一核对。')
-            diagnostics.phase('调位与换人')
-            if not direct:equipment = self.replace(team, equipment)
+            if not direct:
+                if team.replacements:
+                    begin('换人与读栏')
+                equipment = self.replace(team, equipment)
+            begin('礼装调整')
             frame = self.equip(team.target, equipment)
+            begin('核对与保存')
             ids, current = self.verify_and_save(frame, team.target, equipment.desired, repairs=equipment.repairs)
             same = changed = True
         require(not self.cancelled(), '已停止。')

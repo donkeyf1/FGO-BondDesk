@@ -12,6 +12,7 @@ from pathlib import Path
 import cv2
 import frameio
 import numpy as np
+from theme_match import foreground_match
 
 
 from deskcfg import path as _path
@@ -98,6 +99,33 @@ def _templates(root):
     return result
 
 
+def _letter_score(area, ref, color='white'):
+    """只追踪提示文字。红字和金字各取色差，白字排除彩色高光，暗屏不能通过。"""
+    def ink(a):
+        b,g,r=cv2.split(a)
+        if color=='red':return cv2.subtract(r,cv2.max(b,g))
+        if color=='gold':return cv2.subtract(cv2.min(r,g),b)
+        return cv2.min(cv2.min(b,g),r)
+    if area.shape[0]<ref.shape[0] or area.shape[1]<ref.shape[1]:return 0.
+    source, target=ink(area),ink(ref)
+    def strokes(a):
+        return cv2.subtract(a,cv2.GaussianBlur(a,(7,7),0))
+    _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(strokes(source),strokes(target),_NCC))
+    if score<.50:return 0.
+    h,w=target.shape
+    found=source[y:y+h,x:x+w]
+    if not foreground_match(found,target):return 0.
+    if color=='blue_rim':
+        # “战斗结果”可独立作为结算依据，白字之外还要求蓝色外描边。
+        def rim(a):
+            b,_,r=cv2.split(a)
+            return cv2.subtract(b,r)>52
+        near=cv2.dilate((target>=196).astype(np.uint8),np.ones((5,5),np.uint8))>0
+        outline=rim(ref)&near
+        if outline.sum()<25 or rim(area[y:y+h,x:x+w])[outline].mean()<.75:return 0.
+    return float(score)
+
+
 def _match(frame, small, variants, positions=None):
     for target, thumb, (x0, y0, x1, y1), minimum, tolerance in variants:
         # 缩略图粗搜，原分辨率复核颜色和文字。淡出、压暗和遮挡时不按高相关记账。
@@ -151,8 +179,10 @@ def friend_prompt(frame):
         h,w=ref.shape[:2]
         roi=frame[y-4:y+h+4,x-4:x+w+4]
         _,score,_,(dx,dy)=cv2.minMaxLoc(cv2.matchTemplate(roi,ref,_NCC))
-        if score<.92 or cv2.absdiff(roi[dy:dy+h,dx:dx+w],ref).mean()>24:return 0.
-        return score
+        if score>=.92 and cv2.absdiff(roi[dy:dy+h,dx:dx+w],ref).mean()<=24:return score
+        if key=='friendTitle':return _letter_score(roi,ref)
+        if key=='friendLimit':return _letter_score(roi,ref,'red')
+        return 0.
     end=hit('friendEnd',289,589)
     if not end:return None
     title=hit('friendTitle',447,167)
@@ -212,12 +242,15 @@ def _gold_shape(frame,x,y,ref):
 def bond_reward(frame):
     """立绘可能覆盖整个战斗结果标题。改核对右侧奖励框的固定文字及两处独立图形。"""
     if getattr(frame,'shape',())!=(720,1280,3):return False
-    from navigation import REF,search
-    score,x,y=search(frame,(686,312,990,375),REF['bondMessage'])
-    if score<=.87:return False
-    if search(frame,(516,22,768,80),REF['resultTitle'])[0]>.83:return True
+    from navigation import REF,title_hit,title_position
+    rect=(686,312,990,375)
+    pos=title_position(frame,rect,REF['bondMessage'],.87)
+    if not pos:return False
+    if title_hit(frame,(516,22,768,80),REF['resultTitle'],.83):return True
+    if title_position(frame,rect,REF['bondMessage'],.90)!=pos:return False
+    x,y=pos
     dx,dy=x-698,y-324
-    return bool(score>.90 and abs(dx)<=8 and abs(dy)<=8
+    return bool(abs(dx)<=8 and abs(dy)<=8
                 and _gold_shape(frame,836+dx,396+dy,_LEVEL_MARK)
                 and _gold_shape(frame,1000+dx,384+dy,_LEVEL_ARROW))
 
@@ -225,10 +258,46 @@ def bond_reward(frame):
 def bond_summary(frame):
     """国服牵绊结算。标题、牵绊区和底部点击提示同时存在，允许背景动画改变颜色。"""
     if getattr(frame,'shape',())!=(720,1280,3):return False
-    from navigation import REF,search
-    if search(frame,(516,22,768,80),REF['resultTitle'])[0]<.82:return False
+    from navigation import REF,title_hit
+    if not title_hit(frame,(516,22,768,80),REF['resultTitle'],.82):return False
     from stagegoals import bond_page
-    return bond_page(frame) and search(frame,(508,610,770,685),REF['takeRewards'])[0]>.70
+    return bond_page(frame) and title_hit(frame,(508,610,770,685),REF['takeRewards'],.70)
+
+
+def lost_strokes(frame, variants):
+    """仅在退出按钮已经命中时，比较失效提示四段白字，排除背景亮度变化。"""
+    for target,_,(x,y,r,b),_,_ in variants:
+        text=cv2.inRange(target,(151,151,151),(255,255,255))
+        area=cv2.inRange(frame[y:b,x:r],(151,151,151),(255,255,255))
+        h,w=text.shape
+        if min(h,w)<4 or h>area.shape[0] or w>area.shape[1]:continue
+        _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(area,text,_NCC))
+        if score<.8:continue
+        candidate=area[v:v+h,u:u+w]
+        if all(0<cv2.countNonZero(a)<a.size and 0<cv2.countNonZero(t)<t.size and
+               cv2.matchTemplate(a,t,_NCC)[0,0]>=.7
+               for a,t in zip(np.array_split(candidate,4,1),np.array_split(text,4,1))):
+            return score
+    return 0.
+
+
+def exit_dialog(frame, score, lost):
+    """退出还可能是关卡关闭。模板底色不一致时，用完整提示和按钮文字区分。"""
+    if not lost:
+        try:
+            import lantern
+            (title,p),(button,q)=lantern.read(frame,[[415,297,871,393],[582,542,699,587]])
+            title=''.join(title.split()).rstrip('。.')
+            if button.strip()=='退出' and min(p,q)>.9:
+                if title=='关卡已关闭':
+                    return _reply('disconnect','关卡已关闭，请更换关卡并重新核对 BBC 脚本。',score)
+                if title=='该支援角色不存在':
+                    lost=min(p,q)
+        except (ValueError,RuntimeError,ImportError,AttributeError,TypeError,cv2.error):
+            pass
+    if lost:
+        return _reply('support_lost','该支援角色不存在，需重新选择助战',min(score,lost))
+    return _reply('disconnect','检测到退出弹窗，已暂停。请核对游戏中的提示。',score)
 
 
 def detect_frame(frame: np.ndarray) -> dict:
@@ -252,21 +321,20 @@ def detect_frame(frame: np.ndarray) -> dict:
                          cv2.COLOR_BGR2GRAY)
 
     def match(key):
-        return _match(frame, small, templates[key])
+        score=_match(frame, small, templates[key])
+        # 普通路径未命中时，只对文字本身做二次检查，按钮仍走原始模板。
+        if score or key not in ('title','lost','menu'):return score
+        for target,_,(x,y,r,b),_,_ in templates[key]:
+            if key=='title':
+                x,r=max(x,485),min(r,795)
+                b=min(b,110)
+            if found:=_letter_score(frame[y:b,x:r],target,'blue_rim' if key=='title' else 'white'):
+                return found
+        return 0.
 
     # 异常弹窗优先于其背后保留的战斗和奖励页面。
     if score := match("exit"):
-        if lost := match("lost"):
-            return _reply("support_lost", "该支援角色不存在，需重新选择助战", min(score, lost))
-        # Unknown exit dialogs also stop the run. Never dismiss them or issue a retry.
-        try:
-            import lantern
-            (title,p),(button,q)=lantern.read(frame,[[520,312,762,386],[582,542,699,587]])
-            if title.strip()=='关卡已关闭' and button.strip()=='退出' and min(p,q)>.9:
-                return _reply("disconnect","关卡已关闭，请更换关卡并重新核对 BBC 脚本。",score)
-        except (ValueError,RuntimeError,ImportError,AttributeError):
-            pass
-        return _reply("disconnect","检测到退出弹窗，已暂停。请核对游戏中的提示。",score)
+        return exit_dialog(frame,score,match('lost') or lost_strokes(frame,templates['lost']))
     for key, kind, message in (("retry", "disconnect", "出现重试按钮，请检查网络或服务器提示"),
                                ("ap", "ap", "出现行动力回复提示"),
                                ("retreat", "defeat", "出现居中撤退选项，请核对战败提示")):

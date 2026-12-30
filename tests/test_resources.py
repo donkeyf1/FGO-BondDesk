@@ -2,6 +2,32 @@ import unittest
 import local_data as pd
 
 class Resources(unittest.TestCase):
+    def test_recovery_time_whitelist(self):
+        def read(v):
+            return pd.resource_fields(dict(userGame=[dict(userId=1,actMax=150,actRecoverAt=v,other='omit')]),'1')['userGame'][0]
+        for value in ('1800000900',1800000900):
+            self.assertEqual(read(value),dict(actMax=150,actRecoverAt=1800000900))
+        for value in (0,True,{},-1,1800000900.0,'1800000900 ','1900000000000','invalid'):
+            self.assertEqual(read(value),dict(actMax=150))
+
+    def test_script_hints_only_query_ready_bbc_and_never_forward_other_settings(self):
+        import rotation_host as host
+        from unittest.mock import patch
+        jobs=host.Jobs()
+        with patch.object(host.scriptbank,'catalog',return_value=[]),patch.object(host.dc,'bbc_open') as opened, \
+                patch.object(host.bridge,'_request') as request:
+            def read():return jobs.api(dict(op='script-catalog',key='a'*24))
+            opened.return_value=False
+            self.assertEqual(read(),{'scripts':[]})
+            request.assert_not_called()
+            opened.return_value=True
+            for kind in ('gold','silver','blue','copper','stone',None):
+                request.return_value=dict(ready=True,battle_settings=dict(apple_type=kind,private='omit'))
+                self.assertEqual(read(),dict(scripts=[],apple=kind if kind!='stone' else None))
+            request.side_effect=RuntimeError('BBC 未开启')
+            self.assertEqual(read(),dict(scripts=[]))
+            self.assertTrue(all(c.args==('get_status',) for c in request.call_args_list))
+
     def test_folder_source_returns_only_metadata(self):
         from unittest.mock import patch
         import rotation_host as host

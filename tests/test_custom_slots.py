@@ -10,6 +10,59 @@ else:
     import test_batchcfg as fixture
 
 class StrictSlots(TestCase):
+    def test_claim_summary_reuses_original_battle_order_and_skips_conflicts(self):
+        import bondscore, run_entry
+        sim=fixture.Switch()
+        self.addCleanup(sim.doCleanups)
+        sim.setUp()
+        plan,_=sim.prep(ownOnly=True)
+        plan['quest']['bond']=4748
+        plan.update(_scores=True,_claim_bond=True,_battle_columns=(1,1,[1,3,2,0,4]))
+        engine.save(plan,1,1,'uncertain','BBC 已停止，只核实到 0/1 次结算。',True)
+        self.assertEqual(engine.resume_info(plan)['scoreOrder'],[1,3,2,0,4])
+        rows=[[6010,200],[6020,300],[6030,400],[6040,500],None]
+        changed=rows[:]
+        changed[2]=[6030,800]
+        save=fixture.Mock()
+        with patch.object(engine.navigation.rv,'detect_frame',return_value={'bond_summary':True}), \
+             patch.object(bondscore,'scan',side_effect=[rows,changed]) as read:
+            engine.run('auto',plan,1,1,'127.0.0.1:16384',fixture.Mock(),lambda:False,save,ack=True)
+        self.assertEqual(read.call_count,2)
+        save.assert_called_once_with(2,[rows[1],rows[3],None,rows[0],None])
+        self.assertNotIn('scoreOrder',engine.resume_info(plan))
+        fixture.watch.launch.assert_not_called()
+        for order in (None, [0,0,1,2,3], [1,2], [False,1,2,3,4]):
+            fake=fixture.SimpleNamespace(bundle=plan,info={'scoreOrder':order})
+            self.assertIsNone(run_entry._claim_scores(fake,None,None))
+
+    def test_paused_battle_claim_only_requires_same_device_and_two_results(self):
+        import run_entry, supply
+        sim=fixture.Switch()
+        self.addCleanup(sim.doCleanups)
+        sim.setUp()
+        plan,_=sim.prep(ownOnly=True)
+        meter=supply.Meter(None,None,40)
+        meter.start_estimate(147,64,previous={'resumeAp':dict(run=1,start=107,maximum=147)},first=1)
+        plan.update(_claim_bond=True,_supply=meter)
+        engine.save(plan,1,1,'uncertain','已请求暂停。',True)
+        path=engine.STORE/(engine.key(plan)+'.json')
+        data=json.loads(path.read_text('utf8'))
+        data.update(battlePaused=True,pauseDevice=run_entry.pause_device('127.0.0.1:16384'))
+        path.write_text(json.dumps(data),'utf8')
+        self.assertFalse(engine.can_claim(data,2))
+        def go():
+            engine.run('auto',plan,1,1,'127.0.0.1:16384',fixture.Mock(),lambda:False,sim.counters.append,ack=True)
+        with patch.object(engine.navigation.rv,'detect_frame',return_value={'kind':'battle'}):
+            with self.assertRaisesRegex(RuntimeError,'未补记'):go()
+        self.assertTrue(engine.can_claim(engine.resume_info(plan),1))
+        self.assertEqual(meter.balance,107)
+        with patch.object(engine.navigation.rv,'detect_frame',return_value={'bond_summary':True}):
+            go()
+        self.assertFalse(engine.can_claim(engine.resume_info(plan),1))
+        self.assertEqual(sim.counters,[2])
+        self.assertEqual(meter.balance,67)
+        fixture.watch.launch.assert_not_called()
+
     def test_unread_upgrade_in_normal_two_run_batch(self):
         sim=fixture.Switch()
         self.addCleanup(sim.doCleanups)
@@ -38,6 +91,9 @@ class StrictSlots(TestCase):
         sim.mapping=dict(formation=2,**scriptbank.catalog()[0])
         plan,_=sim.prep(strictSlots=True,ownOnly=True)
         plan['_claim_bond']=True
+        import supply
+        plan['_supply']=supply.Meter(None,None,40)
+        plan['_supply'].start_estimate(150,87)
         for ok in (False,True):
             engine.save(plan,2,3,'uncertain','BBC 已停止，只核实到 0/1 次结算。',True)
             with patch.object(engine.navigation.rv,'detect_frame',return_value={'bond_summary':ok}):
@@ -47,7 +103,9 @@ class StrictSlots(TestCase):
                 if not ok:
                     with self.assertRaisesRegex(RuntimeError,'未补记'):run()
                     self.assertFalse(sim.counters)
+                    self.assertEqual(plan['_supply'].balance,87)
                 else:run()
+        self.assertEqual(plan['_supply'].balance,7)
         self.assertEqual(sim.counters,[3,4])
         self.assertEqual(fixture.watch.launch.call_count,1)
         self.assertEqual(engine.resume_info(plan)['state'],'done')

@@ -118,6 +118,18 @@ class Bank(unittest.TestCase):
     def load(self):
         return scriptbank.load(**self.info,base_cfg=self.original)
 
+    def test_grand_empty_multi_select_preserves_other_support_filters(self):
+        for source,target in (
+            ([['主礼装'], None, None], [['主礼装'], None, []]),
+            ([None, '羁绊卡', ['报酬礼装']], [[], '羁绊卡', ['报酬礼装']]),
+            ([['主礼装'], None, ['报酬礼装']], [['主礼装'], None, ['报酬礼装']]),
+        ):
+            doc=dict(base(),assistEquip=deepcopy(source))
+            self.assertEqual(scriptbank._strategy(doc,self.original)['assistEquip'],target)
+            self.assertEqual(doc['assistEquip'],source)
+        ordinary=dict(other(),assistEquip=['普通',None,None])
+        self.assertEqual(scriptbank._strategy(ordinary,self.original)['assistEquip'],ordinary['assistEquip'])
+
     def test_catalog_integrity_and_safety(self):
         (self.settings/'invalid.json').write_text('{')
         (self.settings/'jp.json').write_text(json.dumps(dict(other(),server='JP')))
@@ -222,6 +234,178 @@ class Bank(unittest.TestCase):
         self.assertEqual(bridge.disable_clear_ap(cfg),self.original)
         self.assertEqual(self.page.SS,self.original)
         self.assertEqual(cfg['clearAP'],1)
+
+    def test_long_native_store_is_not_idle_time_for_the_temporary_script(self):
+        import threading
+        self.setup_page()
+        scope=self.handlers['bond_ember_start'].__globals__
+        clock=NS(now=0)
+        scope['_bd_time']=NS(monotonic=lambda:clock.now)
+        scope['_bd_build']='3.96'
+        dev=self.page.device
+        dev.prepare=lambda:setattr(dev,'running',True)
+        dev.updateScreen=lambda:None
+        dev.stop=lambda:setattr(dev,'running',False)
+        token='a'*32
+        class Store:
+            menu,boxfull,ljbhfm,ljbg,czqh='main','full','sale','store','exp'
+            screen=None
+            def argsInit(self):pass
+            def gotoMenu(self):pass
+            def sell(self,**kw):
+                # BBC owns the adapter lock throughout storage. BondDesk is
+                # polling the job, but no script heartbeat can acquire the lock.
+                for dt in range(108):
+                    clock.now+=1
+                    scope['_bd_ember_info'](token)
+                return True
+        class SingleTick(Exception):pass
+        def watchdog_once():
+            scope['_bd_time'].sleep=Mock(side_effect=[None,SingleTick()])
+            try:scope['_bd_script_watch'](lease)
+            except SingleTick:pass
+        with bridge.temporary_script(self.dev,self.original,self.load()) as active:
+            lease=scope['_bd_script']
+            clock.now=88
+            module=NS(ExpBall=Store,exist=lambda t,*a:t=='main')
+            scope['_bd_thread']=NS(Thread=Mock(),Event=threading.Event)
+            with patch.dict('sys.modules',expball=module):
+                result=self.handlers['bond_ember_start']('store',[5],[],False,bridge.config_id(active),token,'store',False)
+                self.assertEqual(result['state'],'working')
+                scope['_bd_thread'].Thread.call_args.kwargs['target']()
+            self.assertEqual(scope['_bd_ember_info'](token)['state'],'done')
+            self.assertEqual(clock.now,196)
+            watchdog_once()
+            self.assertIs(scope['_bd_script'],lease)
+            self.assertEqual(self.page.SS,active)
+            clock.now+=181
+            watchdog_once()
+            self.assertIsNone(scope['_bd_script'])
+            self.assertEqual(self.page.SS,self.original)
+
+    def _clock_page(self):
+        self.setup_page()
+        scope=self.handlers['bond_assist_select'].__globals__
+        clock=NS(now=0)
+        scope['_bd_time']=NS(monotonic=lambda:clock.now)
+        return scope,clock
+
+    @staticmethod
+    def _watch_across(scope,kind,work):
+        # A watchdog is asleep (or waiting on the native lock) for the entire
+        # operation. Its first observation after handoff must not undo it.
+        class Tick(Exception):pass
+        lease=scope['_bd_roster' if kind=='team' else '_bd_script']
+        def finish():raise Tick()
+        callbacks=iter((work,finish))
+        scope['_bd_time'].sleep=lambda delay:next(callbacks)()
+        try:scope['_bd_'+kind+'_watch'](lease)
+        except Tick:pass
+
+    def _pick_after(self,scope,clock,delay):
+        scope['CT'].BATTLE_TYPE=['normal']
+        dev=self.page.device
+        dev.prepare=lambda:setattr(dev,'running',True)
+        dev.stop=lambda:setattr(dev,'running',False)
+        dev.updateScreen=lambda:None
+        battle=NS(reset=lambda:None,screen=None,listUpdateBtn=None,chooseRightClass=lambda:None,
+                  chooseAssist=lambda:setattr(clock,'now',clock.now+delay))
+        with patch.dict('sys.modules',FGObattle=NS(Battle=Mock(return_value=battle),exist=lambda *a:True)):
+            self.assertTrue(self.handlers['bond_assist_select']()['success'])
+            scope['_bd_thread'].Thread.call_args.kwargs['target']()
+            self.assertEqual(self.handlers['bond_assist_status']()['state'],'done')
+
+    def test_long_support_select_refreshes_parent_without_slots(self):
+        scope,clock=self._clock_page()
+        with bridge.temporary_script(self.dev,self.original,self.load()) as active:
+            self._watch_across(scope,'script',lambda:self._pick_after(scope,clock,420))
+            self.assertEqual(self.page.SS,active)
+        self.assertEqual(self.page.SS,self.original)
+
+    def test_slow_dispatch_does_not_replay_start_or_expire_the_team(self):
+        scope,clock=self._clock_page()
+        def dispatch():
+            clock.now+=196
+            return {'success':True}
+        scope['_bd_native_start']=Mock(side_effect=dispatch)
+        with bridge.temporary_team(self.dev,self.original,{},cap_column=3) as team:
+            self._watch_across(scope,'team',self.handlers['start_battle'])
+            self.assertEqual(self.page.SS,team)
+            scope['_bd_native_start'].assert_called_once_with()
+        self.assertEqual(self.page.SS,self.original)
+
+    def test_long_support_select_refreshes_nested_slots_then_parent(self):
+        scope,clock=self._clock_page()
+        with bridge.temporary_script(self.dev,self.original,self.load()) as active:
+            with bridge.temporary_team(self.dev,active,{'servant_2_name':'乙'},cap_column=3) as team:
+                self._watch_across(scope,'team',lambda:self._pick_after(scope,clock,420))
+                self.assertEqual(self.page.SS,team)
+            self._watch_across(scope,'script',lambda:None)
+            self.assertEqual(self.page.SS,active)
+        self.assertEqual(self.page.SS,self.original)
+
+    def test_preflight_loading_renews_only_its_slots_and_stops_on_release(self):
+        scope,clock=self._clock_page()
+        with patch.object(bridge.threading,'Thread') as host:
+            with bridge.temporary_team(self.dev,self.original,{},cap_column=[1,2]) as team:
+                def loading():
+                    def wait(seconds):
+                        if clock.now>=280:return True
+                        clock.now+=seconds
+                        return False
+                    target=host.call_args.kwargs['target']
+                    stop,*args=host.call_args.kwargs['args']
+                    self.assertFalse(stop.is_set())
+                    target(NS(wait=wait),*args)
+                self._watch_across(scope,'team',loading)
+                self.assertEqual(self.page.SS,team)
+                self.assertEqual(self.ops.count('bond_slots_touch'),8)
+            self.assertTrue(host.call_args.kwargs['args'][0].is_set())
+        self.assertEqual(self.page.SS,self.original)
+
+    def test_wrong_owner_cannot_delay_abandoned_slots_cleanup(self):
+        scope,clock=self._clock_page()
+        with bridge.temporary_team(self.dev,self.original,{},cap_column=4):
+            def abandon():
+                clock.now+=121
+                self.assertFalse(self.handlers['bond_slots_touch']('x'*32)['success'])
+            self._watch_across(scope,'team',abandon)
+            self.assertIsNone(scope['_bd_roster'])
+        self.assertEqual(self.page.SS,self.original)
+
+    def test_delayed_resume_survives_equal_ui_rebuild_without_adopting_edits(self):
+        scope,clock=self._clock_page()
+        with bridge.temporary_script(self.dev,self.original,self.load()) as active:
+            with bridge.temporary_team(self.dev,active,{'servant_2_name':'乙'}) as team:
+                def native_return():
+                    self.page.SS=deepcopy(team)
+                    self._pick_after(scope,clock,196)
+                self._watch_across(scope,'team',native_return)
+                self.assertIsNotNone(scope['_bd_roster'])
+                token=scope['_bd_roster'][1]
+                def host_return():
+                    clock.now+=120
+                    self.assertTrue(self.handlers['bond_slots_touch'](token)['success'])
+                    clock.now+=35
+                self._watch_across(scope,'team',host_return)
+                self.assertIsNotNone(scope['_bd_roster'])
+            self.assertEqual(self.page.SS,active)
+            self.page.SS=deepcopy(active)
+            self._watch_across(scope,'script',lambda:self._pick_after(scope,clock,196))
+            self.assertIsNotNone(scope['_bd_script'])
+        self.assertEqual(self.page.SS,self.original)
+
+    def test_parent_heartbeat_cannot_keep_abandoned_team_alive(self):
+        scope,clock=self._clock_page()
+        with bridge.temporary_script(self.dev,self.original,self.load()) as active:
+            with bridge.temporary_team(self.dev,active,{'servant_2_name':'乙'}):
+                def parent_only():
+                    clock.now+=121
+                    self.assertTrue(self.handlers['bond_script_touch'](scope['_bd_script']['token'])['success'])
+                self._watch_across(scope,'team',parent_only)
+                self.assertIsNone(scope['_bd_roster'])
+            self.assertEqual(self.page.SS,active)
+        self.assertEqual(self.page.SS,self.original)
 
     def test_script_then_two_nested_teams_then_error(self):
         self.setup_page()

@@ -4,6 +4,7 @@ import time
 import cv2
 import numpy as np
 from device import require
+from theme_match import foreground_match
 
 with np.load(Path(__file__).with_name('embers.npz'),allow_pickle=False) as data:
     T={k:data[k] for k in data.files}
@@ -30,8 +31,16 @@ def score(a,x,y,t,r=2):
     return float(cv2.minMaxLoc(cv2.matchTemplate(box,t,cv2.TM_CCOEFF_NORMED))[1])
 
 
+def header(a,x,y,key):
+    # 仅页头文字随剧情底图变化。分类页签、存入方向、勾选和提交控件仍用原有校验。
+    if key not in ('sell','store','shopTitle','formation','trainTitle','trainPick'):return False
+    t=T[key]
+    h,w=t.shape[:2]
+    return foreground_match(a[y:y+h,x:x+w],t)
+
+
 def near(a,x,y,key,s=.91):
-    return score(a,x,y,T[key])>=s
+    return score(a,x,y,T[key])>=s or header(a,x,y,key)
 
 
 def sell(a):
@@ -114,7 +123,7 @@ def preview(a,expected):
     return True
 
 
-def wait(dev,test,what,seconds=12):
+def wait(dev,test,what,seconds=12,*,stage='种火页面'):
     stop=time.monotonic()+seconds
     tried=0
     while True:
@@ -124,7 +133,7 @@ def wait(dev,test,what,seconds=12):
         if tried<3 and seconds>=8 and time.monotonic()>=stop:
             import ds_recovery
             tried+=1
-            if ds_recovery.fallback(dev,a,'种火页面'):
+            if ds_recovery.fallback(dev,a,stage,ready=lambda frame:test(frame[1]),cause=f'等待{what}超过 {seconds:g} 秒'):
                 stop=time.monotonic()+10
                 continue
         require(time.monotonic()<stop,'种火处理暂停，未确认'+what+'。请核对游戏画面。')
@@ -514,6 +523,91 @@ def completed_targets(dev):
     return vars(dev).setdefault('_completed_training',set())
 
 
+def return_menu(a,*,read_title=False):
+    """Only menus or idle, empty inventories can be dismissed on a return route."""
+    import lantern
+    if not isinstance(a,np.ndarray) or a.shape!=(720,1280,3) or not lantern.ispage(a,'back'):return ''
+    if sell(a):return '灵基变还（已选 0 张）' if empty(a) else ''
+    if store(a):
+        if not empty(a):return ''
+        try:count=ratios(a,[(487,106,589,153)])[0][0]
+        except RuntimeError:return ''
+        return '灵基保管室（已选 0 张）' if count==0 else ''
+    if lantern.ispage(a,'strength'):return '强化'
+    if near(a,1150,7,'formation'):return '编队'
+    if near(a,951,9,'shopTitle'):return '商店'
+    if not read_title or not lantern.ispage(a,'main'):return ''
+    # A different version of the heading can still be read. Never use the
+    # corner button alone. It also appears on the daily quest list itself.
+    try:words=lantern.read(a,[[1120,0,1278,62],[950,0,1278,62]])
+    except RuntimeError:return ''
+    for word,score_ in words:
+        title=''.join(word.split())
+        if score_>=.90 and title in ('强化','编队','编成','商店','达·芬奇工房'):
+            return title
+    return ''
+
+
+def verify_native_return(dev,quest,*,startup=False):
+    """Resume navigation only after BBC has finished. Never replay an inventory command."""
+    import lantern,navigation,relaunch
+    point=None
+    route=None
+    visited=set()
+    stage='周回启动回关' if startup else '种火处理后回关'
+    def arrived(a):
+        nonlocal point,route
+        point=route=None
+        if return_menu(a):return True
+        if lantern.ispage(a,'main'):
+            # 退出商店后可能回到终端，不能直接把它当成关卡列表。
+            if isinstance(a,np.ndarray) and quest.get('name'):
+                candidate=relaunch.known(a,quest)
+                if candidate and candidate[0] in ('迦勒底之门','每日任务','终端中的终章','终章光谱节点'):
+                    if candidate[0] in visited:return False
+                    route=candidate
+                    return True
+            point=navigation.seek_quest(dev,a,quest)
+        return bool(point)
+    def on_list(a):
+        return not return_menu(a) and lantern.ispage(a,'main')
+    taps=0
+    last=''
+    deadline=time.monotonic()+48
+    while True:
+        require(not dev.bbc_active and not dev.cancelled(),'BBC 尚未交回或已请求暂停，未操作种火菜单。')
+        frame=wait(dev,arrived,'原关卡列表',12,stage=stage)
+        if point:
+            checked=navigation.checked_card(dev,quest,frame,point,main=on_list)
+            return checked[0] if startup else None
+        if route:
+            require(time.monotonic()<deadline and not dev.cancelled() and not dev.bbc_active,
+                    '回关入口发生变化或任务已停止，未继续。')
+            # 只走已校验的关卡入口，不操作登录、编成、助战或出击。
+            dev.guard()
+            fresh=dev.snap()[1]
+            if relaunch.known(fresh,quest)!=route:continue
+            require(not dev.cancelled() and not dev.bbc_active,'已停止回关。')
+            label,(x,y)=route
+            dev.log('返回原关卡 · '+label)
+            dev.run('shell','input','tap',x,y)
+            visited.add(label)
+            time.sleep(1.65)
+            continue
+        name=return_menu(frame)
+        require(time.monotonic()<deadline and taps<2,'未能退出分类菜单。请核对游戏画面。')
+        time.sleep(.24 if not last else .65)
+        dev.guard()
+        current=dev.snap()[1]
+        if not name or return_menu(current)!=name:continue
+        require(not dev.cancelled() and not dev.bbc_active,'已停止种火回关，未点击关闭。')
+        dev.log(('周回启动，' if startup else 'BBC 已交回，')+f'关闭「{name}」，返回原关卡列表。')
+        dev.run('shell','input','tap',88,41)
+        taps+=1
+        last=name
+        time.sleep(1.2)
+
+
 def handle(dev,bundle,step,cfg):
     import bridge,lantern,navigation,overflow
     opts=policy(bundle.get('_embers'))
@@ -530,7 +624,7 @@ def handle(dev,bundle,step,cfg):
     verify()
     if opts.get('nativeBBC'):
         import bbc_embers
-        return bbc_embers.process(dev,opts,bundle.get('_training') or [],verify)
+        return bbc_embers.process(dev,opts,bundle.get('_training') or [],lambda:verify_native_return(dev,quest))
     total=0
     max_cards=opts['limit'] or 9999
     if bundle.get('_training'):

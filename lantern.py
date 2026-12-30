@@ -4,6 +4,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import cevision, navigation, device, lantern_picker
+from theme_match import foreground_match
 from device import require
 import local_data as pd
 
@@ -37,8 +38,16 @@ def grade(a,name):
             if score>.88:break
     return score
 
+def _marker(a,name):
+    if grade(a,name)>.88:return True
+    # 标题和确认问句透出章节底图。只匹配固定位置的字形，仍独立检查两个按钮和目标。
+    if name not in ('strength','title','list','popup','question'):return False
+    x,y,t=CONTROLS[name]
+    h,w=t.shape[:2]
+    return foreground_match(a[y:y+h,x:x+w],t)
+
 def ispage(a,*keys):
-    return all(grade(a,n)>.88 for n in keys)
+    return all(_marker(a,n) for n in keys)
 
 def entry(a):
     t=CONTROLS['entry'][2]
@@ -90,7 +99,8 @@ def wait(dev,test,seconds=PAGE_WAIT,*,label='梦火页面',stage='梦火页面')
                 import ds_recovery
                 tried+=1
                 try:
-                    restored=ds_recovery.fallback(dev,a,stage)
+                    restored=ds_recovery.fallback(dev,a,stage,ready=lambda frame:test(frame[1]),
+                                                cause=f'等待{label}超过 {seconds:g} 秒')
                 except RuntimeError as exc:
                     # 外层 spend() 见 WaitStopped 后不会再发一轮相同的 AI 请求。
                     dev.log(f'梦火等待超时 · {label} · {seconds} 秒，辅助恢复失败 · {exc}')
@@ -99,7 +109,7 @@ def wait(dev,test,seconds=PAGE_WAIT,*,label='梦火页面',stage='梦火页面')
                     stop=time.monotonic()+12
                     continue
             hits=[k for k in ('main','menu','strength','title','list','list2','empty','open','popup','success','back')
-                  if grade(a,k)>.88]
+                  if _marker(a,k)]
             dev.log(f'梦火等待超时 · {label} · {seconds} 秒，识别标记 '+('、'.join(hits) or '无'))
             if hits:
                 import diagnostics
@@ -199,6 +209,58 @@ def verified_name(feed,values):
     found={normal_name(v) for v,c in values if c>=.88}
     return len(values)==2 and len(found)==1 and found<=allowed and all(c>=.88 for _,c in values)
 
+_FACE_WIDTHS=(124,140,108,96,156,88,80,170,74,184,68,63,198,58,214,54,230,50,248,46,268,42)
+_SCALES=sorted(_FACE_WIDTHS)
+_MATCH_MIN=.89
+
+def _refine_portrait(area,chip,width,x,y):
+    """缩图只用于定位。对原图以头像中心为锚点，补齐相邻两档之间的像素宽度。"""
+    i=_SCALES.index(width)
+    lo=(_SCALES[max(i-1,0)]+width)//2
+    hi=(_SCALES[min(i+1,len(_SCALES)-1)]+width+1)//2
+    ratio=chip.shape[0]/chip.shape[1]
+    cx,cy=2*x+width/2,2*y+round(width*ratio)/2
+    best=0.
+    for w in sorted(range(lo,hi+1),key=lambda v:abs(width-v)):
+        h=round(w*ratio)
+        l,t=round(cx-w/2),round(cy-h/2)
+        roi=area[max(0,t-5):t+h+5,max(0,l-5):l+w+5]
+        if roi.shape[0]<h or roi.shape[1]<w:continue
+        tile=cv2.resize(chip,(w,h),interpolation=cv2.INTER_LINEAR)
+        score=cv2.minMaxLoc(cv2.matchTemplate(roi,tile,cv2.TM_CCOEFF_NORMED))[1]
+        best=max(best,score)
+        if best>=_MATCH_MIN:break
+    return best
+
+def _feature_portrait(area,chips):
+    """头像和立绘裁切不同，特征点只负责估计位置、尺度，不能单独放行。"""
+    if not hasattr(cv2,'SIFT_create'):return 0.
+    sift=cv2.SIFT_create(contrastThreshold=.025)
+    points,features=sift.detectAndCompute(cv2.cvtColor(area,cv2.COLOR_BGR2GRAY),None)
+    if features is None or len(points)<8:return 0.
+    best=0.
+    for chip in chips:
+        keys,desc=sift.detectAndCompute(cv2.cvtColor(chip,cv2.COLOR_BGR2GRAY),None)
+        if desc is None or len(keys)<8:continue
+        pairs=cv2.BFMatcher().knnMatch(desc,features,k=2)
+        hits=[m for m,n in pairs if m.distance<.76*n.distance]
+        if len({m.trainIdx for m in hits})<8:continue
+        src=np.float32([keys[m.queryIdx].pt for m in hits])
+        dst=np.float32([points[m.trainIdx].pt for m in hits])
+        affine,mask=cv2.estimateAffinePartial2D(src,dst,ransacReprojThreshold=2.)
+        if affine is None or mask.sum()<8 or mask.mean()<.65:continue
+        if min(np.ptp(src[mask.ravel()>0],axis=0))<12:continue
+        scale=affine[0,0]
+        if not .45<scale<3.6 or abs(affine[1,0])>.04*scale:continue
+        h,w=chip.shape[:2]
+        x,y=affine @ np.array([w/2,h/2,1])
+        if not (0<=x<area.shape[1] and 0<=y<area.shape[0]):continue
+        width=min(_SCALES,key=lambda v:abs(v-w*scale))
+        score=_refine_portrait(area,chip,width,round((x-width/2)/2),round((y-round(width*h/w)/2)/2))
+        best=max(best,score)
+        if best>=_MATCH_MIN:break
+    return best
+
 def portrait_match(a,sid):
     """只在开放页左侧立绘中匹配目标 ID 的各灵基头像，避开姓名、星级、职阶及按钮。"""
     require(str(sid).isascii() and str(sid).isdigit() and len(str(sid))>=5,'从者 ID 错误。')
@@ -208,7 +270,7 @@ def portrait_match(a,sid):
     area=a[135:598,26:367]
     small=cv2.resize(area,None,fx=.5,fy=.5,interpolation=cv2.INTER_AREA)
     best=0.
-    for width in (124,140,108,96,156,88,80,170,74,184,68,63,198,58,214,54,230,50,248,46,268,42):
+    for width in _FACE_WIDTHS:
         for chip in chips:
             if chip.std()<3:continue
             height=round(width*chip.shape[0]/chip.shape[1])
@@ -216,12 +278,9 @@ def portrait_match(a,sid):
             thumb=cv2.resize(chip,(round(width/2),round(height/2)),interpolation=cv2.INTER_AREA)
             _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(small,thumb,cv2.TM_CCOEFF_NORMED))
             if score<.80:continue
-            roi=area[max(0,2*y-5):2*y+height+5,max(0,2*x-5):2*x+width+5]
-            tile=cv2.resize(chip,(width,height),interpolation=cv2.INTER_LINEAR)
-            score=cv2.minMaxLoc(cv2.matchTemplate(roi,tile,cv2.TM_CCOEFF_NORMED))[1]
-            best=max(best,score)
-            if best>=.89:return best
-    return best
+            best=max(best,_refine_portrait(area,chip,width,x,y))
+            if best>=_MATCH_MIN:return best
+    return max(best,_feature_portrait(area,chips))
 
 
 def open_enabled(a):
@@ -231,9 +290,16 @@ def open_enabled(a):
 def detail_page(a):
     return ispage(a,'title','open','cost') and (ispage(a,'select') or not open_enabled(a))
 
+class PortraitMismatch(RuntimeError):
+    def __init__(self,score):
+        self.score=score
+        match=f'原图匹配 {score:.2%}，要求 {_MATCH_MIN:.0%}' if score>0 else '未定位到头像'
+        super().__init__(f'开放详情的从者卡面与目标不符（{match}），未点击开放。')
+
 def detail_values(a,feed):
     require(detail_page(a),'未识别完整的梦火开放界面。')
-    require(portrait_match(a,feed['id'])>=.89,'开放详情的从者卡面与目标不符，未点击开放。')
+    score=portrait_match(a,feed['id'])
+    if not score>=_MATCH_MIN:raise PortraitMismatch(score)
     return read(a,[[437,234,565,296],[892,234,1018,296]])
 
 def inspect(a,feed):
@@ -305,7 +371,7 @@ def return_to_picker(dev,a):
     return True
 
 
-def assist(dev,exc,stage='梦火目标恢复'):
+def assist(dev,exc,stage='梦火目标恢复',*,feed=None):
     """无页面可恢复、玩家暂停或 BBC 执行时不接管。"""
     import ds_recovery
     if (isinstance(exc,WaitStopped) or dev.cancelled() or dev.bbc_active
@@ -313,7 +379,12 @@ def assist(dev,exc,stage='梦火目标恢复'):
     dev.log(f'梦火异常 · {exc} · 请求 DeepSeek 判断当前画面。')
     try:
         dev.guard()
-        return ds_recovery.fallback(dev,dev.snap()[1],stage)
+        context=None
+        if stage=='梦火目标恢复' and feed:
+            context={'name':feed.get('name',''),'level':feed['level']}
+            if isinstance(exc,PortraitMismatch):
+                context.update(score=exc.score,minimum=_MATCH_MIN)
+        return ds_recovery.fallback(dev,dev.snap()[1],stage,lantern_context=context,cause=str(exc))
     except RuntimeError as err:
         dev.log(f'DeepSeek 未能恢复梦火流程 · {err}')
         return False
@@ -331,13 +402,18 @@ def choose(dev,sid,current=None):
     return wait(dev,detail_page,label='开放详情')
 
 
-def spend(dev,f,profile,plan,*,can_supplement=False):
+def spend(dev,f,profile,plan,*,can_supplement=False,recover_portrait=False):
     sid,level=f['id'],f['level']
     require(not pd.feed_record(profile,sid,level),'该从者本等级已开放或曾发送过请求。')
     current=None
+    retried=False
     for attempt in range(3):
         try:
             chosen=choose(dev,sid,current)
+            if recover_portrait:
+                import ds_recovery
+                if ds_recovery.enabled() and not dev.bbc_active and not dev.cancelled():
+                    return spend_selected(dev,f,profile,plan,chosen,guided=True)
             return spend_selected(dev,f,profile,plan,chosen)
         except RuntimeError as exc:
             if isinstance(exc,NotEligible) and can_supplement:raise
@@ -347,11 +423,23 @@ def spend(dev,f,profile,plan,*,can_supplement=False):
                 if prior.get('state')=='sending' and assist(dev,exc,'梦火已提交'):
                     return finish_spend(dev,f,profile,plan,skip=False)
                 raise
-            if attempt>=2 or not assist(dev,exc):raise
+            if isinstance(exc,PortraitMismatch) and not retried and attempt<2 and not dev.cancelled() and not dev.bbc_active:
+                retried=True
+                dev.guard()
+                dev.log(f'梦火 · {exc} 重新读取，仍不匹配时返回名单重选一次。')
+                time.sleep(.45)
+                current=dev.snap()[1]
+                if detail_page(current):
+                    if portrait_match(current,sid)>=_MATCH_MIN:continue
+                    if return_to_picker(dev,current):
+                        current=dev.snap()[1]
+                        continue
+            if attempt>=2 or not assist(dev,exc,feed=f):raise
+            recover_portrait=isinstance(exc,PortraitMismatch)
             current=dev.snap()[1]
 
 
-def spend_selected(dev,f,profile,plan,chosen):
+def spend_selected(dev,f,profile,plan,chosen,*,guided=False):
     sid,level,at=f['id'],f['level'],f['afterRun']
     require(not pd.feed_record(profile,sid,level),'该从者本等级已开放或曾发送过请求。')
     inspect(chosen,f)
@@ -360,16 +448,32 @@ def spend_selected(dev,f,profile,plan,chosen):
         if not detail_page(a):return False
         require(open_enabled(a),'游戏中的「开放」按钮不可用，请检查梦火和量子。未提交。')
         return same(chosen,a,[(32,155,329,552),(389,223,1061,306)])
-    press(dev,ready,(1140,667))
+    origin=(1140,667)
+    if guided:
+        import ds_recovery
+        dev.log('梦火卡面异常恢复 · 本地已核对目标、开放等级，DeepSeek 逐步定位按钮。')
+        require(ready(chosen),'当前不可开放。')
+        origin=ds_recovery.lantern_point(dev,chosen,f,'open_limit')
+        require(origin,'未确认梦火开放按钮，未点击。')
+        dev.log(f'DeepSeek · 核验并点击开放 {origin}，随后重读确认框。')
+    press(dev,ready,origin)
     prompt=lambda a:ispage(a,'popup','question','decide','cancel')
-    b=wait(dev,prompt,label='梦火确认框')
+    b=wait(dev,prompt,label='梦火确认框',stage='梦火确认框')
     popup(chosen,b)
+    confirm=(841,590)
+    if guided:
+        confirm=ds_recovery.lantern_point(dev,b,f,'confirm_limit')
+        require(confirm,'未确认梦火决定按钮，未提交。')
     dev.guard()
     _,check,_=dev.snap()
     require(prompt(check) and same(b,check,[(32,155,168,545),(304,480,949,619)]),'确认框发生变化。')
     require(not dev.cancelled(),'已暂停。')
+    if guided:
+        require(ds_recovery.enabled() and not dev.bbc_active and not pd.feed_record(profile,sid,level),
+                '恢复已中止或已有请求，未再次提交。')
+        dev.log(f'DeepSeek · 核验决定按钮 {confirm}，提交一次后仅观察结果。')
     pd.record(profile,sid,level,'sending',plan,at)
-    dev.run('shell','input','tap',841,590)
+    dev.run('shell','input','tap',*confirm)
     finish_spend(dev,f,profile,plan)
 
 def finish_spend(dev,f,profile,plan,*,skip=True):

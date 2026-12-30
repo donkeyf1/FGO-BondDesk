@@ -51,7 +51,7 @@ class Evidence:
         self.scores.pop(self.won-5,None)
         commit(self.won,self.last_result,rows)
 
-    def accept(self,d,now=None):
+    def accept(self,d,now=None,*,wake_drop=False):
         if now is None:now=time.monotonic()
         kind=d['kind']
         if kind in ('defeat','disconnect','support_lost'):
@@ -74,7 +74,8 @@ class Evidence:
             return False
         if d['proof'] and kind in ('victory','loot','repeat'):
             self.hits+=1
-            if kind!='victory' or self.hits>=2:
+            # 解挂时可能只剩一帧。仍需已见到本局战斗、明确结果画面和本批恰好减一次。
+            if kind!='victory' or self.hits>=2 or wake_drop:
                 self.fighting=False
                 self.won+=1
                 self.last_result=d['evidence']
@@ -138,9 +139,11 @@ def overflow_clear(tracker,settings,mismatch):
 class Settlement:
     """用连续画面确认结算。BBC 剩余次数只能辅助对账，不能独立推进局号。"""
 
-    def __init__(self, tracker, commit, *, score_base=None, detector=None, order=None):
+    def __init__(self, tracker, commit, *, score_base=None, detector=None, order=None, update_scores=None):
         self.tracker = tracker
         self.commit = commit
+        self.update_scores = update_scores
+        self.pending_scores = None
         self.score_base = score_base
         self.detector = detector
         self.order = order
@@ -152,42 +155,57 @@ class Settlement:
 
     def _reset_scores(self):
         self.obs = None
+        self.first_frame = None
         if self.score_base:
             from bondscore import Observations
             self.obs = Observations(self.score_base)
 
     @property
     def reading(self):
-        return bool((self.score_base or self.detector)
+        return self.pending_scores is not None or bool((self.score_base or self.detector)
                     and self.tracker.hits and self.tracker.fighting)
 
-    def _final_rows(self, dev, cancelled):
-        # 数字在动画结束后出现。仅对胜利画面加快采样，后续页面交还主循环。
-        until = time.monotonic() + 1.6
-        if self.settled_victory:
-            while time.monotonic() < until and not cancelled():
-                if self.cap_seen or (self.score_base and all(self.obs.result() or [False])):
-                    break
-                try:
-                    _, image, _ = dev.peek()
-                    if rv.detect_frame(image)['kind'] != 'victory':
-                        break
-                    if self.detector:
-                        self.cap_seen = self.detector.see(image)
-                    if self.score_base:
-                        self.obs.see(image)
-                except RuntimeError:
-                    break
+    def _rows(self):
         rows = self.obs.result() if self.score_base else None
         if rows and self.order:
             rows = [rows[i] for i in self.order]
         return rows
 
-    def sample(self, dev, image, frame, now, *, armed, active, cancelled, log):
-        """先确认战斗结果，再收集加点、提交并更新满绊标记。返回是否提交过结算。"""
+    def _read(self, image, log):
+        try:
+            self.obs.see(image)
+        except Exception as exc:
+            if not getattr(self, '_score_warning', False):
+                log(f'本帧羁绊读取失败（{type(exc).__name__}），缺少的读数按方案估算。')
+                self._score_warning = True
+
+    def _late(self, image, kind, now, log):
+        # 使用监听循环已有的后续帧。绝不再发结算、补给或点击，也不阻塞停止。
+        number, start = self.pending_scores
+        if (number != self.tracker.won or self.tracker.fighting or
+                kind not in ('victory','bond','unknown') or (kind=='unknown' and now-start > 45)):
+            self.pending_scores = None
+            self._reset_scores()
+            return
+        self._read(image, log)
+        rows = self._rows()
+        if rows == self.tracker.scores.get(number):
+            return
+        try:
+            self.update_scores(number, rows)
+        except Exception as exc:
+            log(f'已保留结算，羁绊补录失败（{type(exc).__name__}），继续使用原读数或估算。')
+            return
+        self.tracker.scores[number] = rows
+
+    def sample(self, dev, image, frame, now, *, armed, active, cancelled, log, wake_drop=False):
+        """先确认战果，再按自有站位补读羁绊。返回本帧是否新增结算。"""
         tracker = self.tracker
         kind = frame['kind']
+        if self.pending_scores is not None:
+            self._late(image, kind, now, log)
         if kind in ('battle', 'repeat', 'loot', 'friend'):
+            self.first_frame = None
             if self.detector:
                 self.detector.hits = 0
             self.cap_seen = self.settled_victory = False
@@ -195,13 +213,23 @@ class Settlement:
             if self.detector and (tracker.fighting or self.settled_victory):
                 self.cap_seen = self.detector.see(image) or self.cap_seen
             if self.score_base and tracker.fighting:
-                self.obs.see(image)
-        accepted = (armed or active) and tracker.accept(frame, now)
+                # 旧回放接口及漏局校验需要立即读取。常规周回保留首帧，落账后再做数字识别。
+                if self.update_scores and not tracker.candidate:
+                    if not tracker.hits:self.first_frame = image
+                else:self._read(image, log)
+        accepted = (armed or active) and tracker.accept(frame, now,wake_drop=wake_drop)
         if accepted:
             self.settled_victory = kind == 'victory'
             if self.score_base or self.detector:
-                tracker.account(self._final_rows(dev, cancelled), self.commit)
-                self._reset_scores()
+                tracker.account(self._rows(), self.commit)
+                if self.settled_victory and self.score_base and self.update_scores:
+                    self.pending_scores = (tracker.won, now)
+                    if self.first_frame is not None:
+                        self._read(self.first_frame, log)
+                        self.first_frame = None
+                    self._late(image, kind, now, log)
+                else:
+                    self._reset_scores()
             else:
                 self.commit(tracker.won, frame['evidence'])
         if self.cap_seen and self.settled_victory and tracker.won:

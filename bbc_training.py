@@ -1,14 +1,12 @@
-"""Generate the local 3.96 BBC servant training extension, including its small material checks."""
+"""Delegate selection and confirmation to BBC 3.96. Keep the optional shared budget."""
 import base64
 from pathlib import Path
 from zipfile import ZipFile
 
 
 def _material_refs():
-    # The embedded interpreter does not have access to BondDesk's application data.
-    # Use a deterministic set of public recognition crops from the shipped resource.
-    keys = ('centers', 'trainGold', 'trainAdd', 'trainFive', 'tinyFour', 'tinyFourExp',
-            'trainMax', 'trainPrompt', 'trainAsk', 'trainAccept', 'trainCancel')
+    # The game supplies the recommendation. Only its blank slot is needed.
+    keys = ('trainAdd',)
     with ZipFile(Path(__file__).with_name('embers.npz')) as archive:
         return {k: base64.b64encode(archive.read(k+'.npy')).decode('ascii') for k in keys}
 
@@ -34,80 +32,19 @@ def _bd_train_score(a,x,y,t,r=3):
     if crop.shape[0]<h or crop.shape[1]<w:return -1.
     return cv2.minMaxLoc(cv2.matchTemplate(crop,t,cv2.TM_CCOEFF_NORMED))[1]
 
-def _bd_train_materials(a,refs,stars):
-    # Check every occupied slot in BBC's game recommendation. An unrecognized
-    # slot, a Fou, or a rarity outside the policy must never reach confirmation.
+def _bd_train_count(a,refs):
+    """Only count the trailing '+' slots for the optional shared budget.
+    No template for a card face, rarity, material type or confirmation page.
+    A weak empty-slot match reserves a full slot rather than granting more budget.
+    """
     import cv2
-    score=_bd_train_score
-    result=[]
-    for i in range(20):
+    gray=cv2.cvtColor(a,cv2.COLOR_BGR2GRAY)
+    plus=cv2.cvtColor(refs['trainAdd'],cv2.COLOR_BGR2GRAY)
+    for i in range(19,-1,-1):
         x,y=round(433+87.5*(i%10)),235+97*(i//10)
-        if score(a,x-19,y-19,refs['trainAdd'],4)>.86:continue
-        # Chroma subsampling in compressed captures smears this narrow footer.
-        # Require a color match plus strong luminance if the RGB match is weak.
-        gold=score(a,x-41,y+34,refs['trainGold'],4)
-        if gold<.79 and gold>=.60:
-            gray=cv2.cvtColor(a[y+30:y+48,x-45:x+45],cv2.COLOR_BGR2GRAY)
-            ref=cv2.cvtColor(refs['trainGold'],cv2.COLOR_BGR2GRAY)
-            if cv2.minMaxLoc(cv2.matchTemplate(gray,ref,cv2.TM_CCOEFF_NORMED))[1]>.73:gold=.79
-        if i!=len(result) or gold<.79:
-            refs['lastMismatch']='slot%d_gold%d'%(i+1,int(gold*100))
-            raise RuntimeError('train_material')
-        def portrait(dx,dy):
-            center=cv2.resize(cv2.cvtColor(a[y-22+dy:y+24+dy,x-23+dx:x+23+dx],cv2.COLOR_BGR2GRAY),
-                              (16,16),interpolation=cv2.INTER_AREA)
-            return [cv2.matchTemplate(center,p,cv2.TM_CCOEFF_NORMED)[0,0] for p in refs['centers']]
-        sims=portrait(0,0)
-        if max(sims)<.83 or abs(max(sims[:2])-max(sims[2:]))<.20:
-            sims=max([sims]+[portrait(*d) for d in ((-1,0),(1,0),(0,1),(0,-1))],key=max)
-        four,five=max(sims[:2]),max(sims[2:])
-        f=score(a,x-7,y+21,refs['trainFive'],4)
-        g=max(score(a,x,y+23,refs[k],5) for k in ('tinyFour','tinyFourExp'))
-        if max(f,g)<.8:
-            # The 87.5 px slot pitch places alternate star strips on half-pixels.
-            def half(k):
-                p=refs[k]
-                return cv2.addWeighted(p[:,:-1],.5,p[:,1:],.5,0)
-            f=max(f,score(a,x-7,y+21,half('trainFive'),4))
-            g=max(g,max(score(a,x,y+23,half(k),5) for k in ('tinyFour','tinyFourExp')))
-        if five>=.80 and five-four>=.20 and f>.73 and f>g+.1:rank=5
-        elif four>=.80 and four-five>=.20 and g>.72 and g>f+.1:rank=4
-        else:
-            refs['lastMismatch']='slot%d_art%d_rank%d'%(i+1,int(max(five,four)*100),int(max(f,g)*100))
-            raise RuntimeError('train_material')
-        if rank not in stars:raise RuntimeError('train_stars')
-        result.append(rank)
-    return result
+        if _bd_train_score(gray,x-19,y-19,plus,4)<=.86:return i+1
+    return 0
 
-def _bd_train_read(screen,refs,stars):
-    # The game capture backend can supply RGB or BGR. Match the fixed gold
-    # strip under the first card, then apply the same order to the receipt.
-    a=_bd_train_image(screen)
-    b=a[:,:,::-1].copy()
-    def score(f):
-        return max(_bd_train_score(f,392,269,refs['trainGold'],4),
-                   _bd_train_score(f,414,216,refs['trainAdd'],4))
-    swap=score(b)>score(a)
-    if swap:a=b
-    return a,_bd_train_materials(a,refs,stars),swap
-
-def _bd_train_receipt(a,b,n,refs):
-    # Confirmation has different spacing from the recommendation screen.
-    # Verify all cards and require the remainder of the visible list to be empty.
-    import cv2
-    if not 1<=n<=20:return False
-    for k,x,y in (('trainPrompt',574,117),('trainAsk',510,518),('trainAccept',805,572),('trainCancel',411,570)):
-        if _bd_train_score(b,x,y,refs[k])<=.90:return False
-    contents=cv2.cvtColor(b[164:371,184:1095],cv2.COLOR_BGR2GRAY)
-    mask=contents.copy()
-    mask.fill(255)
-    for i in range(n):
-        x,y=round(433+87.5*(i%10)),235+97*(i//10)
-        cx=round(640+89.5*((i%10)-(min(10,n)-1)/2))
-        cy=263 if n<=10 else 222+94*(i//10)
-        if _bd_train_score(b,cx-34,cy-34,a[y-34:y+34,x-34:x+34],7)<.83:return False
-        mask[max(0,cy-214):cy-114,max(0,cx-232):cx-136]=0
-    return cv2.countNonZero(cv2.bitwise_and(cv2.Canny(contents,90,160),mask))<400
 
 def _bd_train_faces(targets):
     import os,json
@@ -158,7 +95,7 @@ def _bd_train_checked_slots(a):
             slots.append((int(x+w//2),int(175+y+h//2)))
     return sorted(slots,key=lambda p:(p[1]//8,p[0]))
 
-def _bd_train_trim(eb,train,a,ranks,remaining,stars,refs):
+def _bd_train_trim(eb,train,occupied,remaining,refs):
     # Shrink the game's recommendation only. Never add materials. Re-read the
     # resulting recommendation and require an exact reduction before proceeding.
     import time
@@ -171,16 +108,16 @@ def _bd_train_trim(eb,train,a,ranks,remaining,stars,refs):
             if not train.device.running or train.page.stopping:raise RuntimeError('train_stopped')
             time.sleep(.15)
             train.device.updateScreen()
-            frame=_bd_train_image(train.screen,train.swap)
+            frame=_bd_train_image(train.screen)
             value=read(frame)
             if value:return frame,value
         raise RuntimeError('train_trim_failed')
-    if not 0<remaining<len(ranks)<=20:raise RuntimeError('train_trim_failed')
-    while len(ranks)>remaining:
-        i=len(ranks)-1
+    if not 0<remaining<occupied<=20:raise RuntimeError('train_trim_failed')
+    while occupied>remaining:
+        i=occupied-1
         click(round(433+87.5*(i%10)),235+97*(i//10))
         _,cells=wait_frame(_bd_train_checked_slots)
-        count=min(len(cells),len(ranks)-remaining)
+        count=min(len(cells),occupied-remaining)
         for x,y in cells[:count]:
             click(x,y)
             time.sleep(.15)
@@ -192,22 +129,21 @@ def _bd_train_trim(eb,train,a,ranks,remaining,stars,refs):
         click(1155,665)
         def updated(f):
             if not train.seen(train.help):return None
-            try:now=_bd_train_materials(f,refs,stars)
-            except RuntimeError:return None
-            if len(now)==len(ranks)-count and all(now.count(s)<=ranks.count(s) for s in stars):return now
-        a,ranks=wait_frame(updated)
-    return a,ranks
+            now=_bd_train_count(f,refs)
+            if now==occupied-count:return now
+        _,occupied=wait_frame(updated)
+    return occupied
 
-def _bd_native_training(eb,targets,stars,progress,preview,train_limit=0):
+def _bd_native_training(eb,targets,stars,progress,preview,train_limit=0,record=None):
     try:
-        return _bd_run_training(eb,targets,stars,progress,preview,train_limit)
+        return _bd_run_training(eb,targets,stars,progress,preview,train_limit,record)
     except RuntimeError as exc:
         code=str(exc)
         if code.startswith('train_') and len(code)<32 and code.replace('_','').isalpha():
             progress(code)
         raise
 
-def _bd_run_training(eb,targets,stars,progress,preview,train_limit=0):
+def _bd_run_training(eb,targets,stars,progress,preview,train_limit=0,record=None):
     """Use BBC 3.96's CH selector, level reader, auto-load and result loop."""
     from expball import Template,ExpBall,exist
     if (globals().get('_bd_build')!='3.96' or eb.page.server!='CH' or type(preview) is not bool
@@ -242,83 +178,60 @@ def _bd_run_training(eb,targets,stars,progress,preview,train_limit=0):
             return self.checked
         def seen(self,t):
             return bool(exist(t,self.screen,self.device))
+        def remember_level(self):
+            # needLVup also carries True/False sentinels. Never report these as
+            # Lv.1/0 or substitute the requested target for a missing reading.
+            if not self.picked or not self.sent_count:return
+            level=self.needLVup[0] if self.needLVup else None
+            if type(level) is int and self.before<level<=120 and level>self.reported:
+                self.reported=level
+                progress('train_level_%d_%d'%(idx,level))
         def checked(self,point,*args,**kwargs):
             nonlocal used
             if not self.device.running or self.page.stopping:raise RuntimeError('train_stopped')
-            # breakLimit's very first tap is Tsbzl for BOTH ascension and grails.
-            # Never enter that route, even if level recognition changed mid-loop.
-            if point is self.Tsbzl:raise AtCap()
-            if point is self.Tskipljzl or point is self.Tgotoqhcz:raise RuntimeError('train_limit')
-            if point is self.Trecommend or point is self.Tlzqh:
-                self.device.updateScreen()
-                if self.seen([self.sbzl,self.ljzl]):raise AtCap()
-                if not self.picked or not self.seen(self.help):raise RuntimeError('train_target')
-                # The old local trainMax crop also matches a live 强化 button.
-                # Keep BBC's own cap decision and never override a skip.
-                if train_limit and used>=train_limit:raise Budget()
-            if point is self.Tlzqh:
-                level=self.needLVup[0]
-                if type(level) is not int or not 0<level<self.LVNums[0]:
-                    raise RuntimeError('train_level')
-                if self.pending is not None:raise RuntimeError('train_waiting')
-                # A receipt can never become permission to resend the previous action.
-                if self.submitted and self.seen(self.qhjd2):raise RuntimeError('train_waiting')
-                self.submitted=False
-                for attempt in range(4):
-                    try:
-                        a,ranks,self.swap=_bd_train_read(self.screen,refs,stars)
-                        break
-                    except RuntimeError as exc:
-                        if str(exc)!='train_material':raise
-                        if attempt==3:
-                            progress('train_material_'+refs.get('lastMismatch','unknown'))
-                            raise
-                        self.device.sleep(.2)
-                        self.device.updateScreen()
-                        if not self.seen(self.help):raise RuntimeError('train_target')
-                if not ranks:raise NoFood()
-                if train_limit and used+len(ranks)>train_limit:
-                    progress('train_trim')
-                    a,ranks=_bd_train_trim(eb,self,a,ranks,train_limit-used,stars,refs)
-                self.pending=(a,len(ranks))
-                progress('train_review')
-            elif point is self.Tqhjd:
-                if self.pending is None or self.submitted:raise RuntimeError('train_waiting')
-                before,count=self.pending
-                if train_limit and used+count>train_limit:raise RuntimeError('train_budget')
-                for attempt in range(5):
-                    self.device.updateScreen()
-                    if self.seen(self.qhjd2) and _bd_train_receipt(before,_bd_train_image(self.screen,self.swap),count,refs):
-                        break
-                    self.device.sleep(.15)
-                else:raise RuntimeError('train_receipt')
-                if preview:raise Preview()
-                self.pending=None
-                self.submitted=True
-                progress('train_confirm')
-                result=eb.touch(point,*args,**kwargs)
-                used+=count
-                return result
-            elif point is self.Tskipczqh:
-                if not self.submitted or self.seen(self.qhjd2):raise RuntimeError('train_waiting')
-            elif point is self.TfeedClose:
-                if not self.seen(self.feedClose):raise RuntimeError('train_dialog')
-            elif kwargs.get('noTransform'):
-                if self.picked or not self.seen(self.xzdx):raise RuntimeError('train_target')
-                hit=exist(self.LVtemps[0],self.screen,self.device,.85)
-                scale=self.device.oOffset['scale']/self.device.sOffset['scale']
-                if not hit or any(abs(v*scale-p)>1 for v,p in zip(hit[1],point)):
-                    raise RuntimeError('train_target')
+            # Limit breaking isn't part of the player's training request. All
+            # selection, confirmation, animation and retry taps are BBC's own.
+            if point is self.Tsbzl or point is self.Tskipljzl or point is self.Tgotoqhcz:
+                raise AtCap()
+            if kwargs.get('noTransform') and not self.picked:
                 self.picked=True
                 progress('train_selected')
-            elif not any(point is getattr(self,k,None) for k in (
-                    'Tmenu','Tlvup','Tczqh','Tclose','Tx','Tfree1','Tlclose','Tgrid',
-                    'TaddBase','Trecommend','Tbianhuan')):
-                # Only BBC's own auto-load setup dialog uses literal rectangles.
-                if not (type(point) in (tuple,list) and tuple(point) in (
-                        (1165,621,1233,691),(1110,910,1410,980),(510,910,810,980))
-                        and self.picked and self.seen(self.ztglsx)):
-                    raise RuntimeError('train_touch')
+            if point is self.Trecommend or point is self.Tlzqh:
+                level=self.needLVup[0] if self.needLVup else None
+                if not self.sent_count and type(level) is int and 1<=level<=120:
+                    self.before=level
+                self.remember_level()
+                if train_limit and used>=train_limit:raise Budget()
+            if point is self.Tlzqh:
+                if self.pending is not None:
+                    # BBC can request the same dialog again before it opens.
+                    # Pass that on verbatim, without reserving another batch.
+                    progress('train_reopen')
+                else:
+                    # Blanks are counted only for the quantity ledger. No
+                    # material art, star strip or receipt is inspected here.
+                    try:count=_bd_train_count(_bd_train_image(self.screen),refs)
+                    except Exception:count=20
+                    if not count:raise NoFood()
+                    if train_limit and used+count>train_limit:
+                        progress('train_trim')
+                        count=_bd_train_trim(eb,self,count,train_limit-used,refs)
+                    self.pending=count
+                    progress('train_review')
+            elif point is self.Tqhjd:
+                if preview:raise Preview()
+                if self.pending is not None:
+                    count=self.pending
+                    if train_limit and used+count>train_limit:raise Budget()
+                    # Count a native confirmation exactly once, even when BBC
+                    # repeats a tap or skips an animation on a delayed screen.
+                    result=eb.touch(point,*args,**kwargs)
+                    self.pending=None
+                    used+=count
+                    self.sent_count+=count
+                    progress('train_used_%d'%used)
+                    progress('train_confirm')
+                    return result
             return eb.touch(point,*args,**kwargs)
 
     train=Training.__new__(Training)
@@ -333,24 +246,26 @@ def _bd_run_training(eb,targets,stars,progress,preview,train_limit=0):
         train.needLVup=[True]
         train.picked=False
         train.pending=None
-        train.submitted=False
+        train.sent_count=train.before=train.reported=0
         progress('train_find')
         try:
             # test=True in native BBC stops at servant selection. For our proof
             # run the normal path, interrupting just before Tqhjd instead.
             ExpBall.levelupServant(train,False)
-            level=train.needLVup[0]
-            if not train.picked:raise RuntimeError('train_missing')
+            level=train.needLVup[0] if train.needLVup else None
             if type(level) is int and level>=t['level']:
                 completed.append(idx)
                 progress('train_reached')
             elif train.seen([train.sbzl,train.ljzl]):
                 raise AtCap()
-            elif train.seen(train.feedClose) or (train.seen(train.help) and
-                    not _bd_train_read(train.screen,refs,stars)[1]):
+            elif train.seen(train.feedClose):
                 raise NoFood()
+            elif train.sent_count:
+                progress('train_next')
             else:
-                raise RuntimeError('train_unfinished')
+                # When BBC returns without upgrading, move to the next target.
+                # A missing level has no effect on the rest of the queue.
+                progress('train_unread_%d'%idx)
         except AtCap:
             completed.append(idx)
             progress('train_capped')
@@ -363,6 +278,22 @@ def _bd_run_training(eb,targets,stars,progress,preview,train_limit=0):
         except Preview:
             progress('train_preview')
             return dict(completed=completed,exhausted=False,used=used,reason='preview',preview=True)
+        finally:
+            if train.sent_count:
+                train.remember_level()
+                if not train.reported:
+                    # A native job can finish without a level change report.
+                    # Use only its existing left-hand current-level strip. No
+                    # frames are requested, and no action depends on this data.
+                    if record and not preview:
+                        try:
+                            import base64,cv2
+                            strip=_bd_train_image(train.screen)[449:501,437:594]
+                            gray=cv2.cvtColor(strip,cv2.COLOR_BGR2GRAY)
+                            if gray.max()-gray.min()>100:
+                                record(idx,base64.b64encode(gray.tobytes()).decode('ascii'))
+                        except Exception:pass
+                    progress('train_unread_%d'%idx)
     return dict(completed=completed,exhausted=False,used=used,reason='completed')
 '''
 

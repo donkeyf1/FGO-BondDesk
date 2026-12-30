@@ -82,6 +82,27 @@ class WidgetPhases(TestCase):
             navigation.back_to_team(dev, {}, {}, {}, verified_list=True)
         self.assertEqual(self.history, ['ap', 'running', 'support', 'running'])
 
+    def test_native_training_store_and_sell_own_the_display_until_return(self):
+        import bbc_embers
+        import widget_render
+        def during(dev,kind,stars,targets,**kwargs):
+            self.assertEqual(self.current,kind)
+            self.assertIs(widget_render._asset(kind),widget_render._asset('ember'))
+            self.assertIsNot(widget_render._asset(kind),widget_render._asset('running'))
+        self.stub('bbc_embers._delegate',side_effect=during)
+        with widget_events.scoped('ember'):
+            for kind in ('train','store','sell'):
+                bbc_embers.run(None,kind,[5])
+                self.assertEqual(self.current,'ember')
+        self.assertEqual(self.current,'running')
+
+    def test_train_stays_visible_during_failure_cleanup(self):
+        import bbc_embers
+        self.stub('bbc_embers._delegate',side_effect=RuntimeError('interrupted'))
+        with self.assertRaises(RuntimeError),widget_events.scoped('ember',keep_on_error=True):
+            bbc_embers.run(None,'train',[4,5])
+        self.assertEqual(self.history,['ember','train'])
+
     def test_nested_cleanup_restores_lantern_state(self):
         run = Mock(manage=True, number=1, last=2, bundle={'feeds': [{'afterRun': 0}]})
         run.cancelled.return_value = False

@@ -57,10 +57,12 @@ def _gallery(root, width):
     return entries
 
 
-def _identify(patch, width, x0, y0, offset=2):
+def _identify(patch, width, x0, y0, offset=2, *, gallery=None):
     h, w = patch.shape[:2]
     matches = []
-    for name, cid, image in _gallery(Path(PLANNER), width):
+    if gallery is None:
+        gallery = _gallery(Path(PLANNER), width)
+    for name, cid, image in gallery:
         # 名单卡片固定裁切，队伍栏与预览图按各张礼装的构图上下移动。
         top, bottom = (y0-offset, y0+h+offset) if width == 119 else (0, width)
         region = image[top:bottom, x0-offset:x0+w+offset]
@@ -181,7 +183,14 @@ def transfer_dialog(a):
         ink=mask>207 if y==115 else mask<100
         grid=cv2.resize(ink.astype('float32'),(w//4,10),interpolation=cv2.INTER_AREA)>.38
         ref=np.unpackbits(np.frombuffer(bytes.fromhex(bits),np.uint8))[:grid.size]
-        if (grid.reshape(-1)!=ref).mean()>.105:return False
+        if (grid.reshape(-1)!=ref).mean()>.105:
+            if y!=115:return False
+            # 仅标题可排除明亮背景。两枚按钮上的黑字及按钮亮度仍需逐一匹配。
+            edges=(mask>232) & (cv2.erode(mask,np.ones((7,7),np.uint8))<119)
+            grid=cv2.resize(edges.astype('float32'),(w//4,10),interpolation=cv2.INTER_AREA)>.30
+            if (grid.reshape(-1)!=ref).mean()>.105:return False
+            from theme_match import foreground_match
+            if not foreground_match(grid.astype(np.uint8)*255,ref.reshape(grid.shape)*255):return False
     return True
 
 
@@ -237,16 +246,36 @@ def scan_ce(data: bytes | np.ndarray) -> list[dict]:
     return _to_screen(_scan_rows(view, _ROWS), view is not frame)
 
 
-def _scan_rows(frame, rows):
+_list_art = (None, None)
+
+
+def _strip_matcher():
+    """每套图库只缓存 192 个精确的 19×111 卡面窄条。重新加载图库即失效。"""
+    global _list_art
+    entries = _gallery(Path(PLANNER),119)
+    owner, lookup = _list_art
+    if owner is not entries:
+        @lru_cache(maxsize=192)
+        def lookup(pixels):
+            patch = np.frombuffer(pixels,np.uint8).reshape(19,111,3)
+            return _identify(patch,119,4,23,gallery=entries)
+        _list_art = (entries,lookup)
+    return lookup
+
+
+def _scan_rows(frame, rows, *, wanted=None):
+    match_art = _strip_matcher()
     hits = []
     for row, y in enumerate(rows, 1):
         for col, x in enumerate(_COLS, 1):
             card = frame[y:y+119, x:x+119]
-            # 此窄带避开等级、装备中提示、消耗及突破星。
-            match = _identify(card[23:42, 4:115], 119, 4, 23)
+            # 此窄带只识别卡名。坐标、装备状态、卸除按钮及满破星始终从当前帧读取。
+            match = match_art(card[23:42, 4:115].tobytes())
             if not match:
                 continue
             info, image, dx, dy = match
+            if wanted is not None and info['name']!=wanted:
+                continue
             center = card[48:78, 16:57]
             raw = image[48+dy:78+dy, 16+dx:57+dx]
             error = float(cv2.absdiff(center, raw).mean())
@@ -327,10 +356,14 @@ def first_choice(data, name, mode):
         return remove_button(_screen(data))
     if isinstance(name,ExistingCard):
         return name.current_hit(_screen(data)) if mode=='current' else None
+    matches=find_ce(data,name)
+    # 尚未打开的冠位可能持有目标卡。同一帧只扫描一次，优先空闲副本。
+    if mode=='available_or_transfer':
+        mode='available' if any(h['available'] for h in matches) else 'transfer'
     if mode=='transfer':
-        occupied=[h for h in find_ce(data,name) if h['equipped'] and not h['current'] and h['mlb'] is True]
+        occupied=[h for h in matches if h['equipped'] and not h['current'] and h['mlb'] is True]
         return occupied[0] if len(occupied)==1 else None
-    hits=[h for h in find_ce(data,name) if h[mode]]
+    hits=[h for h in matches if h[mode]]
     if not hits:return None
     top=min(h['y'] for h in hits)
     return min((h for h in hits if h['y']<=top+10),key=lambda h:h['x'])
@@ -345,9 +378,8 @@ def find_ce(data: bytes | np.ndarray, name: str) -> list[dict]:
     frame=_list_pixels(frame)
     rows=_locate_rows(frame,bare)
     rows=[next((r for r in _ROWS if abs(r-y)<=2),y) for y in rows]
-    matches=_to_screen(_scan_rows(frame,rows or _ROWS),frame is not source)
-    return [hit for hit in matches if hit["name"] == bare
-            and (bare == name.strip() or hit["mlb"] is True)]
+    matches=_to_screen(_scan_rows(frame,rows or _ROWS,wanted=bare),frame is not source)
+    return [hit for hit in matches if bare == name.strip() or hit["mlb"] is True]
 
 
 def preview_ce(data: bytes | np.ndarray) -> dict:
@@ -513,16 +545,13 @@ def inspect_ce(data: bytes | np.ndarray, slot: int) -> dict:
 def _grand_dialog(frame):
     if frame is None:
         return False
-    # 两枚白色按钮、卡片左右的深蓝区域及其位置，避免把队伍页误判为选择弹窗。
+    # 仍核对两个按钮的亮度，同时核对概念礼装选择、报酬提升礼装和决定三个锚点。
     for x in (304, 706):
         strip = frame[539:585, x:x+269]
         if not .68 < (strip.min(axis=2) > 171).mean() < .94:
             return False
-    for x in (225, 1000):
-        blue, green, red = frame[210:370, x:x+55].mean(axis=(0, 1))
-        if blue < red + 18 or red > 82 or green > 102:
-            return False
-    return True
+    from device import matches
+    return matches(frame, 'dialog')
 
 
 def inspect_grand(data: bytes | np.ndarray) -> dict:

@@ -235,3 +235,24 @@ class Feedback(TestCase):
             draw(u,v,np.zeros_like(img))
             self.assertNotEqual(device.classify(frame),'confirm')
             draw(u,v,bright if (u,v)==(x,y) else img)
+
+    def test_title_theme_retains_shape_but_cannot_replace_buttons(self):
+        import device
+        def draw(frame,x,y,t):
+            h,w=t.shape[:2]
+            frame[y:y+2*h,x:x+2*w]=cv2.resize(t,(2*w,2*h),interpolation=cv2.INTER_NEAREST)
+        for page in ('confirm','reward','ce','sv'):
+            with self.subTest(page=page):
+                frame=np.zeros((720,1280,3),np.uint8)
+                for x,y,t in device.anchors()[page]:
+                    draw(frame,x,y,t)
+                x,y,t=next(v for v in device.anchors()[page] if v[1]==5)
+                tint=np.clip(t.astype(np.int16)-[0,18,48],0,255).astype(np.uint8)
+                self.assertGreater(cv2.absdiff(tint,t).mean(),12)
+                draw(frame,x,y,tint)
+                self.assertTrue(device.matches(frame,page))
+                draw(frame,x,y,np.flip(tint,axis=1))
+                self.assertFalse(device.matches(frame,page))
+                draw(frame,x,y,tint)
+                frame[170:]=0
+                self.assertFalse(device.matches(frame,page))

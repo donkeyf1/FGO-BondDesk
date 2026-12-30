@@ -264,6 +264,75 @@ class Inventory(unittest.TestCase):
         self.assertFalse(e.completed_targets(d))
 
 
+class InventoryCounter(unittest.TestCase):
+    def setUp(self):
+        import bbc_inventory
+        self.env=dict(_bd_train_image=lambda a:a,_bd_time=Mock(),_BDEmberStop=RuntimeError)
+        exec(bbc_inventory.EXTENSION,self.env)
+
+    def test_hold_and_drag_never_exceed_remaining_and_only_receipts_debit(self):
+        for store in (True,False):
+            for cap in (1,2,6,7,8,14,20,21,22,63,99,100,105):
+                dev=Mock(holdPos=True)
+                receipt={}
+                quota=self.env['_BDInventoryLimit'](dev,store,cap,receipt,Mock())
+                while quota.remaining():
+                    before=quota.remaining()
+                    quota.swipeAlong([(205,367)],offset='locker',hold=True)
+                    quota.swipeAlong([(204,367),(1404,799)],1,.2,'locker')
+                    x,y=dev.swipeAlong.call_args.args[0][-1]
+                    n=round((y-367)/213)*7+round((x-204)/200)+1
+                    self.assertEqual(n,min(21,before))
+                    self.env['_bd_inventory_count']=Mock(side_effect=[0,None,n,n])
+                    quota.reserve(dev)
+                    quota.reserve(dev)
+                    quota.check()
+                    self.assertEqual(quota.remaining(),before)
+                    quota.receipt()
+                    self.assertEqual(quota.remaining(),before-n)
+                    with self.assertRaises(RuntimeError):quota.receipt()
+                self.assertEqual(receipt['used'],cap)
+                with self.assertRaisesRegex(RuntimeError,'quota_end'):
+                    quota.swipeAlong([],offset='locker',hold=True)
+
+    def test_short_or_unsafe_selection(self):
+        quota=self.env['_BDInventoryLimit'](Mock(holdPos=True),True,20,{},Mock())
+        quota.swipeAlong([(204,367)],offset='locker',hold=True)
+        quota.swipeAlong([(204,367),[594,357,614,377]],1,.2,'locker')
+        self.assertEqual(quota._bound,3)
+        for count in (0,None,4,21,140):
+            self.env['_bd_inventory_count']=Mock(return_value=count)
+            with self.assertRaisesRegex(RuntimeError,'quota_count'):quota.reserve(Mock())
+            with self.assertRaisesRegex(RuntimeError,'quota_unverified'):quota.check()
+        self.env['_bd_inventory_count']=Mock(return_value=2)
+        quota.reserve(Mock())
+        quota.receipt()
+        self.assertEqual(quota.remaining(),18)
+
+    def test_counter_reads_numerators_and_rejects_wrong_page_or_clipped_digit(self):
+        import base64,cv2
+        masks=np.unpackbits(np.frombuffer(base64.b64decode(self.env['_bd_quota_bits']),dtype=np.uint8)).reshape(-1,16,12)
+        count=self.env['_bd_inventory_count']
+        img=np.zeros((720,1280,3),dtype=np.uint8)
+        self.assertIsNone(count(img,True))
+        for store in (True,False):
+            for n in (0,1,2,7,12,14,20,21):
+                img.fill(0)
+                chars=str(n)+('/30' if store else '/999')
+                x=(538 if store else 860)-(len(chars)*17-9)//2
+                left=x
+                for c in chars:
+                    glyph=masks[self.env['_bd_quota_digits'].index(c)]
+                    w=8 if c=='/' else 15
+                    img[119:140,x:x+w]=cv2.resize(glyph*255,(w,21))[:,:,None]
+                    x+=w+2
+                self.assertEqual(count(img,store),n)
+                self.assertIsNone(count(img,not store))
+                if n>9:
+                    img[:,left:left+15]=0
+                    self.assertIsNone(count(img,store))
+
+
 class NativeDelegation(unittest.TestCase):
     """只模拟 BBC 的响应，意外调用手帐选卡或提交路径应立即失败。"""
     compat = dict(bbcVersion='3.96', emberNative=1)
@@ -292,6 +361,17 @@ class NativeDelegation(unittest.TestCase):
     def commands(self):
         return [call.args[0] for call in self.request.call_args_list]
 
+    def test_training_levels_are_optional_monotonic_and_not_target_levels(self):
+        self.dev.save_training_level=Mock()
+        seen={}
+        for values in [{}, {'0':True,'1':290,'2':33},{'0':61},{'0':61},{'0':59},{'0':62}]:
+            native._observe_levels(self.dev,self.targets,dict(trainingLevels=values,trainingUnread=[1]),seen)
+        self.assertEqual([c.args for c in self.dev.save_training_level.call_args_list],[(100100,61),(100100,62)])
+        self.assertEqual(sum('未读到' in c.args[0] for c in self.dev.log.call_args_list),1)
+        self.dev.save_training_level.side_effect=OSError('unavailable')
+        native._observe_levels(self.dev,self.targets,dict(trainingLevels={'1':24}),seen)
+        self.assertIn('继续运行',self.dev.log.call_args.args[0])
+
     def test_policy_requires_explicit_native_scope_and_consent(self):
         for mode, ranges in [('sell', [[3], [4], [4,5]]), ('both', [[3], [4], [4,5]]),
                              ('store', [[5], [4,5]]), ('train', [[4,5]])]:
@@ -306,7 +386,7 @@ class NativeDelegation(unittest.TestCase):
                        dict(mode='train',stars=[4,5]),dict(mode='store',stars=[4]),dict(stars=[5]),
                        dict(stars=[4.0]),dict(stars=[4,4]),dict(stars=[5,4]),dict(mode='stop'),
                        dict(stars=[3,4]),dict(qpOverflow=1),dict(mode='store',stars=[5],qpOverflow=False),
-                       dict(storeStars=[5]),dict(mode='both',storeStars=[4]),dict(limit=63),dict(limit=False),dict(trainAuthorized=1),dict(extra=True)]:
+                       dict(storeStars=[5]),dict(mode='both',storeStars=[4]),dict(limit=100000),dict(limit=False),dict(trainAuthorized=1),dict(extra=True)]:
             with self.subTest(change=change),self.assertRaises(RuntimeError):
                 e.policy(self.opts(**change))
         for mode in ['sell','both']:
@@ -337,7 +417,9 @@ class NativeDelegation(unittest.TestCase):
                 e.policy(self.opts(trainAuthorized=True,trainLimit=value))
         with self.assertRaises(RuntimeError):e.policy(self.opts(trainLimit=40))
         for value in [0,1,99999]:
-            self.assertEqual(e.policy(self.opts(trainAuthorized=True,trainLimit=value))['trainLimit'],value)
+            self.assertEqual(e.policy(self.opts(trainAuthorized=True,trainLimit=value))['limit'],value)
+            self.assertEqual(e.policy(self.opts(limit=value))['limit'],value)
+        with self.assertRaises(RuntimeError):e.policy(self.opts(trainAuthorized=True,trainLimit=5,limit=30))
         self.request.side_effect=None
         self.request.return_value=self.compat
         with self.assertRaisesRegex(RuntimeError,'不支持强化限额'):
@@ -346,22 +428,59 @@ class NativeDelegation(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             native.run(self.dev,'sell',[4],train_limit=19)
 
-    def test_training_budget_is_shared_then_resets_without_limiting_sale(self):
-        opts=self.opts(mode='both',trainAuthorized=True,trainLimit=23)
+    def test_total_budget_stops_after_training_then_resets_on_next_full(self):
+        opts=self.opts(mode='both',trainAuthorized=True,trainLimit=100,trainFirst=True)
         runs=[]
         def reply(op,args=None):
-            if op=='bond_compat':return dict(self.compat,emberTrainLimit=1)
+            if op=='bond_compat':return dict(self.compat,emberTrainLimit=1,emberTotalLimit=1)
             self.assertEqual(op,'bond_ember_start')
             kind=args['kind']
-            if kind=='train':
-                runs.append((args['trainLimit'],[t['id'] for t in args['targets']]))
-                return dict(kind=kind,state='done',completed=[0],used=23,reason='budget')
-            self.assertNotIn('trainLimit',args)
-            return dict(kind=kind,state='done',batches=1,full=kind=='store')
+            self.assertEqual(kind,'train')
+            runs.append((args['trainLimit'],[t['id'] for t in args['targets']]))
+            return dict(kind=kind,state='done',completed=[0],used=100,reason='budget')
         self.request.side_effect=reply
         for _ in range(2):native.process(self.dev,opts,self.targets,self.verify)
-        self.assertEqual(runs,[(23,[100100,100500]),(23,[100500])])
-        self.assertEqual(self.verify.call_count,5)
+        self.assertEqual(runs,[(100,[100100,100500]),(100,[100500])])
+        self.assertEqual(self.verify.call_count,2)
+        self.assertFalse(getattr(self.dev,'_storage_full',False))
+
+    def test_total_allowance_is_shared_in_both_orders_and_without_training(self):
+        for first,amounts,expected in [
+                (True,(80,20,0),[('train',100),('store',20)]),
+                (True,(60,17,23),[('train',100),('store',40),('sell',23)]),
+                (True,(0,0,100),[('train',100),('store',100),('sell',100)]),
+                (False,(0,100,0),[('store',100)]),
+                (False,(23,77,0),[('store',100),('train',23)]),
+                (False,(22,77,1),[('store',100),('train',23),('sell',1)]),
+                (None,(0,22,78),[('store',100),('sell',78)])]:
+            with self.subTest(first=first,amounts=amounts):
+                dev=self.device()
+                opts=self.opts(mode='both',storeStars=[5],limit=100,trainAuthorized=first is not None)
+                if first:opts['trainFirst']=True
+                calls=[]
+                def reply(op,args=None):
+                    if op=='bond_compat':return dict(self.compat,emberTrainLimit=1,emberTotalLimit=1)
+                    self.assertEqual(op,'bond_ember_start')
+                    k=args['kind']
+                    calls.append((k,args['trainLimit' if k=='train' else 'inventoryLimit']))
+                    count=amounts[['train','store','sell'].index(k)]
+                    return dict(kind=k,state='done',used=count,completed=[],full=k=='store',batches=(count+20)//21)
+                self.request.side_effect=reply
+                native.process(dev,opts,self.targets if first is not None else [],self.verify)
+                self.assertEqual(calls,expected)
+                self.assertIn('100/100 张',dev.log.call_args.args[0])
+
+    def test_total_does_not_fall_back_to_an_uncapped_job(self):
+        opts=self.opts(mode='both',trainAuthorized=True,trainFirst=True,limit=100)
+        self.request.side_effect=[dict(self.compat,emberTrainLimit=1)]
+        with self.assertRaisesRegex(RuntimeError,'满仓处理总上限'):
+            native.process(self.dev,opts,self.targets,self.verify)
+        self.assertEqual(self.commands(),['bond_compat'])
+        for used,batches in [(None,1),(True,1),(-1,1),(14,0),(0,1),(22,1),(4,5),(101,5)]:
+            self.request.side_effect=[dict(self.compat,emberTrainLimit=1,emberTotalLimit=1),
+                                      dict(kind='store',state='done',used=used,batches=batches),{}]
+            with self.subTest(used=used,batches=batches),self.assertRaisesRegex(RuntimeError,'张数回执'):
+                native.run(self.dev,'store',[5],inventory_limit=100)
 
     def test_delegates_storage_then_training_then_sale_and_remembers_per_session(self):
         opts=self.opts(mode='both',storeStars=[5],stars=[3],trainAuthorized=True,qpOverflow=True)
@@ -389,6 +508,23 @@ class NativeDelegation(unittest.TestCase):
         actions.clear()
         native.process(self.device(),opts,self.targets,verify)
         self.assertEqual(actions,first)
+
+    def test_train_first_stores_remainder_then_delegates_only_when_full(self):
+        opts=self.opts(mode='both',stars=[4,5],storeStars=[5],trainFirst=True,trainAuthorized=True)
+        actions=[]
+        def handle(dev,kind,stars,targets=(),**kw):
+            actions.append((kind,stars))
+            return dict(batches=1,used=12,completed=[0,1],full=len(actions)==3)
+        with patch.object(native,'run',side_effect=handle):
+            native.process(self.dev,opts,self.targets,self.verify)
+            self.assertEqual(actions,[('train',[4,5]),('store',[5])])
+            native.process(self.dev,opts,self.targets,self.verify)
+            self.assertEqual(actions[-2:],[('store',[5]),('sell',[4,5])])
+            native.process(self.dev,opts,self.targets,self.verify)
+            self.assertEqual(len(actions),5)
+            self.assertEqual(actions[-1],('sell',[4,5]))
+        for invalid in (dict(trainFirst=1),dict(trainAuthorized=False),dict(trainFirst=False)):
+            with self.assertRaises(RuntimeError):native.policy(dict(opts,**invalid))
 
     def test_both_ranges_and_store_without_overflow_never_sells(self):
         from itertools import product
@@ -459,12 +595,92 @@ class NativeDelegation(unittest.TestCase):
             self.assertFalse(e.completed_targets(self.dev))
             self.assertFalse(getattr(self.dev,'_storage_full',False))
 
+    def test_return_to_quest_closes_only_a_stable_menu(self):
+        for page in ('强化','编队','商店'):
+            for changed in (True,False):
+                with self.subTest(page=page,changed=changed):
+                    dev=self.device()
+                    dev.run=Mock()
+                    dev.snap.side_effect=[(None,s,None) for s in (page,'map' if changed else page,'map')]
+                    with patch.object(e,'return_menu',side_effect=lambda a:'' if a=='map' else a), \
+                            patch.object(lantern,'ispage',return_value=True),patch.object(e.time,'sleep'), \
+                            patch.object(navigation,'seek_quest',return_value=(881,211)) as seek, \
+                            patch.object(navigation,'checked_card') as checked:
+                        e.verify_native_return(dev,{})
+                    seek.assert_called_once_with(dev,'map',{})
+                    self.assertEqual(checked.call_args.args[2:4],('map',(881,211)))
+                    if changed:dev.run.assert_not_called()
+                    else:dev.run.assert_called_once_with('shell','input','tap',88,41)
+
+    def test_idle_inventory_does_not_close_unconfirmed_selections(self):
+        image=np.zeros((720,1280,3),np.uint8)
+        with patch.object(lantern,'ispage',return_value=True),patch.object(e,'sell',return_value=True) as sell, \
+             patch.object(e,'store',return_value=True),patch.object(e,'empty',return_value=False) as empty, \
+             patch.object(e,'ratios',return_value=[(0,100)]) as count:
+            self.assertEqual(e.return_menu(image,read_title=True),'')
+            empty.return_value=True
+            self.assertIn('灵基变还',e.return_menu(image))
+            sell.return_value=False
+            self.assertIn('保管室',e.return_menu(image))
+            count.return_value=[(1,100)]
+            self.assertEqual(e.return_menu(image,read_title=True),'')
+            count.side_effect=RuntimeError('读数缺失')
+            self.assertEqual(e.return_menu(image,read_title=True),'')
+
+    def test_empty_sell_then_shop_then_gate_and_daily(self):
+        import relaunch
+        dev=self.device()
+        dev.run=Mock()
+        screens=[np.full((720,1280,3),i,np.uint8) for i in range(5)]
+        def n(a):return int(a[0,0,0])
+        def menu(a):return {0:'灵基变还（已选 0 张）',1:'商店'}.get(n(a),'')
+        def route(a,_):return {2:('迦勒底之门',(890,334)),3:('每日任务',(1000,210))}.get(n(a))
+        dev.snap.side_effect=[(None,screens[k],None) for k in [0,0,1,1,2,2,3,3,4]]
+        with patch.object(e,'return_menu',side_effect=menu),patch.object(e.time,'sleep'), \
+             patch.object(lantern,'ispage',return_value=True),patch.object(relaunch,'known',side_effect=route), \
+             patch.object(navigation,'seek_quest',return_value=(888,207)) as seek, \
+             patch.object(navigation,'checked_card',return_value=(screens[4],(888,207))):
+            self.assertIs(e.verify_native_return(dev,dict(name='搜集种火'),startup=True),screens[4])
+        self.assertEqual([c.args[-2:] for c in dev.run.call_args_list],[(88,41),(88,41),(890,334),(1000,210)])
+        seek.assert_called_once()
+
+    def test_return_respects_mid_check_handoff_and_stop(self):
+        for busy in (True,False):
+            dev=self.device()
+            dev.run=Mock()
+            def taken():
+                dev.bbc_active=busy
+                dev.cancelled.return_value=not busy
+            dev.guard.side_effect=taken
+            dev.snap.return_value=(None,'menu',None)
+            with patch.object(e,'return_menu',return_value='强化'),patch.object(e.time,'sleep'):
+                with self.assertRaisesRegex(RuntimeError,'未点击'):e.verify_native_return(dev,{})
+                dev.run.assert_not_called()
+
+    def test_handoff_has_receipts_and_next_step_not_command(self):
+        opts=self.opts(mode='both',stars=[4,5],storeStars=[5],limit=100,trainFirst=True,trainAuthorized=True)
+        states=[]
+        def verify():states.append(self.dev._ember_return)
+        results=[dict(used=52,completed=[0,1]),dict(used=42,batches=2,full=True),dict(used=6,batches=1)]
+        with patch.object(native,'check_version'),patch.object(native,'run',side_effect=results) as run:
+            native.process(self.dev,opts,self.targets,verify)
+            self.assertEqual([c.kwargs.get('inventory_limit',c.kwargs.get('train_limit')) for c in run.call_args_list],[100,48,6])
+        self.assertEqual([(r['kind'],r['following'],sum(r['counts'].values())) for r in states],
+                         [('train','store',52),('store','sell',94),('sell','resume',100)])
+        self.assertNotIn('_ember_return',vars(self.dev))
+        failed_dev=self.device()
+        with patch.object(native,'check_version'),patch.object(native,'run',return_value=results[2]):
+            with self.assertRaisesRegex(RuntimeError,'返回'):
+                native.process(failed_dev,self.opts(limit=6),[],Mock(side_effect=RuntimeError('返回')))
+        self.assertNotIn('_ember_return',vars(failed_dev))
+
     def test_handle_dispatches_only_after_checked_quest_and_idle_bbc(self):
         opts=self.opts(mode='both',trainAuthorized=True)
         bundle=dict(quest={},_embers=opts,_training=self.targets)
         with patch.object(bridge,'state',return_value={'device_running':True}) as state, \
                 patch.object(overflow,'dismiss') as dismiss,patch.object(lantern,'to_list'), \
-                patch.object(lantern,'ispage',return_value=True),patch.object(e,'wait',return_value='map'), \
+                patch.object(lantern,'ispage',return_value=True), \
+                patch.object(self.dev,'snap',return_value=(None,'map',None)), \
                 patch.object(navigation,'seek_quest',return_value=(100,100)), \
                 patch.object(navigation,'checked_card') as checked,patch.object(e.time,'sleep'), \
                 patch.object(native,'process') as process,patch.object(e,'branch',side_effect=AssertionError):
@@ -511,6 +727,77 @@ class NativeDelegation(unittest.TestCase):
         self.assertEqual(cmd['permit'],'preview')
         self.assertFalse(self.dev.bbc_active)
 
+    def test_training_uses_bbc_status_only_and_keeps_running_with_unread_levels(self):
+        self.dev.snap.side_effect=AssertionError('强化中不需要手帐单独截图')
+        self.dev.save_training_level=Mock()
+        status=dict(kind='train',state='working',batches=0)
+        self.request.side_effect=[dict(self.compat,emberTrainLimit=1),
+            dict(status,stage='train_find',steps=0),
+            dict(status,stage='train_review',steps=2),
+            dict(status,stage='train_reopen',steps=3),
+            dict(status,stage='train_confirm',steps=4,used=20,trainingUnread=[0]),
+            dict(status,stage='train_next',steps=7,used=40,trainingLevels={'1':42}),
+            dict(status,stage='return',steps=8,state='done',used=40,completed=[],
+                 trainingUnread=[0],trainingLevels={'1':42})]
+        result=native.run(self.dev,'train',[4,5],self.targets,train_limit=100)
+        self.assertEqual(result['used'],40)
+        self.assertEqual(self.commands(),['bond_compat','bond_ember_start']+['bond_ember_status']*5)
+        self.dev.snap.assert_not_called()
+        self.dev.save_training_level.assert_called_once_with(100500,42)
+        self.assertFalse(self.dev.bbc_active)
+
+    def test_optional_training_record_reads_only_the_current_level_without_blocking(self):
+        import base64,threading
+        pixels=base64.b64encode(bytes(52*157)).decode('ascii')
+        received=threading.Event()
+        release=threading.Event()
+        self.dev.save_training_level=Mock()
+        answer=dict(trainingSample=[1,pixels],trainingUnread=[1])
+        def read(image,boxes):
+            self.assertEqual(image.shape,(52,157,3))
+            received.set()
+            self.assertTrue(release.wait(3))
+            return [('103/104',.99)]
+        seen={}
+        with patch('lantern.read',side_effect=read) as ocr,patch('threading.Thread',wraps=threading.Thread) as threads:
+            native._observe_levels(self.dev,self.targets,answer,seen)
+            native._observe_levels(self.dev,self.targets,answer,seen)
+            self.assertTrue(received.wait(3))
+            self.dev.save_training_level.assert_not_called()
+            release.set()
+            for t in threading.enumerate():
+                if t.name=='training-level':t.join(3)
+            ocr.assert_called_once()
+            threads.assert_called_once()
+        self.dev.save_training_level.assert_called_once_with(100500,103)
+        self.dev.snap.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_training_observation_ignores_missing_model_and_out_of_range_levels(self):
+        import base64
+        pixels=base64.b64encode(bytes(52*157)).decode('ascii')
+        self.dev.save_training_level=Mock()
+        for result in ([('20/10',1)],[('0/120',1)],[('103/104',.3)],[('1/999',1)],[],RuntimeError('no model')):
+            with patch('lantern.read',side_effect=[result]):
+                native._observe_partial(self.dev,100100,'甲',pixels)
+        for payload in ('',None,[],len(pixels)*'!',pixels*2):
+            native._observe_partial(self.dev,100100,'甲',payload)
+        self.dev.save_training_level.assert_not_called()
+        self.dev.snap.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_failed_training_still_keeps_the_failure_frame_and_stops_only_its_job(self):
+        self.dev.snap.return_value=(None,'failure-frame','unknown')
+        self.request.side_effect=[self.compat,dict(kind='train',state='working',stage='train_find'),
+                                  dict(kind='train',state='failed',stage='train_selected',detail='stopped'),{}]
+        with patch('diagnostics.ember_failure') as record:
+            with self.assertRaisesRegex(RuntimeError,'stopped'):
+                native.run(self.dev,'train',[4,5],self.targets)
+            record.assert_called_once_with('train','train_selected','failure-frame',self.dev)
+        self.dev.snap.assert_called_once()
+        self.assertEqual(self.commands(),['bond_compat','bond_ember_start','bond_ember_status','bond_ember_stop'])
+        self.assertFalse(self.dev.bbc_active)
+
     def test_lost_start_reply_reconciles_same_token_without_resubmitting(self):
         self.request.side_effect=[self.compat,bridge.ReadInterrupted('中断'),
             dict(kind='store',state='working',stage='filter',steps=3,batches=0),
@@ -520,8 +807,34 @@ class NativeDelegation(unittest.TestCase):
         token=self.request.call_args_list[1].args[1]['token']
         self.assertRegex(token,'^[0-9a-f]{32}$')
         self.assertTrue(all(c.args[1]=={'token':token} for c in self.request.call_args_list[2:]))
-        self.dev.snap.assert_called_once()
+        self.dev.snap.assert_not_called()
         self.assertFalse(self.dev.bbc_active)
+
+    def test_no_parallel_adb_or_replay_during_native_store_and_sale(self):
+        self.dev.snap.side_effect=RuntimeError('ADB unavailable')
+        for kind in ('store','sell'):
+            with self.subTest(kind=kind):
+                self.request.reset_mock()
+                self.request.side_effect=[self.compat,
+                    dict(kind=kind,state='working',stage='filter',steps=3,batches=0),
+                    dict(kind=kind,state='working',stage='return',steps=12,batches=1),
+                    dict(kind=kind,state='done',stage='return',steps=13,batches=1)]
+                self.assertEqual(native.run(self.dev,kind,[5])['batches'],1)
+                self.assertEqual(self.commands(),['bond_compat','bond_ember_start',
+                                                 'bond_ember_status','bond_ember_status'])
+                self.dev.snap.assert_not_called()
+                self.assertFalse(self.dev.bbc_active)
+
+    def test_stalled_store_captures_once_without_resubmitting(self):
+        self.dev.snap.return_value=(None,'storage-page','unknown')
+        self.request.side_effect=[self.compat,dict(kind='store',state='working',stage='filter'),{}]
+        self.clock.monotonic.side_effect=[1,1,200]
+        with patch('diagnostics.ember_failure') as capture:
+            with self.assertRaisesRegex(RuntimeError,'长时间没有进展'):
+                native.run(self.dev,'store',[5])
+            capture.assert_called_once_with('store','filter','storage-page',self.dev)
+        self.dev.snap.assert_called_once()
+        self.assertEqual(self.commands(),['bond_compat','bond_ember_start','bond_ember_stop'])
 
     def test_cancellation_never_starts_or_stops_only_own_job(self):
         self.dev.cancelled.return_value=True
@@ -532,6 +845,7 @@ class NativeDelegation(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'停止'):native.run(self.dev,'sell',[4])
         self.assertEqual(self.commands(),['bond_compat','bond_ember_start','bond_ember_stop'])
         self.assertEqual(self.request.call_args.args[1],dict(token=self.request.call_args_list[1].args[1]['token']))
+        self.dev.snap.assert_not_called()
         self.assertFalse(self.dev.bbc_active)
 
     def test_bad_reply_failure_and_stall_stop_without_retry(self):
@@ -566,7 +880,7 @@ class EmbeddedTrainingBudget(unittest.TestCase):
 
         class ExpBall:
             Tsbzl,Tskipljzl,Tgotoqhcz,Trecommend,Tlzqh,Tqhjd,Tskipczqh,TfeedClose=[object() for _ in range(8)]
-            sbzl,ljzl,help,qhjd2,xzdx=[object() for _ in range(5)]
+            sbzl,ljzl,help,qhjd2,xzdx,feedClose=[object() for _ in range(6)]
 
             def levelupServant(self,test):
                 sid=self.LVtemps[0].variants[0]
@@ -589,6 +903,9 @@ class EmbeddedTrainingBudget(unittest.TestCase):
                     case.confirm_open=True
                     return
                 if point is self.Tqhjd:
+                    if not case.confirm_open:
+                        case.native_retries=getattr(case,'native_retries',0)+1
+                        return
                     case.actions.append((case.sid,case.size))
                     case.confirm_open=False
                     case.levels[case.sid]+=6 if case.size==20 else 1
@@ -616,8 +933,7 @@ class EmbeddedTrainingBudget(unittest.TestCase):
         self.eb.screen=np.zeros((720,1280,3),np.uint8)
         self.scope.update(_bd_train_faces=lambda targets:[[t['id']] for t in targets],
                           _bd_train_checked_slots=lambda a:None if self.cells is None else self.cells[:],
-                          _bd_train_materials=lambda a,refs,stars:[4]*self.size,
-                          _bd_train_receipt=Mock(side_effect=lambda a,b,n,refs:n==self.size))
+                          _bd_train_count=lambda a,refs:self.size)
         self.enterContext(patch.dict('sys.modules',expball=SimpleNamespace(
             ExpBall=ExpBall,Template=object,exist=exist)))
         self.enterContext(patch('time.sleep'))
@@ -653,6 +969,53 @@ class EmbeddedTrainingBudget(unittest.TestCase):
             self.trigger(3)
         self.assertIn('train_trim',self.events)
         self.assertNotIn('train_confirm',self.events)
-        self.scope['_bd_train_receipt'].assert_not_called()
+        self.assertNotIn('_bd_train_receipt',self.scope)
         self.assertEqual(self.actions,[])
+        self.assertFalse(e.completed_targets(self.dev))
+
+    def test_native_recommendation_needs_no_card_or_receipt_templates(self):
+        self.assertEqual(set(self.scope['_bd_train_templates']()),{'trainAdd'})
+        self.assertNotIn('_bd_train_materials',self.scope)
+        self.assertNotIn('_bd_train_receipt',self.scope)
+        self.trigger(20)
+        self.assertEqual(self.actions,[(505100,20)])
+        self.assertIn('train_level_0_66',self.events)
+
+    def test_native_open_retry_and_late_confirmation_each_count_once(self):
+        def delayed(eb,test):
+            self.sid=eb.LVtemps[0].variants[0]
+            eb.touch([10,20],noTransform=True)
+            self.size=20
+            eb.needLVup[0]=60
+            for _ in range(3):
+                eb.touch(eb.Tlzqh)
+                self.confirm_open=False # The animation swallowed the first command.
+                eb.touch(eb.Tlzqh)
+                eb.touch(eb.Tlzqh) # BBC can repeat its own request.
+                eb.touch(eb.Tqhjd)
+                eb.touch(eb.Tqhjd) # No second completed batch for a repeated tap.
+            eb.needLVup[0]=self.levels[self.sid]
+        with patch.object(type(self.eb),'levelupServant',delayed):
+            self.trigger(60)
+        self.assertEqual(self.actions,[(505100,20)]*3)
+        self.assertEqual(self.events.count('train_reopen'),6)
+        self.assertEqual(self.native_retries,3)
+        self.assertEqual([s for s in self.events if s.startswith('train_used_')],
+                         ['train_used_20','train_used_40','train_used_60'])
+        self.assertEqual(self.receipts[0]['used'],60)
+
+    def test_optional_unread_level_after_native_return_does_not_stop_training(self):
+        def missing(eb,test):
+            self.sid=eb.LVtemps[0].variants[0]
+            eb.touch([10,20],noTransform=True)
+            self.size=20
+            eb.needLVup[0]=self.levels[self.sid]
+            eb.touch(eb.Tlzqh)
+            eb.touch(eb.Tqhjd)
+            eb.needLVup[0]=None
+        with patch.object(type(self.eb),'levelupServant',missing):
+            self.trigger(40)
+        self.assertEqual(len(self.actions),2)
+        self.assertIn('train_unread_0',self.events)
+        self.assertIn('train_unread_1',self.events)
         self.assertFalse(e.completed_targets(self.dev))

@@ -39,6 +39,26 @@ class JournalTest(unittest.TestCase):
             self.assertIsNone(z.testzip())
             return {name:z.read(name) for name in z.namelist()}
 
+    def test_recent_bbc_resend_keeps_image_and_omits_popup_body(self):
+        dg.start('auto',self.plan,1,2)
+        old=dg._save_frame(None,'game',self.frame)
+        dg._write('报错',frames=[dict(file=old)])
+        self.frame[100:165,118:236]=202
+        dg.bbc_status('get_popups',dict(popups=[dict(type='showwarning',title='脚本停止',
+                      message='测试私密文本 abc.123 战斗界面')]))
+        latest=dg.incident('续战 · BBC 启动后提前停止',self.frame)
+        dg.finish(False)
+        self.assertTrue(old and latest)
+        self.assertGreater(dg._priorities()[latest],dg._priorities()[old])
+        with patch.object(dg,'_PICTURE_COUNT',1):
+            dg._trim_images()
+        self.assertTrue((dg._dir()/latest).is_file())
+        self.assertFalse((dg._dir()/old).exists())
+        lines=''.join(p.read_text('utf8') for p in dg._dir().glob('events-*.jsonl'))
+        self.assertIn('脚本停止',lines)
+        self.assertNotIn('测试私密文本',lines)
+        self.assertNotIn('abc.123',lines)
+
     def test_automatic_crops_related_to_errors_and_opt_out(self):
         self.assertTrue(self.api('info')['details'])
         for i in range(7):
@@ -209,6 +229,31 @@ class JournalTest(unittest.TestCase):
             dg.recognition(self.frame,'confirm','PNG')
             dg.finish(True)
         self.assertEqual(len(dg._files(dg._PHOTO)),2)
+
+    def test_ai_success_groups_click_and_both_images_even_without_failure(self):
+        dg.start('auto',self.plan,1,6)
+        dg.phase('梦火开放')
+        dg.recognition(self.frame,'detail','PNG')
+        dg.ds_begin('梦火目标恢复','卡面不匹配，85.96%，token=sk-SECRETTEST')
+        dg.incident('恢复前',self.frame)
+        dg.message('DeepSeek 建议定位开放按钮')
+        dg.operation(('shell','input','tap',1140,670),True,.04)
+        dg.recognition(self.frame+70,'prompt','PNG')
+        dg.ds_begin('梦火确认框')
+        dg.phase('编队脚本')
+        dg.finish(False)
+        state=self.api('info')
+        archive=self.archive(attach=True,image=state['image'],revision=state['revision'])
+        report=archive['DeepSeek恢复索引.html'].decode()
+        cases=json.loads(archive['ds-recoveries.json'])
+        self.assertEqual(len(cases),1)
+        self.assertEqual(cases[0]['outcome'],'resolved')
+        self.assertIn('85.96%',cases[0]['reason'])
+        self.assertNotIn('SECRETTEST',report)
+        self.assertIn('cx="1140" cy="670"',report)
+        self.assertGreaterEqual(sum(k.startswith('recovery-') for k in archive),2)
+        self.assertIn('DeepSeek恢复索引.html',archive['故障索引.html'].decode())
+        self.assertNotIn('<img',self.archive()['DeepSeek恢复索引.html'].decode())
 
     def test_recovery_and_failure_zip(self):
         import cv2

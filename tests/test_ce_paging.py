@@ -21,7 +21,7 @@ class Paging(TestCase):
         self.enterContext(patch.object(filters,'button',return_value=True))
         self.enterContext(patch.object(cardlayout,'size',return_value='中'))
         self.enterContext(patch.object(runner,'check_preview'))
-        self.choice=self.enterContext(patch.object(ce,'first_choice',side_effect=lambda raw,n,m:dict(x=165,y=426) if raw==3 else None))
+        self.choice=self.enterContext(patch.object(ce,'first_choice',side_effect=lambda a,n,m:dict(x=165,y=426) if a[500,175,0]==174 else None))
 
     def test_third_row_without_thumb_and_same_thumb(self):
         for thumb in (None,370):
@@ -57,6 +57,7 @@ class Paging(TestCase):
         with self.assertRaisesRegex(RuntimeError,'翻页后未找到'):
             runner.find_card(self.dev,page(1),'','目标')
         self.assertEqual(self.dev.act.call_count,4)
+        self.assertIn('未命中，扫描 5 次',self.dev.log.call_args.args[0])
         self.assertTrue(all(c.kwargs['drag'] for c in self.dev.act.call_args_list))
 
     def test_page_changed(self):

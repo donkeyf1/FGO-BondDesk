@@ -70,8 +70,10 @@ def matches(area, refs, limit=.88):
 
 def bond_page(frame):
     # Used only after the blue battle-result heading has been verified.
-    return frame.shape == (720, 1280, 3) and matches(
-        frame[139:225, 52:225], templates(rv.MAA, 'jbup'), .85)
+    if frame.shape != (720, 1280, 3):return False
+    area=frame[139:225, 52:225]
+    refs=templates(rv.MAA, 'jbup')
+    return matches(area, refs, .85) or any(rv._letter_score(area,t,'gold') for t in refs)
 
 
 def _reward_owner(line,step):

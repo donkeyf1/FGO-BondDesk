@@ -640,9 +640,86 @@ def _bd_ember_prepare(kind,action,expected):
 CommandDispatcher.HANDLERS['bond_ember_prepare']=_bd_ember_prepare
 """
 
-import bbc_embers,bbc_training
+import bbc_embers,bbc_training,bbc_inventory
 PRE_NATIVE_EXTENSION=EXTENSION
-EXTENSION+=bbc_training.EXTENSION+bbc_embers.EXTENSION
+EXTENSION+=bbc_training.EXTENSION+bbc_embers.PRE_QUOTA_EXTENSION
+
+# Keep existing companion fingerprints valid. Add handoffs only to the new
+# companion, never to the installed BBC scripts. The native worker holds
+# _bd_lock for its whole operation, including any waits inside BBC.
+PRE_HANDOFF_EXTENSION=EXTENSION
+EXTENSION+=r'''
+_bd_slot_pulse=(None,0)
+
+def _bd_slot_last(st,started):
+    owner,when=_bd_slot_pulse
+    return max(started,when) if st[1]==owner else started
+
+def _bd_handoff(page):
+    # Called under _bd_lock, before both watchdogs can run again. SS may
+    # be rebuilt by the UI. Renew only the clock on the same page, never
+    # adopt settings here. Checked release still verifies their full content.
+    global _bd_slot_pulse
+    now=_bd_time.monotonic()
+    roster=_bd_roster
+    if roster and roster[0] is page:
+        _bd_slot_pulse=(roster[1],now)
+    if _bd_script and _bd_script['page'] is page:
+        _bd_script['last']=now
+
+def _bd_pulse(token,slots):
+    if not _bd_lock.acquire(False):return dict(success=False,error='busy')
+    try:
+        if slots:
+            if not _bd_roster or token!=_bd_roster[1]:return dict(success=False)
+            page=_bd_roster[0]
+            if page is not get_bb_page():return dict(success=False)
+            _bd_handoff(page)
+        else:
+            if not _bd_script or token!=_bd_script['token']:return dict(success=False)
+            _bd_script['last']=_bd_time.monotonic()
+        return dict(success=True)
+    finally:_bd_lock.release()
+
+# Both native starts run under the worker lock. Even a slow synchronous
+# handoff must count as activity. Never retry the underlying command here.
+_bd_native_start=_bd_original
+def _bd_original():
+    page=_bd_roster[0] if _bd_roster else (_bd_script['page'] if _bd_script else None)
+    try:return _bd_native_start()
+    finally:
+        if page is not None:_bd_handoff(page)
+
+CommandDispatcher.HANDLERS.update(
+    bond_slots_status=lambda:dict(_bd_cap_status(),leasePulse=True),
+    bond_slots_touch=lambda token:_bd_pulse(token,True),
+    bond_script_touch=lambda token:_bd_pulse(token,False))
+'''
+
+def _activity_hooks(source):
+    # The text before PRE_HANDOFF_EXTENSION is also used to identify legacy
+    # copies. Fail the build if any insertion point disappears or is duplicated.
+    for old,new,count in (
+            ('_bd_time.monotonic()-idle>120:', '_bd_time.monotonic()-_bd_slot_last(st,idle)>120:',1),
+            ("_bd_script['patch']=st[0].SS", "_bd_script['patch']=st[0].SS\n        _bd_handoff(st[0])",1),
+            ('    _bd_session=None\n\n', '    _bd_session=None\n    _bd_handoff(page)\n\n',1),
+            ('            _bd_status.update(state=state,detail=detail)\n            _bd_lock.release()',
+             '            _bd_status.update(state=state,detail=detail)\n'
+             '            try:_bd_handoff(page)\n            finally:_bd_lock.release()',1),
+            ('            if owns:page.device.stop()\n        finally:_bd_lock.release()',
+             '            if owns:page.device.stop()\n        finally:\n'
+             '            try:\n                if owns:_bd_handoff(page)\n            finally:_bd_lock.release()',2),
+            ("                        lease=globals().get('_bd_script')\n"
+             "                        if own and lease and lease['page'] is page and page.SS is lease['patch']:\n"
+             "                            lease['last']=_bd_time.monotonic()",
+             "                        if own:_bd_handoff(page)",1)):
+        if source.count(old)!=count:raise ValueError('BBC activity hook missing or duplicated: '+old[:48])
+        source=source.replace(old,new)
+    return source
+
+PRE_QUOTA_EXTENSION=_activity_hooks(EXTENSION)
+EXTENSION=_activity_hooks(EXTENSION.replace(bbc_embers.PRE_QUOTA_EXTENSION,
+                                           bbc_inventory.EXTENSION+bbc_embers.EXTENSION))
 
 def resolve(maa):
     src=maa/'BBchannel/dist/BBchannel64'
@@ -694,7 +771,7 @@ def prepare(maa=None,base=None):
 def compatible(layout,s):
     exe,version,_,_=resolve(layout)
     # The server may come from a newer verified kit used with the same BBC.
-    return (s.get('adapter') in {fingerprint(layout,exe,sha,ext) for sha in SERVERS for ext in (EXTENSION,PRE_NATIVE_EXTENSION,PRE_EMBER_NAV_EXTENSION,PRE_RECOVERY_EXTENSION,PRE_EMBER_EXTENSION,PRE_CAP_EXTENSION,PRE_AP_EXTENSION,TIMED_EXTENSION,TEAM_EXTENSION,LEGACY_EXTENSION)}
+    return (s.get('adapter') in {fingerprint(layout,exe,sha,ext) for sha in SERVERS for ext in (EXTENSION,PRE_QUOTA_EXTENSION,PRE_HANDOFF_EXTENSION,PRE_NATIVE_EXTENSION,PRE_EMBER_NAV_EXTENSION,PRE_RECOVERY_EXTENSION,PRE_EMBER_EXTENSION,PRE_CAP_EXTENSION,PRE_AP_EXTENSION,TIMED_EXTENSION,TEAM_EXTENSION,LEGACY_EXTENSION)}
             and s.get('bbcVersion')==version and all(s.get(k) is True for k in
             ('devicesApi','continueBond','supportApi','settingsApi')))
 
@@ -753,9 +830,9 @@ def launch(*,for_rotation=False):
                 assist=_verify_service(layout,for_rotation and proc is None)
                 connected=True
                 if state.get('device_available') is True:
-                    if assist:bridge.settings()
+                    supply=bridge.settings() if assist else state.get('battle_settings')
                     title=f'BBC {version} 助战版' if assist else '当前 BBC'
-                    return dict(ready=True,started=proc is not None,
+                    return dict(ready=True,started=proc is not None,apple=bridge.apple_hint(supply),
                                 note=title+'已连接，请核对第一标签页的脚本和补给。')
                 last_error=None
             except RuntimeError as e:

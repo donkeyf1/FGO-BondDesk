@@ -209,7 +209,8 @@ class WindowLifetime(unittest.TestCase):
 
     def test_untrusted_requests_cannot_close_or_keep_open(self):
         self.request('window-open', self.first)
-        self.request('window-close', self.first, token='wrong', status=403)
+        for _ in range(12):
+            self.request('window-close', self.first, token='wrong', status=403)
         self.request('window-close', self.first, origin='https://example.invalid', status=403)
         self.request('window-open', self.second, token='wrong', status=403)
         for bad in (None, 'f' * 31, '0' * 33, 'z' * 32):

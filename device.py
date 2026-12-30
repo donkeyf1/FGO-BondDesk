@@ -7,6 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import frameio
+import task_wake
 import diagnostics
 import cardlayout
 import vision
@@ -35,12 +36,22 @@ def anchors():
             result.setdefault(page,[]).append((int(x),int(y),z[key]))
     return result
 
+def _same_title(roi, tpl):
+    """活动主题会替换标题底色。只复核同位置的字形及轮廓，不能放宽操作按钮。"""
+    from theme_match import foreground_match
+    return foreground_match(roi, tpl)
+
 def matches(a, page):
     for x,y,tpl in anchors()[page]:
         if page=='sv' and x==920 and y==105 and filters.button(a,'sv') is True:
             continue
         h,w=tpl.shape[:2]
         roi = cv2.resize(a[y:y+2*h,x:x+2*w], (w,h), interpolation=cv2.INTER_AREA)
+        if (x>=930 and y==5 and page in ('confirm','edit','sv','ce','reward')
+                or (page,x,y)==('arrange',1046,6) or page=='dialog' and y in (96,234)):
+            if not _same_title(roi,tpl):
+                return False
+            continue
         # 「自动编队」可用时按钮亮度约为禁用态的两倍。左侧 12px 属于相邻控件。
         # 只给这一处增加亮态匹配，标题和开始任务仍须通过原校验。
         if page=='confirm' and (x,y,w,h)==(251,655,42,24):
@@ -166,7 +177,7 @@ class Device:
         data=self._quick_read(adb,transport,args)
         if data is not None:return data
         require(not self.cancelled(),'已停止截图。')
-        return frameio.adb_read(adb,transport,*args)
+        return task_wake.adb(args,lambda:frameio.adb_read(adb,transport,*args))
 
     def run(self,*args):
         require(not self.cancelled(),'已中止。若游戏还在编制页，可手动取消。')
@@ -175,12 +186,15 @@ class Device:
             if data is not None:return data
         op=args[:2]==('shell','input')
         if op:
+            task_wake.before_input(self,args)
+            require(not self.cancelled(),'已取消操作。')
             self._batch_ready=None
             started=time.monotonic()
         sent=False
         try:
-            result=subprocess.check_output([str(ADB),'-s',SERIAL,*map(str,args)],timeout=8,
-                    creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),stderr=subprocess.PIPE)
+            result=task_wake.adb(args,lambda:subprocess.check_output(
+                    [str(ADB),'-s',SERIAL,*map(str,args)],timeout=8,
+                    creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),stderr=subprocess.PIPE))
             sent=True
             return result
         except (OSError,subprocess.SubprocessError) as e:
@@ -197,13 +211,16 @@ class Device:
         return cfg
 
     def _frame(self,peek):
-        raw,a=self.capture.get(peek)
+        raw,a=task_wake.frame(lambda:self.capture.get(peek))
         attempts=self.capture.attempts
         mode=attempts[-1].mode
         if len(attempts)>1 and mode not in self._noticed:
             self._noticed.add(mode)
             self.log('截图已恢复。'+'，'.join(t.summary() for t in attempts))
         page=classify(a)
+        if w:=task_wake.current():
+            self._seen_wake=w.generation
+            self._seen_view=a
         diagnostics.recognition(a,page,mode,self)
         return raw,a,page
 
@@ -232,7 +249,8 @@ class Device:
             if tried<3 and time.monotonic()>=deadline:
                 import ds_recovery
                 tried+=1
-                if not ds_recovery.fallback(self,frame[1],'编队页面'):
+                if not ds_recovery.fallback(self,frame[1],'编队页面',ready=lambda fresh:fresh[2] in pages,
+                                            cause='等待编队页面超时，期望 '+','.join(sorted(pages))+'，实际 '+str(frame[2])):
                     raise RuntimeError('未识别预期界面。请核对当前画面、弹窗和 COST。')
                 else:
                     deadline=time.monotonic()+10
@@ -289,7 +307,7 @@ class Device:
             _,a,now=self.peek()
             require(now==page,'等待列表停稳时已切换页面，未点击。')
         import ds_recovery as ds
-        if retry and ds.fallback(self,a,'卡片列表'):
+        if retry and ds.fallback(self,a,'卡片列表',cause=f'卡片列表持续移动，未能获取稳定的 {page} 画面'):
             _,fresh,kind=self.peek()
             require(kind==page,'列表已变化，未复用之前的点击位置。')
             return self.stable_list(original,fresh,page,retry=False)
@@ -468,9 +486,19 @@ class Device:
         return nxt
 
     def find_servant(self,page,sid):
-        hit=locate(page[1],sid)
+        start=time.perf_counter()
+        scanned=None
+        scans=0
+        def search(frame):
+            nonlocal scanned,scans
+            # 从向上翻切换到向下翻时，仍可能是刚扫过的那一帧。任何新帧均重新定位。
+            if frame is scanned:return None
+            scanned=frame
+            scans+=1
+            return locate(frame[1],sid)
+        hit=search(page)
         if hit:
-            self.log('目标从者已在当前页，直接核对卡面。')
+            self.log(f'目标从者已在当前页，位置 {hit}，查找 {time.perf_counter()-start:.2f} 秒。')
             return page,hit
         primary=filters.options(sid,True)[0]
         group=filters.options(sid,False)[0]
@@ -484,9 +512,10 @@ class Device:
                 for turn in range(7):
                     require(page[2]=='sv' and filters.button(page[1],'sv') is True,
                             '从者筛选已失效，已停止翻页。请检查筛选按钮和列表布局。')
-                    hit=locate(page[1],sid)
+                    hit=search(page)
                     if hit:
-                        self.log(f'筛选后找到目标，从者列表共滑动 {pages} 次。')
+                        self.log(f'筛选后找到目标，位置 {hit}，本轮滑动 {pages} 次，'
+                                 f'累计扫描 {scans} 帧，查找 {time.perf_counter()-start:.2f} 秒。')
                         return page,hit
                     thumb=scroll_thumb(page[1])
                     if not thumb or (direction<0 and thumb[0]<=20) or (direction>0 and thumb[1]>=520):break
@@ -501,5 +530,6 @@ class Device:
                         self.log(f'从者列表已停止移动，滑块 {after}，停止该方向翻页。')
                         break
                 if not scroll_thumb(page[1]):break
-            self.log(f'筛选列表未找到目标，滑动 {pages} 次，末次滑块 {scroll_thumb(page[1])}。')
+            self.log(f'筛选列表未找到目标，滑动 {pages} 次，末次滑块 {scroll_thumb(page[1])}，'
+                     f'累计扫描 {scans} 帧，查找 {time.perf_counter()-start:.2f} 秒。')
         raise RuntimeError(f'筛选后未找到从者 {sid}，请检查是否持有、识别图库及本关编成限制。')

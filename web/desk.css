@@ -56,6 +56,12 @@ button.desk-link:hover,button#sample:hover {text-decoration:underline}
 .desk-setting p{margin:2px 0 0;font-size:12px;max-width:268px}
 #settings-device{max-width:168px}
 .desk-safety{padding:12px;background:#eef7f4;border-radius:10px;color:var(--accent-dark);font-size:14px}
+.ds-recovery-options{display:grid;gap:8px;min-width:0;margin:12px 0;padding:10px 12px;border:1px solid #b8d9d0;border-radius:9px;background:#fafdfc}
+.ds-recovery-options legend{padding:0 5px;font-weight:700}
+.ds-recovery-options .check{align-items:flex-start;white-space:normal;line-height:1.5}
+.ds-recovery-options .check input{flex-shrink:0;margin-top:3px}
+.ds-recovery-options #ds-timeout{display:inline-block;width:5.2em;padding:4px 7px;margin:0 3px}
+.ds-recovery-options label:has(input:disabled){color:#546e72}
 .desk-foot{text-align:center;padding-top:12px;font-size:12px}
 #desk-files{display:grid;gap:8px;max-height:45vh;overflow:auto;margin:12px 0 16px}
 #desk-files button{display:flex;align-items:center;justify-content:space-between;text-align:left}

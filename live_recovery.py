@@ -59,7 +59,7 @@ def _mark(frame, action, log, show):
 
 
 def _interruption(a, log):
-    # 拦在 detect_frame 的未知退出弹窗 OCR 分支之前，不启动任何外部程序。
+    # 测试器仅使用模板和文字轮廓，不启动外部 OCR 程序。
     templates = rv._templates(rv.MAA)
     small = cv2.cvtColor(cv2.resize(a, (640, 360), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
     def score(key):
@@ -68,9 +68,11 @@ def _interruption(a, log):
     def fmt(value):
         return f'{value:.1%}' if value else '未命中'
     log(f'弹窗核对 · 退出按钮 {fmt(end)}，支援失效文字 {fmt(lost)}，网络重试 {fmt(retry)}。')
-    if end and lost:
-        return rv._reply('support_lost', '该支援角色不存在，需重新选择助战', min(end,lost))
     if end:
+        fallback=lost or rv.lost_strokes(a,templates['lost'])
+        if fallback:
+            if not lost:log('已通过失效提示的四段文字轮廓和退出按钮复核。')
+            return rv.exit_dialog(a,end,fallback)
         return rv._reply('disconnect', '普通退出弹窗，未同时找到支援失效文字，保留原画面。', end)
     if retry:
         return rv._reply('disconnect', '网络重试按钮，需核对服务器或网络。', retry)
@@ -373,26 +375,30 @@ def _ai_step(dev,frame,req,log,show,authorize):
     name=(getattr(req,'quest','') or '').strip()
     require(len(name)<=100 and not re.search(r'[\x00-\x1f]|sk-|https?://|bearer\s|api.?key',name,re.I),
             '请只填写完整关卡名称，不能填写密钥或链接。')
-    authorize('将本次预览中经过遮挡或裁切的国服截图和所填关卡名发送给 DeepSeek 判断一次，'
+    scope='完整国服游戏截图' if ds.full_game_frame(ds.settings()) else '遮挡后的国服游戏截图'
+    authorize('将本次预览的'+scope+'和所填关卡名发送给 DeepSeek 判断一次，'
               '可能仍包含游戏信息，并会使用 API 额度。请核对截图后再同意。实际点击前另行确认。')
     dev.confirmed=False
     require(ds.enabled() and not dev.cancelled(),'已取消调用。')
     target=questguard.card_name(name)
     point=questguard.named(questguard.scan(frame[1],target),target) if target else None
     # 确认框等待期间用户可能手动启动 BBC。两个图片请求共用此检查。
-    require(getattr(dev,'bbc_active',False) is not True,'BBC 正在执行，未发送游戏画面。')
-    dev.guard()
+    def check_idle():
+        require(not dev.cancelled() and ds.enabled(),'已取消调用。')
+        require(getattr(dev,'bbc_active',False) is not True,'BBC 正在执行，未发送游戏画面。')
+        dev.guard()
+    check_idle()
     if point:
         x,y=point
         log('本机已读到唯一的「'+target+'」，仅送出目标卡片核对。')
-        confirmed=ds.confirm_card(frame[1][y-70:y+67,x-307:x+295])
+        confirmed=ds.confirm_card(frame[1][y-70:y+67,x-307:x+295],before_send=check_idle)
         require(questguard.card_name(confirmed)==target,'DeepSeek 未能复核目标关卡，未点击。')
         log('DeepSeek 已核对完整关卡名和难度。')
         return _single(dev,frame,lambda f:_named_action(f,name),log,show,authorize,ai=True)
     stage='支援失效回关' if name and nav.last_quest(frame[1],{}) else '结算回关'
     log('DeepSeek · 正在请求一次画面判断，等待本机复核。')
     try:
-        answer=ds.decide(frame[1],name,stage)
+        answer=ds.decide(frame[1],name,stage,before_send=check_idle)
     except Exception:
         raise RuntimeError('DeepSeek 请求失败，请核对连接、密钥以及模型的图片支持。未点击。') from None
     require(not dev.cancelled() and ds.enabled(),'AI 判断已取消。')

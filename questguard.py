@@ -193,10 +193,18 @@ def scan(a,target):
 
 def _standard_cards(a,rows,target,read):
     boxes=[(1040,0,1275,66)]
+    # 活动前缀让整行改成小字并延伸到推荐等级左边。仍完整保留活动名、职阶和难度。
+    event_daily='每日替换' in target and '搜集种火<' in target
     for x,y in rows:
-        boxes.extend([(x+155,y+14,x+466,y+44),(x+152,y+12,x+474,y+42),
+        if event_daily:
+            first,second=(x+152,y+13,x+480,y+44),(x+155,y+15,x+478,y+44)
+            difficulty=(x+445,y+14,x+482,y+45)
+        else:
+            first,second=(x+155,y+14,x+466,y+44),(x+152,y+12,x+474,y+42)
+            difficulty=(x+410,y+8,x+468,y+45)
+        boxes.extend([first,second,
                       (x+150,y+11,x+395,y+43),(x+155,y+84,x+228,y+119),
-                      (x+150,y+80,x+244,y+120),(x+410,y+8,x+468,y+45)])
+                      (x+150,y+80,x+244,y+120),difficulty])
     values=read(a,boxes)
     if len(values)!=len(boxes):return ()
     daily=values[0][0].strip()=='每日任务' and values[0][1]>=.88
@@ -209,7 +217,7 @@ def _standard_cards(a,rows,target,read):
         # 第三组小框只用来补强短标题，不能把被截断的长关名当命中。
         if not title or names[1][0]!=title or min(one[1],two[1])<.50:continue
         strong=max(q for text,q in names if text==title)>=.84
-        if title.startswith('搜集种火<'):
+        if '搜集种火<' in title:
             strong=strong and level[1]>=.88 and level[0].strip()==title[-2:]
         cost=any(q>=.80 and re.fullmatch(r'AP\s*[1-9]\d?',t.strip()) for t,q in (ap,wide))
         cards.append((title,x+307,y+70,bool(cost and strong)))

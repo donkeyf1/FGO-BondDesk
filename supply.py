@@ -37,6 +37,28 @@ def empty(a):
     texts=read(a,boxes)
     return {name for name,count in zip(texts[::2],texts[1::2]) if re.fullmatch('0个持有',count)}
 
+def record_delta(rec, previous, snapshot, stamp):
+    """只记新增补给。新抓包可能产生于两次结算之间，已观察和推算分开保留。"""
+    delta = {}
+    for field in ('fruit', 'observed'):
+        before = previous.get(field, {} if previous.get('estimated') else previous.get('fruit', {}))
+        changed = {kind: count - before.get(kind, 0)
+                   for kind, count in snapshot.get(field, {}).items()
+                   if count > before.get(kind, 0)}
+        if changed:
+            delta[field] = changed
+    for field in ('stones', 'unknown'):
+        count = snapshot.get(field, 0) - previous.get(field, 0)
+        if count > 0:
+            delta[field] = count
+    # BBC 段内的推算只知道在哪一局结算时记账。跨抓包回放需知道上一局是否已在抓包之后。
+    if 'settledAt' in snapshot and any(
+            n > delta.get('observed', {}).get(k, 0) for k, n in delta.get('fruit', {}).items()):
+        delta['estimatedAfter'] = previous.get('settledAt', 0)
+    if delta:
+        rec.setdefault('supplyEvents', []).append([stamp, delta])
+
+
 class Meter:
     def __init__(self,opt,ack,cost):
         require(not opt or (type(ack)==int and ack==opt['limit']),'本次碎石尚未二次确认。')
@@ -54,8 +76,13 @@ class Meter:
         self.save=None
         self.covered=False
         self.changed=False
+        self.progressed=False
+        self.settled_at=None
+        self.claimed_run=None
+        self.post_battle=False
+        self.manual_start=False
 
-    def start_estimate(self,maximum,start,*,previous=None,save=None):
+    def start_estimate(self,maximum,start,*,previous=None,save=None,explicit=False,first=None,post_battle=False):
         self.previous=previous if isinstance(previous,dict) else {}
         self.save=save
         # 前次中断的补给没有确认结果，不移交授权，也不将其算作已用道具。
@@ -63,25 +90,65 @@ class Meter:
         if not (self.cost and type(maximum)==int and 1<=maximum<=999 and
                 type(start)==int and 0<=start<=9999):return
         self.maximum=maximum
+        prior=self.previous
+        self.claimed_run=prior.get('claimedRun')
+        hint=prior.get('resumeAp')
+        if (not explicit and first and isinstance(hint,dict) and hint.get('run')==first
+                and hint.get('maximum')==maximum and type(hint.get('start'))==int and 0<=hint['start']<=9999):
+            start=hint['start']
+            explicit=True
+        self.manual_start=explicit
+        self.post_battle=post_battle and explicit
         self.start=self.balance=start
         # 续跑保留上次剩余 AP。玩家重新输入的当前 AP 优先，不估算离线期间的回复。
-        prior=self.previous
-        if (prior.get('maximum')==maximum and start in (0,prior.get('start'))
+        if (not explicit and prior.get('maximum')==maximum and start in (0,prior.get('start'))
                 and type(prior.get('balance'))==int and prior['balance']>=0):
             self.balance=prior['balance']
         self.began=time.monotonic()
         self.minutes_ap=0
         self.estimate=dict.fromkeys(self.fruit,0)
 
+    def remember_start(self,first):
+        # 仅本方案同一局恢复时复用，不能提前把手填 AP 记成已补给或已结算。
+        if self.save and self.manual_start and not self.progressed and not self.pending and not self.post_battle:
+            self.save(dict(self.previous,resumeAp=dict(run=first,maximum=self.maximum,start=self.start)))
+
+    def claim(self,number,kind):
+        if self.claimed_run==number:return
+        self.claimed_run=number
+        if not self.post_battle:
+            self.settled(kind)
+            return
+        # 玩家在补记入口重新填写的是战后余额。只确认进度，不再扣本局 AP 或推算苹果。
+        self.progressed=True
+        self.settled_at=int(time.time())
+        self.covered=False
+        self._changed()
+
     def _value(self,kind):
         return dict(gold=self.maximum,silver=(self.maximum+1)//2,blue=40,copper=10)[kind]
 
+    def _natural(self):
+        return max(self.minutes_ap,int((time.monotonic()-self.began)//300))
+
+    def _approximate_refill(self,kind):
+        # 确认过实际使用的果实，只有数量读不到。按当局 AP 缺口估，不会据此点补给。
+        # 自然恢复在 settled 入账一次。这里先借用同一时钟计算缺口。
+        natural=self._natural()-self.minutes_ap
+        value=self._value(kind)
+        missing=self.cost-self.balance-natural
+        count=max(1,(missing+value-1)//value)
+        self.estimate[kind]+=count
+        self.balance+=count*value
+
     def settled(self,kind):
+        self.progressed=True
+        self.settled_at=int(time.time())
         if self.estimate is None:
             self.covered=False
             self._changed()
             return
-        natural=int((time.monotonic()-self.began)//300)
+        natural=self._natural()
         self.balance+=natural-self.minutes_ap-self.cost
         self.minutes_ap=natural
         if self.balance<0 and self.strategy!='direct' and kind in self.estimate and not self.covered:
@@ -107,6 +174,9 @@ class Meter:
                   pending=self.pending[0] if self.pending else '',covered=self.covered)
         if self.estimate is not None:
             data.update(maximum=self.maximum,start=self.start,balance=self.balance)
+        settled_at=self.settled_at or old.get('settledAt')
+        if settled_at is not None:data['settledAt']=settled_at
+        if self.claimed_run is not None:data['claimedRun']=self.claimed_run
         return data
 
     def _changed(self):
@@ -120,7 +190,7 @@ class Meter:
 
     def stats(self):
         combined={k:self.fruit[k]+n for k,n in self.estimate.items()} if self.estimate is not None else None
-        return dict(limit=self.limit,stones=self.used,fruit=self.fruit.copy(),estimate=combined,unknown=self.unknown,
+        return dict(limit=self.limit,stones=self.used,fruit=self.fruit.copy(),estimate=combined,unknown=self.unknown,progressed=self.progressed,
                     pending=self.pending[0] if self.pending else '')
 
     def map(self,a):
@@ -148,7 +218,8 @@ class Meter:
         import apguard
         n=0
         try:
-            name,qty,after=read(a,[[476,193,805,234],[410,350,865,414],[701,385,876,436]])
+            # 720p 滑块页在数量下方紧接着显示当前行动力，两行合读会丢掉数量。
+            name,qty,after=read(a,[[476,193,805,234],[470,351,808,389],[701,385,876,436]])
             if not kind:kind=next((k for k,v in apguard.FRUIT.items() if v in name),None)
             m=re.search(r'消耗(?:数)?[：:]?(\d{1,2})个',qty if amount else name)
             if m:n=int(m[1])
@@ -167,9 +238,12 @@ class Meter:
         elif k in self.fruit and n:
             self.fruit[k]+=n
             if self.estimate is not None:self.balance+=n*self._value(k)
+        elif k in self.fruit and self.estimate is not None:
+            self._approximate_refill(k)
         else:self.unknown+=1
-        # 当局已有补给记录，即使是备用果实或数量不清，也不要再按首选苹果补一遍估值。
+        # 覆盖到当局结算，不能把实际使用的备用苹果再按首选苹果算一遍。
         self.covered=True
+        self.progressed=True
         self.pending=None
         self._changed()
 

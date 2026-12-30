@@ -45,6 +45,21 @@ class PortraitGuard(TestCase):
             with self.assertRaisesRegex(RuntimeError,'卡面'):lantern.inspect(self.a,self.f)
             read.assert_not_called()
 
+    def test_in_between_scales_and_feature_relocation(self):
+        import cv2
+        chip=cv2.GaussianBlur(self.chip,(5,5),1.1)
+        with patch.object(lantern,'face_templates',return_value=[chip]):
+            for w in (82,104,118,147):
+                frame=self.a.copy()
+                frame[135:598,26:367]=0
+                h=round(w*67/81)
+                frame[237:237+h,116:116+w]=cv2.resize(chip,(w,h))
+                area=frame[135:598,26:367]
+                self.assertGreaterEqual(lantern.portrait_match(frame,501900),.89)
+                self.assertGreaterEqual(lantern._feature_portrait(area,[chip]),.89)
+                self.assertLess(lantern._feature_portrait(area,[self.rng.integers(0,255,chip.shape,dtype=np.uint8)]),.89)
+        self.assertLess(lantern._refine_portrait(area,chip,108,169,225),.89)
+
     def test_missing_assets(self):
         with patch.object(lantern,'face_templates',return_value=[]),self.assertRaisesRegex(RuntimeError,'缺少'):
             lantern.inspect(self.a,self.f)
@@ -205,6 +220,81 @@ class SuccessReceipt(TestCase):
             with self.assertRaises(RuntimeError):lantern.finish_spend(self.dev,self.feed,self.profile,'plan')
         self.dev.run.assert_not_called()
         self.dev.snap.assert_not_called()
+
+    def test_portrait_retry_same_person_no_duplicate_confirmation(self):
+        self.dev.snap.side_effect=[(None,a,None) for a in
+            [self.detail,self.detail,*self.frames,self.success,self.menu]]
+        with patch.object(lantern,'choose',return_value=self.detail) as choose, \
+                patch.object(lantern,'portrait_match',side_effect=[.85,.85,.94]), \
+                patch.object(lantern,'return_to_picker',return_value=True) as back, \
+                patch.object(ds,'fallback') as ai:
+            lantern.spend(self.dev,self.feed,self.profile,'plan')
+        self.assertEqual(choose.call_count,2)
+        back.assert_called_once()
+        ai.assert_not_called()
+        self.assertEqual(self.state(),'done')
+        self.assertEqual(self.taps().count((841,590)),1)
+
+    def test_bad_match_ai_cannot_commit_and_received_target_context(self):
+        self.dev.snap.return_value=(None,self.detail,None)
+        self.enabled.return_value=True
+        with patch.object(lantern,'choose',return_value=self.detail), \
+                patch.object(lantern,'portrait_match',return_value=.85), \
+                patch.object(lantern,'return_to_picker',return_value=True) as back, \
+                patch.object(ds,'incident'),patch.object(ds,'secret',return_value='test'), \
+                patch.object(ds,'settings',return_value={}), \
+                patch.object(ds,'request',return_value=dict(action='recheck',reason='ready',
+                             before='11/11',after='11/12',x=841,y=590)) as api:
+            with self.assertRaises(lantern.PortraitMismatch):
+                lantern.spend(self.dev,self.feed,self.profile,'plan')
+        back.assert_called_once()
+        api.assert_called_once()
+        text=api.call_args.args[1][0]['text']
+        for field in ('测试','11/11','11/12','85.00%','89%'):self.assertIn(field,text)
+        self.assertNotIn(self.profile,text)
+        self.assertTrue(any('目标详情可重读' in str(m) for m in self.dev.log.call_args_list))
+        self.assertFalse(self.state())
+        self.dev.run.assert_not_called()
+
+    def test_translucent_question_uses_glyphs_but_still_requires_two_buttons(self):
+        a=self.popup.copy()
+        x,y,t=lantern.CONTROLS['question']
+        h,w=t.shape[:2]
+        roi=a[y:y+h,x:x+w]
+        roi[t.max(axis=2)<100]=[78,55,36]
+        with patch.object(lantern,'grade',side_effect=lambda im,k:.83 if k=='question' else 1.):
+            self.assertTrue(lantern.ispage(a,'question'))
+            roi[:]=33
+            self.assertFalse(lantern.ispage(a,'question'))
+        for key in ('cancel','decide'):
+            b=self.popup.copy()
+            x,y,t=lantern.CONTROLS[key]
+            b[y:y+t.shape[0],x:x+t.shape[1]]=0
+            with self.assertRaises(RuntimeError):lantern.popup(self.detail,b)
+
+    def test_guided_resume_uses_fresh_screens_and_records_once(self):
+        self.enabled.return_value=True
+        self.dev.snap.side_effect=[(None,a,None) for a in [*self.frames,self.success,self.menu]]
+        points=[dict(action='open_limit',x=1140,y=670),dict(action='confirm_limit',x=832,y=584)]
+        with patch.object(lantern,'choose',return_value=self.detail),patch.object(ds,'advise',side_effect=points) as ask:
+            lantern.spend(self.dev,self.feed,self.profile,'plan',recover_portrait=True)
+        self.assertIs(ask.call_args_list[0].args[1],self.detail)
+        self.assertIs(ask.call_args_list[1].args[1],self.popup)
+        self.assertEqual(self.state(),'done')
+        self.assertEqual(self.taps(),[(1140,670),(832,584),(639,661)])
+
+    def test_guided_wrong_step_or_off_button_does_not_commit(self):
+        self.enabled.return_value=True
+        self.dev.snap.side_effect=[(None,a,None) for a in self.frames]
+        for bad in [dict(action='confirm_limit',x=840,y=590),dict(action='open_limit',x=11,y=20)]:
+            with patch.object(ds,'advise',return_value=bad),self.assertRaises(RuntimeError):
+                lantern.spend_selected(self.dev,self.feed,self.profile,'plan',self.detail,guided=True)
+        self.assertFalse(self.taps())
+        with patch.object(ds,'advise',side_effect=[dict(action='open_limit',x=1141,y=670),
+                dict(action='confirm_limit',x=440,y=590)]),self.assertRaises(RuntimeError):
+            lantern.spend_selected(self.dev,self.feed,self.profile,'plan',self.detail,guided=True)
+        self.assertEqual(self.taps(),[(1141,670)])
+        self.assertFalse(self.state())
 
     def test_ds_recheck_resumes_verified_target(self):
         self.enabled.return_value=True

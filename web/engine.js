@@ -113,7 +113,11 @@ function createBondEngine() {
     const quartz=asCount(g.stone)??sum;
     const lanterns=items.get(1000)??null;
     if(!level&&!max&&quartz==null&&lanterns==null&&apples.every(n=>n==null))return null;
-    return {level,max,quartz,free:sum===quartz?free:null,paid:sum===quartz?paid:null,apples,lanterns};
+    const state={level,max,quartz,free:sum===quartz?free:null,paid:sum===quartz?paid:null,apples,lanterns};
+    const at=g.actRecoverAt;
+    if((typeof at==='string'&&/^\d{10}$/.test(at)||Number.isSafeInteger(at))&&+at>1400000000&&+at<4102444800)
+      state.actRecoverAt=+at;
+    return state;
   }
 
   function readCaptureText(text, catalog, metadata) {

@@ -49,7 +49,7 @@ class BatchEquipment(TestCase):
             self.assertIs(r.change_card(self.dev,EDIT,A,X,Y,IDS,set()),EDIT)
         self.roster.assert_not_called()
         self.card.assert_not_called()
-        lookup.assert_called_once_with(b'',Y,'available')
+        lookup.assert_called_once_with(self.page[1],Y,'available')
         preview.assert_not_called()
         after.assert_not_called()
         self.assertEqual(self.dev.act.call_args_list[1].kwargs['card'],(Y,'available'))
@@ -156,6 +156,26 @@ class BatchEquipment(TestCase):
         self.assertNotIn(1,self.dev.fitted_grand)
         self.assertEqual([c.args[1] for c in self.dev.act.call_args_list],
                          [(134,475),(390,306),(890,306),(158,430),(439,563),(87,40),(839,561)])
+
+    def test_unread_grand_uses_same_occupied_hit_and_still_checks_parties(self):
+        self.grand_setup(crowns=(1,2,3))
+        self.slots[0]['ce']=''
+        hit=dict(self.hit,equipped=True,available=False,score=.964)
+        popup=(*self.reward[:2],'transfer')
+        self.dev.act.side_effect=[self.reward,popup,self.reward,self.dialog]
+        with patch.object(r.filters,'equips',return_value=self.reward), \
+             patch.object(r.ce,'find_ce',return_value=[hit]) as scan, \
+             patch.object(r.components,'has_ocr',return_value=True),patch.object(r,'_names'), \
+             patch.object(r.transfer,'parties',return_value=('乙','甲')), \
+             patch.object(r.transfer,'matches',return_value=True) as match:
+            self.pair.side_effect=[dict(ce='',grand=Y)]
+            _,actual,changed=r._fit_columns(self.dev,self.dialog,1,IDS,self.slots,{},dict(ce='',grand=''),[2])
+        self.assertTrue(changed)
+        self.assertEqual(actual,dict(ce='',grand=Y))
+        scan.assert_called_once_with(self.reward[1],Y)
+        match.assert_called_once_with(popup[1],(('乙',),'甲'),self.dev.log)
+        self.assertEqual(self.dev.act.call_args_list[1].kwargs['card'],(Y,'transfer'))
+        self.assertIn('匹配分 0.964',str(self.dev.log.call_args_list))
 
     def test_support_crown_alone_does_not_open_any_panel(self):
         self.grand_setup(crowns=(3,))

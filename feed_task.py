@@ -70,7 +70,14 @@ def _extra_batch(run, at, feed, column, history):
             run.meter.settled(run.dev.refill_apple)
         run.log(f'第 {at} 局后补刷第 {ordinal} 局已结算，{evidence}。')
 
-    return sortie.Batch(team, count, order, record, detector, flags, extra=True)
+    batch = sortie.Batch(team, count, order, record, detector, flags, extra=True)
+    if callable(run.bundle.get('_update_scores')):
+        def update_scores(won, rows):
+            ordinal = before + won
+            if len(history) == ordinal and run.bundle['_update_scores'](at, rows, ordinal, sid):
+                history[-1]['rows'] = rows
+        batch.update_scores = update_scores
+    return batch
 
 
 def extra_battle(run: Run, at: int, feed: dict) -> bool:
@@ -96,6 +103,8 @@ def extra_battle(run: Run, at: int, feed: dict) -> bool:
         navigation.back_to_team(dev, run.quest, step, run.cfg, verified_list=True)
 
     report = sortie.launch(run, _extra_batch(run, at, feed, column, history))
+    if run.bundle.get('_pause_control'):
+        run.bundle['_pause_control'].boundary()
     run.refresh()
     require(not run.cancelled(), '已暂停。')
     run.checkpoint('feeds', '正在复核补刷后的羁绊等级。', True)
@@ -117,6 +126,8 @@ def feed_at(run: Run, at: int, initial: bool, verified=False) -> Result:
     events = [f for f in run.bundle['feeds'] if f['afterRun'] == at]
     if not events:
         return SKIP
+    if run.bundle.get('_pause_control'):
+        run.bundle['_pause_control'].boundary()
     if not run.lanterns:
         return manual(run, feed_message(run.bundle, at))
     widget_events.phase('lantern')

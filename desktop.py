@@ -19,6 +19,7 @@ WINDOW_TTL=180
 TYPES={'.png':'image/png','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8',
        '.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.txt':'text/plain; charset=utf-8'}
 STATIC=set('index.html custom-teams.js custom-teams.css items/bond-back.png items/filter-all.svg app.js app-update.js catalog.js engine.js data-update.js quest-index.js quest-classes.js quests.js portrait-data.js style.css actions.js rotation.css app.svg desk.css bootstrap.js diagnostics.js advanced.js advanced.css bond-ce-names.js rewards.css shelf.js shelf.css shelf-data.js embers.js embers.css'.split())
+STATIC.add('run-report.js')
 class Gateway(BaseHTTPRequestHandler):
     def log_message(self,*a):pass
     def setup(self):
@@ -47,16 +48,32 @@ class Gateway(BaseHTTPRequestHandler):
         p=cfg.WEB/name
         if not p.is_file() or not p.resolve().is_relative_to(cfg.WEB.resolve()):return self.reply(404)
         self.reply(200,p.read_bytes(),TYPES[p.suffix],p.suffix=='.png')
+    def reject_post(self,status,payload):
+        # Windows 关闭仍有未读请求体的连接可能截断 403/410。先发拒绝响应，
+        # 再丢弃小窗口消息，不解析内容，不进行鉴权以外的任何业务处理。
+        self.close_connection=True
+        self.reply(status,payload)
+        lengths=self.headers.get_all('Content-Length',[])
+        if ('Transfer-Encoding' in self.headers or len(lengths)!=1
+                or not re.fullmatch('[0-9]{1,4}',lengths[0])):return
+        length=int(lengths[0])
+        if not 0<length<=4096:return
+        try:
+            self.connection.settimeout(.15)
+            self.rfile.read(length)
+        except OSError:
+            pass
+
     def do_POST(self):
         host='http://'+self.server.host
         key=self.headers.get('X-Plan-Key','').encode()
         if (self.allowed() and self.path==PATH and self.headers.get('Origin')==host and
             self.server.previous and secrets.compare_digest(key,self.server.previous)):
-            return self.reply(410,{'closed':True})
+            return self.reject_post(410,{'closed':True})
         if (not self.allowed() or self.path!=PATH or self.headers.get('Origin')!=host or
             self.headers.get_content_type()!='application/json' or self.headers.get('Transfer-Encoding') or
             not secrets.compare_digest(self.headers.get('X-Plan-Key','').encode(),self.server.token.encode())):
-            return self.reply(403,{'error':'请重新打开羁绊手帐。'})
+            return self.reject_post(403,{'error':'请重新打开羁绊手帐。'})
         op=None
         try:
             length=int(self.headers['Content-Length'])
@@ -247,6 +264,10 @@ def selfcheck():
     assert all((cfg.WEB/f).is_file() for f in STATIC)
     import widget_window, widget_render
     assert all(widget_render.render({'phase':name}).mode=='RGBA' for name in widget_render._STATES)
+    assert re.fullmatch('[0-9a-f]{12}',cfg.BUILD)
+    assert widget_render.render_details(dict(phase='running',planned=80,completed=78,total=100,
+        skipped=4,extra=2,running=True,module='战斗与结算',sessionRuns=5,recovered=1,
+        sinceMove=10,roundSeconds=30,average=108,eta=2130)).height > 250
     assert len(cevision._gallery(cfg.WEB,119))>1 and {'confirm','edit','sv','ce','reward','dialog','arrange'}<=device.anchors().keys()
     # 安装包也要验证无截图时的恢复路径，使用合成像素，不执行 adb。
     import frameio,struct
@@ -268,6 +289,7 @@ def selfcheck():
     assert emulators.serial('localhost:7555')=='127.0.0.1:7555' and components.TAG and bbc_assist.CURRENT
     page=(cfg.WEB/'index.html').read_text('utf-8')
     assert 'export-check' in page and cfg.VERSION in page and 'id="paper-source"' in page
+    assert all(f'id="{name}"' in page for name in ('rot-timing','rot-watch-warning','desk-build'))
     assert 'window-close' in (cfg.WEB/'bootstrap.js').read_text('utf8')
     # 直接从已打包模块验证调度、站位推算和结算，无需运行任何设备。
     import formation, runstate, settlement, watch
@@ -289,6 +311,8 @@ def selfcheck():
             conn=http.client.HTTPConnection(ADDR,app.server_port,timeout=12)
             conn.request('GET','/')
             assert b'actions.js' in conn.getresponse().read()
+            conn.request('GET','/run-report.js')
+            assert b'BDReport' in conn.getresponse().read()
             for token,expected in [('bad',403),(app.token,200)]:
                 conn.request('POST',PATH,'{"op":"state"}',{'Origin':'http://'+app.host,'Content-Type':'application/json','X-Plan-Key':token})
                 r=conn.getresponse()

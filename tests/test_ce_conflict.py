@@ -25,6 +25,68 @@ def gallery(image):
     return generate
 
 
+class ListArtTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(ce,'_list_art',(None,None)))
+        samples=np.random.default_rng(13).integers(5,230,(2,119,119,3),dtype=np.uint8)
+        self.gallery=[('甲','1',samples[0]),('乙','2',samples[1])]
+        self.load=self.enterContext(patch.object(ce,'_gallery',return_value=self.gallery))
+        self.matches=self.enterContext(patch.object(ce,'_identify',wraps=ce._identify))
+        self.frame=np.zeros((720,1280,3),dtype=np.uint8)
+        for x in ce._COLS:
+            self.frame[381:500,x:x+119]=samples[0]
+            self.frame[502:509,x+10:x+40]=(15,180,212)
+
+    def test_only_exact_strip_reused_and_occupancy_and_mlb_always_fresh(self):
+        with patch.object(ce,'_diamonds',return_value=4) as stars:
+            hits=ce._scan_rows(self.frame,[381])
+            self.assertEqual(len(hits),8)
+            self.assertEqual(self.matches.call_count,1)
+            self.assertTrue(all(h['available'] and h['mlb'] for h in hits))
+            hits[0]['name']='改动的结果'
+            stars.return_value=3
+            a=self.frame.copy()
+            x=ce._COLS[0]
+            a[429:459,x+16:x+57]=255
+            a[502:509,x+10:x+40]=0
+            updated=ce._scan_rows(a,[381])
+            self.assertEqual(self.matches.call_count,1)
+            self.assertEqual(updated[0]['name'],'甲')
+            self.assertTrue(updated[0]['equipped'])
+            self.assertFalse(updated[0]['available'])
+            self.assertIsNone(updated[0]['mlb'])
+            self.assertTrue(updated[1]['available'])
+            self.assertEqual(stars.call_count,16)
+            a[404,x+4,0]^=1
+            ce._scan_rows(a,[381])
+            self.assertEqual(self.matches.call_count,2)
+
+    def test_gallery_reloaded_and_target_filter_only_skips_unneeded_badges(self):
+        x=ce._COLS[1]
+        self.frame[381:500,x:x+119]=self.gallery[1][2]
+        with patch.object(ce,'_diamonds',return_value=4) as stars:
+            target=ce._scan_rows(self.frame,[381],wanted='乙')
+            stars.assert_called_once()
+            full=ce._scan_rows(self.frame,[381])
+            self.assertEqual(target,[h for h in full if h['name']=='乙'])
+            self.assertEqual(self.matches.call_count,2)
+            self.load.return_value=[('丙','3',self.gallery[0][2]),self.gallery[1]]
+            self.assertEqual(ce._scan_rows(self.frame,[381])[0]['name'],'丙')
+            self.assertEqual(self.matches.call_count,4)
+
+    def test_transfer_is_unique_and_only_if_no_available_copy(self):
+        available=dict(x=100,y=400,available=True,equipped=False,current=False,mlb=True)
+        occupied=dict(available,x=200,available=False,equipped=True)
+        with patch.object(ce,'find_ce') as scan:
+            for hits,expected in [([occupied,available],available),([occupied],occupied),
+                                  ([occupied,occupied],None),([dict(occupied,current=True)],None),
+                                  ([dict(occupied,mlb=None)],None),([],None)]:
+                scan.reset_mock()
+                scan.return_value=hits
+                self.assertEqual(ce.first_choice(None,'甲','available_or_transfer'),expected)
+                scan.assert_called_once()
+
+
 class BannerCacheTests(unittest.TestCase):
     def setUp(self):
         isolated=patch.object(ce,'_banner_hits',OrderedDict())

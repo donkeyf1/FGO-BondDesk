@@ -21,6 +21,19 @@ class SharedSettings(TestCase):
         self.secret = 'fake-test-value-019'
         self.protect = self.enterContext(patch.object(ai.ds,'protect',side_effect=lambda value,*args:value[::-1]))
 
+    def test_screen_consent_defaults_and_persistence(self):
+        self.assertFalse(ai._call('ds-status',screen_flags=True)[0]['maskGame'])
+        self.assertIsNone(ai._call('ds-save',self.secret,True,mask_game=False)[0])
+        self.assertFalse(self.file.exists())
+        flags,_=ai._call('ds-save',self.secret,True,mask_game=False,confirmed=True,screen_flags=True)
+        self.assertTrue(flags['screenNotice'])
+        self.assertTrue(ai.ds.full_game_frame(ai.ds.settings()))
+        ai._call('ds-save',enabled=True,mask_game=True)
+        self.assertFalse(ai.ds.full_game_frame(ai.ds.settings()))
+        self.assertIsNone(ai._call('ds-save',enabled=True,mask_game=False)[0])
+        self.assertFalse(ai.ds.full_game_frame(ai.ds.settings()))
+        self.request.assert_not_called()
+
     def test_masked_status_does_not_decrypt_key(self):
         flags,_ = ai._call('ds-save', self.secret, enabled=True)
         self.assertEqual(flags,dict(enabled=True,saved=True,env=False))

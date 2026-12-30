@@ -40,7 +40,7 @@ class RunDisplayTests(TestCase):
         self.assertFalse(state['visible'])
         self.assertTrue(state['running'])
         self.assertEqual(state['elapsedMs'], 91000)
-        self.assertEqual(json.loads(self.display.path.read_text()), dict(visible=False, topmost=True))
+        self.assertEqual(json.loads(self.display.path.read_text()), dict(visible=False, topmost=True, characters=True))
         other = RunDisplay(self.root, factory=self.factory)
         other.restore()
         self.assertTrue(other.state()['topmost'])
@@ -52,6 +52,33 @@ class RunDisplayTests(TestCase):
         self.assertFalse(self.jobs.stop.is_set())
         with self.assertRaises(ValueError):
             self.jobs.api(dict(op='widget-settings', visible='false', topmost=True))
+
+    def test_character_settings_survive_old_clients_menu_and_restart(self):
+        self.display.path.write_text('{"visible": true, "topmost": true}')
+        self.display.restore()
+        self.assertTrue(self.display.snapshot()['characters'])
+        self.start()
+        self.jobs.busy = True
+        self.now += 21
+        prefs = dict(op='widget-settings', visible=True, topmost=True, characters=False)
+        state = self.jobs.api(prefs)
+        self.assertFalse(state['characters'])
+        self.assertEqual(self.display.snapshot()['elapsed'], 21)
+        self.assertTrue(state['running'])
+        self.assertTrue(state['topmost'])
+        self.display._menu('unpin', {})
+        self.display._closed()
+        self.assertEqual(json.loads(self.display.path.read_text()),
+                         dict(visible=False, topmost=False, characters=False))
+        other = RunDisplay(self.root, factory=self.factory)
+        other.restore()
+        self.assertFalse(other.snapshot()['characters'])
+        self.assertFalse(self.jobs.api(dict(op='widget-settings',visible=True,topmost=False))['characters'])
+        for invalid in (None, 'false', 0, 1):
+            with self.assertRaises(ValueError):
+                self.jobs.api(dict(prefs, characters=invalid))
+        self.assertFalse(self.jobs.api(dict(op='widget-settings'))['characters'])
+        self.assertTrue(self.jobs.api(dict(prefs, characters=True))['characters'])
 
     def test_shared_clock_survives_scopes_and_freezes_on_finish(self):
         for pause, error, final in [(True, True, 'paused'), (False, True, 'error'), (False, False, 'done')]:
@@ -91,6 +118,35 @@ class RunDisplayTests(TestCase):
         self.display.finish(False, True, '礼装识别失败')
         self.assertEqual(self.display.snapshot()['phase'], 'error')
         self.assertEqual(self.display.snapshot()['quartz'], 62)
+
+    def test_hover_totals_follow_confirmed_rewards_and_reset_with_job(self):
+        details = dict(cardsTarget=0, quartzTarget=60, lanterns=0, lanternsTarget=1)
+        seed = dict(completed=2, cards=0, quartz=30, **details)
+        self.display.begin('first', self.key, 20, {'intervals': [[1, 2]]}, 3, 10, seed)
+        def values():
+            snapshot = self.display.snapshot()
+            return {k: snapshot[k] for k in details}
+        self.assertEqual(values(), details)
+        update = dict(seed, op='widget-rewards', job='first', key=self.key, lanterns=1)
+        for change in [dict(job='old'), dict(key='other'), dict(completed=1),
+                       dict(cardsTarget=True), dict(quartzTarget=-1), dict(lanternsTarget='1'),
+                       dict(lanterns=10**12 + 1)]:
+            self.assertFalse(self.jobs.api(dict(update, **change))['accepted'])
+            self.assertEqual(values(), details)
+        self.assertTrue(self.jobs.api(update)['accepted'])
+        self.assertEqual(self.display.snapshot()['phase'], 'running')
+        self.assertEqual(values(), dict(details, lanterns=1))
+        legacy = {k: v for k, v in update.items() if k not in details}
+        self.assertTrue(self.jobs.api(legacy)['accepted'])
+        self.display.finish(True, False, '暂停')
+        self.assertEqual(values(), dict(details, lanterns=1))
+        self.display.begin('second', self.key, 20, {'intervals': [[1, 2]]}, 3, 10, None)
+        self.assertFalse(self.jobs.api(update)['accepted'])
+        self.assertEqual(values(), dict.fromkeys(details))
+        custom = dict(update, job='second', cardsTarget=None, quartzTarget=None,
+                      lanterns=0, lanternsTarget=None)
+        self.assertTrue(self.jobs.api(custom)['accepted'])
+        self.assertEqual(values(), dict(dict.fromkeys(details), lanterns=0))
 
     def test_background_watch_wakes_at_settlement_or_stop(self):
         self.start()

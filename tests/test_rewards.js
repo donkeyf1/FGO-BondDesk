@@ -86,12 +86,15 @@ test('panel rerenders on completed runs and confirmed feeds, not unchanged polli
   const v={rec};
   const snapshots={history:{intervals:[[1,8]],modified:6},receipts:[]};
   draw(v,snapshots);
+  assert.deepEqual(v.widgetSeed,{completed:8,cards:1,quartz:33,lanterns:0,
+    quartzTarget:63,cardsTarget:1,lanternsTarget:1});
   assert.match(String(panel),/从者1/);
   assert.match(String(panel),/羁绊礼装已获得 \d+\/\d+ 张.*梦火已消耗 0\/1 个/);
   const first=panel.children;
   draw(v,structuredClone(snapshots));
   assert.equal(first,panel.children);
   draw(v,{...snapshots,receipts:[receipt]});
+  assert.equal(v.widgetSeed.lanterns,1);
   assert.match(String(panel),/梦火已消耗 1\/1 个/);
   draw(v,{history:{intervals:[[1,10]],modified:7},receipts:[receipt]});
   assert.match(String(panel),/本方案羁绊收益.*\+63圣晶石全方案预计获得 63 个/);
@@ -99,22 +102,287 @@ test('panel rerenders on completed runs and confirmed feeds, not unchanged polli
   draw(v,b);assert.match(String(panel),/2 \/ 5圣晶石.*× 7/);
   draw(v,{...b,supply:{...b.supply,estimate:{gold:12},unknown:67}});
   assert.match(String(panel),/苹果预计消耗.*× 12/);
-  assert.doesNotMatch(String(panel),/67 次未识别/);
+  assert.match(String(panel),/67 次补给未计入/);
+  assert.match(String(panel),/数量缺失时按 AP 缺口估算/);
   draw(v,{...b,supply:{...b.supply,stones:3}});assert.match(String(panel),/3 \/ 5圣晶石/);
 });
 
+test('右键继续会唤起结果页并重新读取进度，仅进入原有确认流程',async()=>{
+  for(const mode of ['same','restore','otherWindow','done','changed','dialog','wrongPlan']){
+    const w={job:'current',key:'demo',canResume:true,first:11,last:30,resumeRequest:'one'};
+    const s={widget:w,job:w.job,active:w.key,saved:{next:13}};
+    const view={key:w.key,rec:{plan:{runs:300}}}, calls=[];
+    const fields={'rot-first':{},'rot-last':{},'rot-box':{scrollIntoView(){}},
+      'planner-screen':{hidden:false},'rot-run':{disabled:false}};
+    const page={title:'原页面',querySelector:()=>mode==='dialog'};
+    const args={job:s,processing:false,worker:null,scriptBusy:true,scriptsReady:Promise.resolve(),
+      view:mode==='restore'?null:view,last:mode==='wrongPlan'?null:{key:w.key},
+      restore(){calls.push('restore');},newId:()=> 'marker',window:{focus(){}},document:page,
+      call:async(op,payload)=>{
+        calls.push(op);
+        if(op==='widget-claim'){
+          assert.equal(page.title,'羁绊手帐 · 继续周回 onemarker');
+          return {accepted:mode!=='otherWindow'};
+        }
+        assert.equal(op,'state');
+        return {...s,known:true,job:mode==='changed'?'new':s.job,saved:{next:mode==='done'?31:14}};
+      },visiblePlan:()=>view.rec.plan,accountOk:()=>true,showPlannerTab:()=>calls.push('show'),
+      refreshRange(){},ui:id=>fields[id],report(){},applyState(){},proceed:async m=>calls.push(m)};
+    if(mode==='wrongPlan')args.view=null;
+    const resume=new Function(...Object.keys(args),'initial',
+      'const open=restore;restore=()=>{open();view=initial;};'+
+      part('async function resumeFromWidget(','function pushWidgetRewards(')+'return resumeFromWidget;')(
+        ...Object.values(args),view);
+    await resume(s);
+    assert.equal(page.title,'原页面');
+    if(mode==='same'||mode==='restore'){
+      assert.deepEqual(calls.filter(x=>x!=='restore'),['widget-claim','show','state','auto']);
+      assert.equal(fields['rot-first'].value,14);
+      assert.equal(fields['rot-last'].value,30);
+    }else assert.equal(calls.includes('auto'),false);
+  }
+});
+
+test('小窗与收益页同源，独立更新梦火，区分零目标和未设目标',()=>{
+  const sent=[];
+  const push=new Function('call','let widgetRewardTick="";'+
+    part('function widgetEarnings(','function drawRewards(')+
+    part('function pushWidgetRewards(','function connectData(')+'return pushWidgetRewards;')(
+      async (op,data)=>{sent.push({op,data});return {accepted:true};});
+  const s={widget:{job:'live',key:rec.key}};
+  const history={intervals:[[1,8]]};
+  const before=earned(history), after=earned(history,[receipt,receipt]);
+  push(rec,{...s,known:false},before);
+  push(rec,{widget:{job:'live',key:'another'}},before);
+  push(rec,s,before);
+  push(rec,s,before);
+  push(rec,s,after);
+  assert.equal(sent.length,2);
+  assert.equal(sent[0].data.lanterns,0);
+  assert.deepEqual(sent[1],{op:'widget-rewards',data:{job:'live',key:rec.key,
+    completed:8,cards:1,quartz:33,lanterns:1,quartzTarget:63,cardsTarget:1,lanternsTarget:1}});
+  const empty={...rec,plan:{...plan,quartz:0,steps:[{...stage,milestones:[]}],feeds:[]}};
+  const current=earned(history,[],empty);
+  push(empty,s,current);
+  push({...empty,plan:{...empty.plan,customTeams:{}}},s,current);
+  assert.equal(sent.length,4);
+  for(const k of ['quartzTarget','cardsTarget','lanternsTarget']){
+    assert.equal(sent[2].data[k],0);
+    assert.equal(sent[3].data[k],null);
+  }
+  assert.equal(sent[3].data.quartz,current.quartz);
+  assert.equal(sent[3].data.cards,current.ten.length);
+});
+
 function projectionUI(account,initialPaper=null){
- const source=[code,part('function applyVerified(','function signature('),
+ const source=[code,part('function replayPlan(','async function archive('),part('function applyVerified(','function signature('),
    part('let stockKey=','function stockLabel('),part('function recentEnough(','async function confirmImport('),
    part('const snapshots=new WeakMap();','function stageNow(')].join('\n');
  const api=Function('account','paper','personInfo','engine','fmt','fmtTime','view','updateAccount','renderAccount','text','show',
-   source+';return {syncProgress,currentStock,snapshotNewer,recentEnough,applyVerified}');
+   source+';return {syncProgress,currentStock,snapshotNewer,recentEnough,applyVerified,carryForward,replayPlan,remainingAp}');
  return api(account,initialPaper,new Map(base.map(p=>[p.id,lookup(p.id)])),engine,String,String,null,()=>{},()=>{},()=>{},()=>{});
 }
+test('满仓强化独立更新从者等级，缺失或回退的读数不覆盖，不计入局数或羁绊',()=>{
+ const a=fixture(), r={...rec,stamp:100,config:{quest:{ap:20}}};
+ const p=a.servants[0], q=a.servants[1], {rank,points}=p;
+ p.trainingCard={level:52,limit:2,grails:0};
+ q.trainingCard={level:61,limit:2,grails:0};
+ const api=projectionUI(a);
+ function receive(level,stamp=150){
+   const history={intervals:[],modified:0,trainingModified:stamp,trainingLevels:{[p.id]:{level,stamp}}};
+   api.syncProgress(r,{history,receipts:[]});
+ }
+ receive(58); receive(58); receive(45); receive(999); receive(62,100);
+ assert.equal(p.trainingCard.level,58);
+ assert.equal(p.trainingCard.limit,2);
+ assert.equal(q.trainingCard.level,61);
+ assert.equal(p.rank,rank);assert.equal(p.points,points);
+ assert.equal(a.rotation.changes[r.key].runs,0);
+ receive(59,155);assert.equal(p.trainingCard.level,59);
+ assert.equal(a.rotation.estimateAt,155);
+});
 function fixture(){
  return {servants:structuredClone(base),rotation:{profile:'B',stamp:100,updated:0,estimate:false,
   resources:{quartz:50,free:10,paid:40,apples:[5,0,12,10],lanterns:4}}};
 }
+test('新抓包只沿用其后 BBC 返回的升级，缺少等级不重算局数、AP 或羁绊',async()=>{
+ const a=fixture(),api=projectionUI(a),r={...rec,stamp:100,config:{quest:{ap:20}}};
+ const prior={profile:'B',stamp:100,estimateAt:180,changes:{[r.key]:{until:180}}};
+ a.rotation.stamp=150;
+ const rows=a.servants.slice(0,3);
+ for(const p of rows)p.trainingCard={level:52,limit:2,grails:0};
+ const bonds=rows.map(p=>[p.rank,p.points]);
+ const history={intervals:[],modified:0,trainingModified:180,trainingLevels:{
+   [rows[0].id]:{stamp:149,level:59},
+   [rows[1].id]:{stamp:150,level:60},
+   [rows[2].id]:{stamp:180,level:61}
+ }};
+ await api.carryForward(a,prior,[],r,async()=>({rec:r,history}));
+ assert.deepEqual(rows.map(p=>p.trainingCard.level),[52,52,61]);
+ assert.deepEqual(rows.map(p=>[p.rank,p.points]),bonds);
+ assert.equal(a.rotation.estimateAt,180);
+ const delta=a.rotation.changes[r.key];
+ assert.equal(delta.runs,0);
+ assert.equal(delta.ap,0);
+ assert.deepEqual(delta.apples,[0,0,0,0]);
+ const saved=structuredClone(a);
+ api.syncProgress(r,{history,receipts:[]});
+ assert.deepEqual(a,saved);
+});
+test('周回中间获得新抓包，只保留之后的羁绊、礼装、梦火与补给，旧方案轮询不再重复入账',async()=>{
+ const a=fixture(),api=projectionUI(a);
+ const r={...rec,stamp:100,config:{quest:{ap:40}}};
+ const prior={profile:'B',stamp:100,estimateAt:190,changes:{A:{until:190}}};
+ const fresh=a.rotation;fresh.stamp=150;
+ fresh.resources.apples[0]=4;
+ for(const p of a.servants.slice(0,3))p.points+=10;
+ const events=[{...receipt,stamp:165},{...receipt,stamp:165},{...receipt,stamp:130,id:3,level:12}];
+ const history={intervals:[[1,2],[9,10]],modified:190,cuts:[{after:2,end:8,targets:[[1,10]]}],
+   settledAt:{1:120,2:160,9:180,10:190},supplyModified:177,
+   supply:{fruit:{gold:1,copper:4},observed:{gold:1},stones:1,balance:37,maximum:150},
+   supplyEvents:[[110,{fruit:{gold:1},observed:{gold:1}}],[175,{fruit:{copper:4}}],[177,{stones:1}]]};
+ await api.carryForward(a,prior,events,r,async()=>({rec:r,history}));
+ api.applyVerified(events);
+ const stock=api.currentStock(fresh);
+ assert.equal(stock.used.runs,3);
+ assert.equal(stock.used.ap,120);
+ assert.equal(a.servants[1].points,600);
+ assert.equal(a.servants[0].rank,11);
+ assert.equal(stock.used.cards,1);
+ assert.equal(stock.used.earned,63);
+ assert.equal(stock.quartz,112);
+ assert.deepEqual(stock.apples,[4,0,12,6]);
+ assert.equal(stock.lanterns,3);
+ assert.equal(api.remainingAp(fresh,150),37);
+ assert.equal(fresh.captureNotice,undefined);
+ const saved=structuredClone(a);
+ api.syncProgress(r,{history,receipts:events});
+ await api.carryForward(a,fresh,events,r,async()=>assert.fail('同一抓包不应重复计算'));
+ assert.deepEqual(a,saved);
+});
+test('跨重登首局不重复扣估算苹果，保留羁绊、实测补给与后续各局的估算',async()=>{
+ for(const legacy of [false,true]){
+  const a=fixture(),api=projectionUI(a),r={...rec,stamp:100,config:{quest:{ap:40}}};
+  const prev={profile:'B',stamp:100,changes:{A:{until:220}}};
+  a.rotation.stamp=150;
+  a.rotation.resources.apples[0]=4; // BBC 已在抓包前消耗一金，直到 180 秒结算时才推算出这笔消耗。
+  const history={intervals:[[1,2]],modified:220,settledAt:{1:180,2:220},
+    supply:{fruit:{gold:1,blue:1,copper:4},observed:{blue:1},maximum:150,balance:110},
+    supplyEvents:[[180,{fruit:{gold:1},...(!legacy&&{estimatedAfter:0})}],
+      [190,{fruit:{blue:1},observed:{blue:1}}],
+      [220,{fruit:{copper:4},...(!legacy&&{estimatedAfter:180})}]]};
+  await api.carryForward(a,prev,[],r,async()=>({rec:r,history}));
+  const stock=api.currentStock(a.rotation);
+  assert.deepEqual(stock.apples,[4,0,11,6]);
+  assert.equal(stock.used.runs,2);
+  assert.equal(a.servants[1].points,580);
+  assert.match(a.rotation.captureNotice,/跨抓包.*苹果.*当前 AP/);
+  assert.equal(api.remainingAp(a.rotation,150),null);
+ }
+});
+test('补刷先写结算再写补给时，仍以上一局判断是否跨抓包，保留同次实测数量',async()=>{
+ const a=fixture(),api=projectionUI(a),r={...rec,stamp:100};
+ const prev={profile:'B',stamp:100,changes:{A:{until:181}}};
+ a.rotation.stamp=150;
+ const history={intervals:[[8,8]],modified:180,settledAt:{8:120},extras:{8:[{stamp:180}]},
+   supply:{fruit:{copper:8},observed:{copper:4},maximum:150,balance:0},
+   supplyEvents:[[181,{fruit:{copper:8},observed:{copper:4},estimatedAfter:120}]]};
+ await api.carryForward(a,prev,[],r,async()=>({rec:r,history}));
+ const stock=api.currentStock(a.rotation);
+ assert.deepEqual(stock.apples,[5,0,12,6]);
+ assert.equal(stock.used.runs,1);
+ assert.match(a.rotation.captureNotice,/跨抓包/);
+});
+test('抓包之后已确认另一方案结算，后续方案首局估算仍有效',async()=>{
+ const a=fixture(),api=projectionUI(a);
+ const prev={profile:'B',stamp:100,changes:{A:{until:170},B:{until:220}}};
+ a.rotation.stamp=150;
+ const first={...rec,stamp:100},second={...first,key:'B'};
+ const records={
+   A:{rec:first,history:{intervals:[[1,1]],modified:170,settledAt:{1:170}}},
+   B:{rec:second,history:{intervals:[[1,1]],modified:220,settledAt:{1:220},
+     supply:{fruit:{gold:1},maximum:150,balance:110},
+     supplyEvents:[[220,{fruit:{gold:1},estimatedAfter:0}]]}}
+ };
+ await api.carryForward(a,prev,[],second,async key=>records[key]);
+ assert.equal(api.currentStock(a.rotation).apples[0],4);
+ assert.equal(api.remainingAp(a.rotation,150),110);
+ assert.equal(a.rotation.captureNotice,undefined);
+});
+test('真实导入入口用新抓包作底档，后台未注册方案也能衔接，同一份抓包不重复导入',async()=>{
+ const a=fixture(),latest={...rec,stamp:100,config:{quest:{ap:40}}};
+ Object.assign(a.rotation,{estimate:true,estimateAt:180,updated:180,changes:{A:{until:180}}});
+ let queries=0;
+ const history={intervals:[[1,2]],settledAt:{1:125,2:180},modified:180,
+   supplyEvents:[[120,{fruit:{gold:1}}]],supply:{fruit:{gold:1},maximum:150,balance:70}};
+ const args={account:a,last:latest,accountDemo:false,job:{},worker:null,processing:false,choosing:false,
+   folderSource:null,sourceQuery:null,personInfo:new Map(base.map(p=>[p.id,lookup(p.id)])),engine,
+   paper:null,sourceName:String,estimateTime:m=>m.estimateAt,paperMsg(){},updateAccount(){},renderAccount(){},banner(){},
+   acceptAccount:parsed=>Object.assign(a,parsed),call:async(op,{key})=>{
+     queries++;assert.equal(key,latest.key);assert.equal(op,'state');return {history,known:false};
+   }};
+ const fn=new Function(...Object.keys(args),[code,part('function applyVerified(','function signature('),
+   part('function writeProjection(','function syncProgress('),part('function recentEnough(','async function importLocal('),
+   'return confirmImport;'].join('\n'))(...Object.values(args));
+ const snap={stamp:150,profile:'B',verified:[],stock:{apples:[4,0,12,10],lanterns:4,quartz:52}};
+ const parsed=fixture();
+ parsed.servants[1].points=581;
+ assert.equal(await fn(parsed,snap,'watch'),true);
+ assert.equal(a.rotation.stamp,150);
+ assert.equal(a.rotation.apBalance.balance,70);
+ assert.equal(a.servants[1].points,591);
+ assert.equal(a.rotation.changes.A.runs,1);
+ assert.equal(projectionUI(a).currentStock(a.rotation).apples[0],4);
+ assert.equal(await fn(fixture(),snap,'watch'),false);
+ assert.equal(queries,1);
+});
+test('跨多方案依次衔接，仅有补刷时不重算上一个阶段，也不使用茶壶',async()=>{
+ const a=fixture(),api=projectionUI(a);
+ const prior={profile:'B',stamp:100,changes:{A:{until:155},C:{until:180}}};
+ a.rotation.stamp=150;
+ const first=api.replayPlan({...rec,stamp:100,plan:{steps:[{...stage,tea:true}]}});
+ const second=api.replayPlan({...rec,key:'C',stamp:100,customRates:[[[2,20]]],plan:{steps:[stage]}});
+ const records={
+   A:{rec:first,history:{modified:155,intervals:[[8,8]],settledAt:{8:120},extras:{8:[{stamp:140},{stamp:155}]}}},
+   C:{rec:second,history:{modified:180,intervals:[[1,1]],settledAt:{1:180},supply:{maximum:150,balance:70}}}
+ };
+ await api.carryForward(a,prior,[],second,async key=>records[key]);
+ const stock=api.currentStock(a.rotation);
+ assert.equal(stock.used.runs,2);assert.equal(stock.used.tea,0);
+ assert.equal(a.servants[1].points,590);assert.equal(a.rotation.fromKey,'C');
+ assert.equal(api.remainingAp(a.rotation,150),70);
+ assert.equal(api.remainingAp(a.rotation,152),null);
+});
+test('时间缺失或同秒保留抓包值并标记，跨账号和较新抓包不复用旧消耗',async()=>{
+ const a=fixture(),api=projectionUI(a),r={...rec,stamp:100};
+ const prev={stamp:100,profile:'B',changes:{A:{until:170}}};
+ const history={intervals:[[1,3]],modified:170,settledAt:{2:150,3:170},
+   supply:{fruit:{gold:3},maximum:150,balance:100}};
+ a.rotation.stamp=150;
+ await api.carryForward(a,prev,[],r,async()=>({rec:r,history}));
+ assert.match(a.rotation.captureNotice,/同秒或缺少时间/);
+ assert.equal(a.servants[1].points,570);
+ assert.equal(api.remainingAp(a.rotation,150),null);
+ assert.equal(api.currentStock(a.rotation).apples[0],5);
+ const b=fixture();b.rotation.stamp=200;
+ await api.carryForward(b,prev,[],r,async()=>({rec:r,history}));
+ assert.equal(b.rotation.estimate,false);
+ b.rotation.profile='X';
+ await api.carryForward(b,prev,[],r,async()=>assert.fail('不跨账号读取记录'));
+});
+test('同账号切换方案仅继承 AP 余量，不重复扣苹果，未确认补给不视作可用 AP',()=>{
+ const a=fixture(),api=projectionUI(a),r={...rec,stamp:100};
+ api.syncProgress(r,{history:{intervals:[[1,1]],modified:110,supply:{fruit:{gold:1},balance:110,maximum:150}}});
+ assert.equal(api.remainingAp(a.rotation,150),110);
+ const second={...r,key:'new',base:structuredClone(a.servants),baseline:a.rotation.updated};
+ const history={intervals:[[1,1]],modified:130,supply:{fruit:{gold:0},maximum:150,balance:70}};
+ api.syncProgress(second,{history});
+ assert.equal(api.remainingAp(a.rotation,150),70);
+ assert.equal(api.currentStock(a.rotation).apples[0],4);
+ history.supply.pending='silver';
+ api.syncProgress(second,{history});
+ assert.equal(api.remainingAp(a.rotation,150),null);
+});
 test('同一抓包多方案重算 · 实读、茶壶、升绊、补给和刷新均只算一次',()=>{
  const a=fixture(),api=projectionUI(a);
  const r={...rec,stamp:100,baseline:0,config:{quest:{ap:40},multiplier:2}};
@@ -213,4 +481,48 @@ test('重启未注册方案时保留已完成的梦火和后续几局收益',()=
    assert.equal(api.currentStock(a.rotation).used.earned,63);
    assert.equal(api.currentStock(a.rotation).lanterns,3);
  }
+});
+
+test('同一秒逐列补录、冲突撤回和升绊校准只替换同一局',()=>{
+ const a=fixture(),api=projectionUI(a);
+ const r={...rec,stamp:100,baseline:0,customRates:[[[2,20],[3,8],[1,65]]],
+   plan:{customTeams:{},steps:[{...stage,rotationRaw:undefined}],feeds:[]},config:{quest:{ap:40}}};
+ const h={intervals:[[1,1]],modified:115,supply:{fruit:{gold:1}},scores:{},scoreRevision:0};
+ const apply=()=>{
+   api.syncProgress(r,{history:h,receipts:[]});
+   assert.equal(a.rotation.changes.A.runs,1);
+   assert.equal(a.rotation.changes.A.ap,40);
+   assert.equal(api.currentStock(a.rotation).apples[0],4);
+ };
+ apply();
+ assert.equal(a.servants[0].rank,10);
+ h.scores[1]=[null,null,null,[12,28],null]; h.scoreRevision++; apply();
+ assert.equal(a.servants[0].points,972);
+ assert.equal(a.servants[0].rank,9);
+ assert.deepEqual(a.rotation.changes.A.cards,[]);
+ assert.equal(a.servants[1].points,580);
+ h.scores[1][1]=[8,32]; h.scoreRevision++; apply();
+ assert.equal(a.servants[1].points,568);
+ h.scores[1][1]=null; h.scoreRevision++; apply();
+ assert.equal(a.servants[1].points,580);
+ h.levels={1:[[3,12]]}; apply(); apply();
+ assert.equal(a.servants[2].points,1200);
+ assert.equal(a.servants[2].rank,12);
+ assert.equal(a.rotation.changes.A.levels,1);
+});
+
+test('补刷也能迟到实读，之后新抓包阻止旧局回写',()=>{
+ const a=fixture(),api=projectionUI(a),r={...rec,stamp:100,baseline:0};
+ const h={intervals:[[8,8]],modified:120,extras:{8:[{id:2,stamp:120,rows:null}]}};
+ api.syncProgress(r,{history:h});
+ assert.equal(a.servants[1].points,580);
+ h.extras[8][0].rows=[null,[6,24],null,null,null];h.scoreRevision=1;
+ api.syncProgress(r,{history:h});
+ assert.equal(a.servants[1].points,576);
+ assert.equal(a.rotation.changes.A.runs,2);
+ const fresh=fixture();fresh.rotation.stamp=130;fresh.servants[1].points=588;
+ Object.assign(a,fresh);
+ h.scoreRevision=2;api.syncProgress(r,{history:h});
+ assert.equal(a.servants[1].points,588);
+ assert.equal(a.rotation.changes,undefined);
 });

@@ -2,6 +2,7 @@
 import json, os, threading, sys, re
 from pathlib import Path
 import components, emulators as em
+import build_identity
 installer=components.Installer()
 
 ROOT=Path(__file__).resolve().parent
@@ -9,7 +10,8 @@ WEB=ROOT/'web'
 USER=Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'AppData/Local')))/'BondDesk'
 STATE=USER/'records'
 SETTINGS=USER/'preferences.json'
-VERSION='1.1.1-beta'
+VERSION='1.1.2'
+BUILD=build_identity.current(ROOT)
 mutex=threading.Lock()
 def load():
     if SETTINGS.exists():
@@ -44,7 +46,7 @@ def status(scan=False):
         try:match=discover()
         except Exception:match=dict(serial='',note='请检查模拟器是否运行。')
     m=layout()
-    info=dict(version=VERSION,device=match,ocr=False,comm='',bbcVersion='',bbcError='',
+    info=dict(version=VERSION,build=BUILD,device=match,ocr=False,comm='',bbcVersion='',bbcError='',
               installer=installer.state,archive=components.ZIP_NAME)
     items={}
     for k in ('folder','adb','bbc','maa'):

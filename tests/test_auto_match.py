@@ -40,6 +40,109 @@ class Multi(TestCase):
         self.assertEqual(scriptbank.matching_starts(doc,[fixture.stage(1,[None,2,3,4,5,6])],{}),[])
 
 
+class Preflight(TestCase):
+    """临时目录和模拟 BBC，整个预检禁止改设备、存档或脚本。"""
+    def setUp(self):
+        self.lab=fixture.Switch()
+        self.addCleanup(self.lab.doCleanups)
+        self.lab.setUp()
+
+    def save(self,name,main,**settings):
+        path=self.lab.path.with_name(name)
+        path.write_text(json.dumps(dict(fixture.strategy(main),**settings)),'utf8')
+        return name
+
+    def single(self,**kw):
+        result=fixture.bundle()
+        result['csv']=result['csv'].replace('编队 2','编队 1')
+        with patch.object(fixture,'bundle',return_value=result):
+            return self.lab.prep(scripts=[],autoFormations=[1],first=2,last=2,**kw)
+
+    def test_single_valid_tab_precedes_saved_json_and_explicit_choice(self):
+        self.lab.live=fixture.strategy(7)
+        self.save('同队.json',7)
+        b,_=self.single()
+        self.assertEqual(b['_bindings'],{})
+        self.assertFalse(self.lab.actions)
+
+    def test_single_fallback_preview_and_pinned_digest(self):
+        b,reply=self.single(mode='check')
+        self.assertEqual(b['_bindings'][2][1],self.lab.path.name)
+        self.assertTrue(reply['bindings'][0]['auto'])
+        self.assertFalse(self.lab.leases)
+        self.assertFalse(self.lab.actions)
+        self.save(self.lab.path.name,7)
+        with self.assertRaisesRegex(RuntimeError,'已修改'):
+            runner.validate_range(b,self.lab.live,2,2)
+
+    def test_missing_slot_one_and_support_second(self):
+        # 用户案例中的第一主力不在本次方案里，不能把助战或第三位占位误作主力。
+        self.lab.path.unlink()
+        self.lab.live.update(assistIdx=1,servant_0_name='角色20',round1_turn0_np=[1])
+        with self.assertRaisesRegex(RuntimeError,'第 1 位固定从者「角色20」.*该位计划为「角色7」'):
+            self.single()
+        self.save('新主力.json',2,assistIdx=1,servant_0_name='角色7',servant_2_name='角色22',round1_turn0_np=[1])
+        b,answer=self.single()
+        self.assertEqual(b['_bindings'][2][1],'新主力.json')
+        self.assertEqual(answer['supportSlot'],2)
+        self.assertEqual(answer['locked'],[1,2])
+        self.assertFalse(self.lab.leases)
+
+    def test_multiteam_autorun_reorders_only_when_allowed_and_returns_to_first(self):
+        self.save('第一队.json',2)
+        b,_=self.lab.prep(scripts=[],autoFormations=[1,2])
+        self.assertEqual([b['_bindings'][n][1] for n in (1,2,3)],['第一队.json','另一队.json','第一队.json'])
+        self.lab.execute(b)
+        self.assertEqual(self.lab.counters,[2,3,4])
+        self.assertEqual(self.lab.live,fixture.strategy())
+        self.assertEqual(self.lab.leases,[])
+        with self.assertRaisesRegex(RuntimeError,'编队 2'):
+            self.lab.prep(scripts=[],autoFormations=[1,2],strictSlots=True)
+
+    def test_explicit_tab_and_manual_script_cannot_be_replaced(self):
+        self.save('可用.json',2)
+        self.lab.live=fixture.strategy(8)
+        for selection in ([],[dict(self.lab.mapping,formation=1)]):
+            with self.subTest(selection=selection):
+                with self.assertRaisesRegex(RuntimeError,'第 2 位固定从者「角色8」.*该位计划为「角色2」.*可用.json'):
+                    self.lab.prep(scripts=selection,last=1,autoFormations=[])
+        self.assertFalse(self.lab.actions)
+        self.assertFalse(self.lab.leases)
+
+    def test_exact_first_then_tie_needs_manual_choice(self):
+        self.save('精确.json',7)
+        b,_=self.single()
+        self.assertEqual(b['_bindings'][2][1],'精确.json')
+        self.save('同队.json',7)
+        with self.assertRaisesRegex(RuntimeError,'多份.*同队.json.*精确.json.*手动'):
+            self.single()
+        self.assertFalse(self.lab.actions)
+
+    def test_repeat_and_swap_dependencies_not_in_all_rows_are_excluded(self):
+        self.save('部分匹配.json',2,round1_turn0_skill=[[12,3,4],7])
+        self.save('第一队.json',2)
+        self.save('仅助战.json',2,round1_turn0_skill=[1],round1_turn0_np=[1])
+        self.save('非法.json',2,specialKeys=['unverified'])
+        self.save('换人不符.json',2,round1_turn0_skill=[[12,3,4],7],servant_3_name='角色4')
+        b,_=self.lab.prep(scripts=[],autoFormations=[1,2])
+        self.assertEqual(b['_bindings'][1][1],'第一队.json')
+
+    def test_common_master_overrides_incompatible_exact_choice(self):
+        self.save('精确但衣服不同.json',7,master_equip=99)
+        b,_=self.lab.prep(scripts=[],autoFormations=[2])
+        self.assertEqual(b['_bindings'][2][1],'另一队.json')
+
+    def test_common_support_overrides_incompatible_exact_choice(self):
+        self.save('精确但助战不同.json',2,assistIdx=1,servant_0_name='角色7',round1_turn0_np=[1])
+        b,answer=self.lab.prep(scripts=[],autoFormations=[2])
+        self.assertEqual(b['_bindings'][2][1],'另一队.json')
+        self.assertEqual(answer['supportSlot'],1)
+
+    def test_explicit_binding_cannot_be_automatic_too(self):
+        with self.assertRaisesRegex(RuntimeError,'自动匹配'):
+            self.lab.prep(autoFormations=[2])
+
+
 class CatchUp(TestCase):
     def setUp(self):
         self.lab=fixture.Switch()

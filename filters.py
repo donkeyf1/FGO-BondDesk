@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 import cv2
 import numpy as np
+from theme_match import foreground_match
 
 ROOT = Path(__file__).resolve().parent
 with np.load(ROOT / 'filters.npz', allow_pickle=False) as z:
@@ -72,15 +73,32 @@ def glyph(a):
     return cv2.threshold(cv2.cvtColor(a, cv2.COLOR_BGR2GRAY),163,255,cv2.THRESH_BINARY)[1]
 
 
+def _label(gray, tpl, minimum, *, binary=False):
+    """筛选标签模板是二值字形。明亮底图干扰定位时只保留附近存在暗描边的白字。"""
+    ink = cv2.threshold(gray, 163, 255, cv2.THRESH_BINARY)[1]
+    _, score, _, pos = cv2.minMaxLoc(cv2.matchTemplate(
+        ink if binary else gray, tpl, cv2.TM_CCOEFF_NORMED))
+    if score >= minimum:
+        return pos, score
+    ink[cv2.erode(gray, np.ones((5, 5), np.uint8)) > 118] = 0
+    _, shape, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(ink, tpl, cv2.TM_CCOEFF_NORMED))
+    h, w = tpl.shape
+    if (shape >= .50 and (gray[y:y+h, x:x+w][tpl > 0] >= 207).mean() >= .40
+            and foreground_match(ink[y:y+h, x:x+w], tpl)):
+        return (x, y), shape
+    return None, score
+
+
 def near(a,x,y,name,radius=3,limit=None):
     tpl=REF[name]
     h,w=tpl.shape[:2]
     cut=a[y-radius:y+h+radius,x-radius:x+w+radius]
     if cut.shape[:2]!=(h+radius*2,w+radius*2):return None
-    patch=glyph(cut) if limit is None else cut
-    _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(patch,tpl,cv2.TM_CCOEFF_NORMED))
-    if score<(.90 if limit is None else .89):return None
-    if limit is not None and cv2.absdiff(patch[v:v+h,u:u+w],tpl).mean()>=limit:return None
+    if limit is None:
+        pos,_=_label(cv2.cvtColor(cut,cv2.COLOR_BGR2GRAY),tpl,.90,binary=True)
+        return (pos[0]-radius,pos[1]-radius) if pos else None
+    _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(cut,tpl,cv2.TM_CCOEFF_NORMED))
+    if score<.89 or cv2.absdiff(cut[v:v+h,u:u+w],tpl).mean()>=limit:return None
     return u-radius,v-radius
 
 
@@ -108,10 +126,10 @@ def selected(a):
 
 
 def bond_box(a):
-    m = cv2.matchTemplate(glyph(a[103:573,246:465]), REF['bond'], cv2.TM_CCOEFF_NORMED)
-    _,score,_,(x,y) = cv2.minMaxLoc(m)
-    if score<.91:
+    pos,_ = _label(cv2.cvtColor(a[103:573,246:465], cv2.COLOR_BGR2GRAY), REF['bond'], .91, binary=True)
+    if pos is None:
         return None
+    x,y = pos
     x, y = x+246-36, y+103+4
     sample = region(a,x,y,'checked')
     if similar(sample,'checked',16):
@@ -126,8 +144,8 @@ def _title(a,x,y,key,rx,ry):
     tpl=REF[key]
     h,w=tpl.shape
     patch=cv2.cvtColor(a[y-ry:y+h+ry,x-rx:x+w+rx],cv2.COLOR_BGR2GRAY)
-    _,v,_,(u,j)=cv2.minMaxLoc(cv2.matchTemplate(patch,tpl,cv2.TM_CCOEFF_NORMED))
-    return (u-rx,j-ry) if v>=.78 else None
+    pos,_=_label(patch,tpl,.78)
+    return (pos[0]-rx,pos[1]-ry) if pos else None
 
 
 def sv_dialog(a):
@@ -150,8 +168,8 @@ def _sv_headings(a):
         t=REF[key]
         h,w=t.shape
         patch=cv2.cvtColor(a[top:y+h+50,x-13:x+w+13],cv2.COLOR_BGR2GRAY)
-        _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(patch,t,cv2.TM_CCOEFF_NORMED))
-        return ((u-13,v+top-y) if score>=.78 else None),round(score,3)
+        pos,score=_label(patch,t,.78)
+        return ((pos[0]-13,pos[1]+top-y) if pos else None),round(score,3)
     rare,s1=locate(587,116,'rare',93)
     cls,s2=locate(606,272,'svclass',180)
     return rare,cls,s1,s2
@@ -253,7 +271,8 @@ class Menu:
             self.dev.log(f'从者筛选窗口未确认，页面 {kind or "未知"}，标题 {_title(a,569,47,"header",5,5)}，'
                          f'重置 {near(a,129,614,"reset",5,19)}，决定 {near(a,990,614,"decide",5,19)}。')
         import ds_recovery as ds
-        if retry and ds.fallback(self.dev,a,'从者筛选' if self.kind=='sv' else '卡片列表'):
+        if retry and ds.fallback(self.dev,a,'从者筛选' if self.kind=='sv' else '卡片列表',
+                                 cause=f'筛选设定窗口连续 5 次识别失败，页面 {kind or "未知"}'):
             return self.refresh(.5,False)
         raise RuntimeError('未识别筛选设定窗口，已停止。')
 
@@ -283,11 +302,13 @@ class Menu:
         self.dev.run('shell','input','tap',1055,636)
         time.sleep(.29)
         page = self.dev.wait((self.kind,),4)
-        if self.kind=='sv':
-            for _ in range(3):
-                if button(page[1],self.kind) is expected:break
-                time.sleep(.18)
-                page=self.dev.wait(('sv',),2)
+        # 列表标题/卡片可能先于筛选按钮完成淡入。只重读同一列表，不重复点决定。
+        for attempt in range(3):
+            if button(page[1],self.kind) is expected:break
+            if not attempt:
+                self.dev.log('列表已返回，等待筛选按钮显示稳定。')
+            time.sleep(.18)
+            page=self.dev.wait((self.kind,),2)
         check(button(page[1],self.kind) is expected, '游戏未应用预期筛选，请检查筛选状态。')
         return page
 
@@ -396,7 +417,7 @@ def servants(dev,page,sid,use_stars=True):
                     dev.log('星级未生效，已复核仅选中目标职阶 · '+group_desc+'。')
                     return menu.apply(True,lambda a:_sv_state(a)[1]==group)
             import ds_recovery as ds
-            if attempt==1 and ds.fallback(dev,menu.a,'从者筛选'):
+            if attempt==1 and ds.fallback(dev,menu.a,'从者筛选',cause=f'从者筛选复核失败，{exc}'):
                 menu.refresh(.3,False)
                 dev.log('重新定位筛选窗口，按原职阶和星级重置一次。')
                 continue

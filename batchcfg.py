@@ -27,7 +27,12 @@ def associate(bundle,request):
     bundle['_auto_master']=request.get('autoMaster',False) and request.get('mode') in ('auto','team')
     bundle['_auto_slots']=auto and bundle.get('_fixed') is None
     bundle['_bindings']={}
-    if not mapping:return
+    # 只有界面明确标为自动的编队可以另选脚本。显式沿用第一标签页也属于手选。
+    automatic=request.get('autoFormations',[])
+    require(type(automatic) is list and len(automatic)<=len(bundle['steps']) and
+            all(type(idx) is int and idx>0 and idx not in mapping for idx in automatic)
+            and len(set(automatic))==len(automatic),'请重新选择自动匹配的编队。')
+    if not mapping and 'autoFormations' not in request:return
     ids={}
     for row in csv.DictReader(io.StringIO(bundle['csv'].lstrip('\ufeff'))):
         m=re.fullmatch(r'编队\s*([1-9]\d*)',row.get('编队',''))
@@ -35,7 +40,11 @@ def associate(bundle,request):
         start=int(row['起始局'])
         idx=int(m[1])
         require(ids.setdefault(start,idx)==idx,'同段的编队编号不一致。')
-    require(mapping.keys()<=set(ids.values()),'脚本与当前编队不符，请重新绑定。')
+    require(mapping.keys()|set(automatic)<=set(ids.values()),'脚本与当前编队不符，请重新绑定。')
+    if 'autoFormations' in request:
+        require(set(ids)=={s['start'] for s in bundle['steps']},'编队编号与方案不一致，请重新计算。')
+        bundle['_formation_ids']=ids
+        bundle['_auto_formations']=automatic
     first=request.get('first',1)
     last=request.get('last',first) if request.get('mode')=='auto' else first
     require(type(first) is int and type(last) is int,'请选择合法的局号范围。')

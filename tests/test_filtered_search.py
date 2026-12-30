@@ -45,3 +45,11 @@ class Search(TestCase):
         with self.assertRaisesRegex(RuntimeError,'未找到'):self.find()
         self.filter.assert_called_once()
         self.d.act.assert_not_called()
+
+    def test_turnaround_skips_identical_frame_but_checks_fresh_page(self):
+        self.d.act.return_value=(None,2,'sv')
+        self.thumb.side_effect=lambda a:(17,87) if a==1 else (119,189)
+        self.hit.side_effect=lambda a,sid:(124,344) if a==2 else None
+        self.assertEqual(self.find()[1],(124,344))
+        self.assertEqual([c.args[0] for c in self.hit.call_args_list],[0,1,2])
+        self.assertIn('累计扫描 3 帧',self.d.log.call_args.args[0])

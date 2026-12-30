@@ -128,6 +128,16 @@ class Transfers(unittest.TestCase):
         self.run_plan(start,goal,ocr=False)
         self.assertEqual(self.ops,[(A,X,'',False),(B,'',X,False)])
 
+    def test_decline_replaces_origin_without_extra_unequip(self):
+        start,goal={A:X,B:''},{A:Y,B:X}
+        self.run_plan(start,goal,start,False)
+        self.assertEqual(self.ops,[(B,'',X,True),(A,X,Y,False),(B,'',X,False)])
+
+    def test_decline_unequips_before_swapping_occupied_pair(self):
+        start,goal={A:X,B:Y},{A:Y,B:X}
+        self.run_plan(start,goal,start,False)
+        self.assertEqual(self.ops,[(B,Y,X,True),(A,X,'',False),(B,Y,X,False),(A,'',Y,False)])
+
     def test_no_second_attempt_if_unexpected(self):
         for moved in (True,False):
             with self.assertRaises(RuntimeError):

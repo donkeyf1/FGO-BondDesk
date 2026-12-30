@@ -11,10 +11,16 @@ STOP='请手动核对行动力，回到原关卡的助战选择页或队伍确�
 
 def panel(a):
     if getattr(a,'shape',None)!=(720,1280,3):return ''
-    from navigation import REF,search
+    from navigation import REF,search,title_hit
     def hit(key,x,y):
         t=REF[key]
-        return search(a,(x-4,y-4,x+t.shape[1]+4,y+t.shape[0]+4),t)[0]>.9
+        rect=(x-4,y-4,x+t.shape[1]+4,y+t.shape[0]+4)
+        if key in ('recoverHeader','apAmountHeader'):
+            return title_hit(a,rect,t,.9)
+        score,left,top=search(a,rect,t)
+        # 相关系数不随整体变暗而降低。按钮独立核对亮度，不能把灰掉的决定当成可点。
+        roi=a[top:top+t.shape[0],left:left+t.shape[1]]
+        return score>.9 and roi.mean()>=.80*t.mean()
     if hit('apAmountHeader',499,48):
         if hit('apAmountCancel',379,557) and hit('apAmountDecide',778,557):return 'amount'
         return 'header'

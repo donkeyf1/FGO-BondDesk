@@ -8,6 +8,7 @@ import numpy as np
 
 import deskcfg
 from device import require
+from theme_match import foreground_match
 
 with np.load(Path(__file__).with_name('gear.npz'),allow_pickle=False) as archive:
     REF=dict(archive)
@@ -16,7 +17,9 @@ with np.load(Path(__file__).with_name('gear.npz'),allow_pickle=False) as archive
 def match(a,x,y,key,limit=13):
     t=REF[key]
     crop=a[y:y+t.shape[0],x:x+t.shape[1]]
-    return crop.shape==t.shape and cv2.absdiff(crop,t).mean()<limit
+    if crop.shape!=t.shape:return False
+    if cv2.absdiff(crop,t).mean()<limit:return True
+    return key in ('header','title','skill') and foreground_match(crop,t)
 
 
 def selector(a):
@@ -52,10 +55,11 @@ def score(area,icons,scale):
                           [(dy,dx) for dy in (0,-1,1,-2,2) for dx in ((0,-1,1) if scale==.37 else (0,))]):
             height=round(h*scale)+offset
             width=round(w*height/h)+dw
-            if height>area.shape[0] or width>area.shape[1]:continue
+            visible=int(height*.66) if scale==.5 else height
+            if visible>area.shape[0] or width>area.shape[1]:continue
             tmp=t if scale==1 else cv2.resize(t,(width,height),interpolation=cv2.INTER_AREA)
             if scale==.5: # 缩略栏未选中的服装半亮，下方有等级文字
-                tmp=tmp[:int(height*.74)].copy()
+                tmp=tmp[:visible].copy()
                 tmp[:,:,:3]//=2
             mask=(tmp[:,:,3]>200).astype(np.uint8)
             count=int(mask.sum())
@@ -132,25 +136,115 @@ def master(dev,cfg):
     choose_master(dev,name,icons)
 
 
+# 720p 下服装轮播有七个完整格，两侧另有半格。只比对衣服主体，不把等级数字和动态背景当作翻页依据。
+_CENTERS=tuple(range(642,1123,80))
+
+
+def _row(a):
+    return tuple(a[621:664,x-18:x+18].copy() for x in _CENTERS)
+
+
+def _same_icon(a,b):
+    if a.shape!=b.shape or max(cv2.meanStdDev(a)[1].ravel())<5:return False
+    # 惯性停止后轮播可能停在相邻的 1–2 像素。只在服装主体内做双向对齐，
+    # 不把边缘露出的背景、描边或等级数字当作一件新衣服。
+    if cv2.absdiff(a,b).mean()<9 and cv2.matchTemplate(a,b,cv2.TM_CCOEFF_NORMED)[0,0]>.89:return True
+    for origin,target in ((a,b),(b,a)):
+        body=origin[3:-3,4:-4]
+        if not body.size:return False
+        _,corr,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(target,body,cv2.TM_CCOEFF_NORMED))
+        if corr<.89 or abs(x-4)>2 or abs(y-3)>1:return False
+        if cv2.absdiff(body,target[y:y+body.shape[0],x:x+body.shape[1]]).mean()>9:return False
+    return True
+
+
+def _advance(before,after):
+    """仅唯一、连续的重叠才确认移动格数，防止滑动惯性越过未检查的服装。"""
+    shifts=[n for n in range(len(before)) if all(_same_icon(x,y) for x,y in zip(before[n:],after))]
+    return shifts[0] if len(shifts)==1 else None
+
+
+def _target_x(a,icons):
+    distance,center=score(a[605:669,602:1162],icons,.5)
+    if center is None or distance>=13:return None
+    x=602+center
+    return x if min(abs(x-c) for c in _CENTERS)<=8 else None
+
+
+def _same_page(a,b):
+    return selector(b) and (cv2.absdiff(a[614:666,552:1210],b[614:666,552:1210]).mean()<4 or
+                            _advance(_row(a),_row(b))==0)
+
+
+def _select_visible(dev,a,icons):
+    if preview(a,icons)<24:return a
+    x=_target_x(a,icons)
+    if x is None:return None
+    def still_target(frame):
+        if not _same_page(a,frame[1]):return False
+        live=_target_x(frame[1],icons)
+        return live is not None and abs(live-x)<=2
+    tap(dev,(x,649),still_target)
+    return wait_selector(dev,icons=icons)
+
+
+def _slide(dev,a):
+    dev.guard()
+    require(_same_page(a,dev.peek()[1]) and not dev.cancelled(),'御主服列表已变化，未滑动。')
+    dev.run('shell','input','swipe',1060,646,850,646,620)
+    time.sleep(.48)
+    # 起点和终点都在缩略栏内。无位移也是有效结果，交给单步回查，避免等待滚动超时。
+    return wait_selector(dev)
+
+
+def _walk(dev,a,icons,left):
+    # 惯性过大时先逆向补查；若列表不会回绕，到达边界后改向一次。
+    for direction in (left,not left):
+        origin=_row(a)
+        for _ in range(34):
+            tap(dev,(530 if direction else 1233,650),lambda f:_same_page(a,f[1]),.35)
+            b=wait_selector(dev)
+            if _same_page(a,b):break
+            a=b
+            hit=_select_visible(dev,a,icons)
+            if hit is not None:return hit
+            if _advance(origin,_row(a))==0:return a
+        else:break
+    return a
+
+
+def _find_master(dev,a,icons):
+    first=_row(a)
+    for page in range(9):
+        hit=_select_visible(dev,a,icons)
+        if hit is not None:return hit
+        b=_slide(dev,a)
+        current=_row(b)
+        moved=_advance(_row(a),current)
+        if moved is None:
+            # 模拟器偶尔连续返回同一张惯性动画中间帧。先同屏复读，不能补滑第二次。
+            time.sleep(.32)
+            b=wait_selector(dev)
+            current=_row(b)
+            moved=_advance(_row(a),current)
+        if not moved:
+            dev.log('御主服整排滑动未确认重叠，改用单步逐格核对。')
+            hit=_select_visible(dev,b,icons)
+            return hit if hit is not None else _walk(dev,b,icons,left=moved is None)
+        dev.log(f'御主服整排识别 · 第 {page+2} 屏，移动 {moved} 件，重叠 {len(first)-moved} 件。')
+        # 已检查过的首两件再次成对进入新区域，且中间每次翻动都有重叠，才可认定遍历完整。
+        if any(_same_icon(first[0],current[i]) and _same_icon(first[1],current[i+1])
+               for i in range(len(first)-moved-1,len(first)-1)):
+            hit=_select_visible(dev,b,icons)
+            return hit if hit is not None else b
+        a=b
+    hit=_select_visible(dev,a,icons)
+    return hit if hit is not None else _walk(dev,a,icons,left=False)
+
+
 def choose_master(dev,name,icons):
     a=wait_selector(dev)
-    start=None
-    for i in range(34):
-        if preview(a,icons)<24:break
-        strip=a[614:666,552:1210]
-        if start is None:start=strip.copy()
-        elif i>1 and cv2.absdiff(strip,start).mean()<3:break
-        distance,center=score(a[605:681,540:1226],icons,.5)
-        if distance<13:
-            x=540+center
-            if 552<=x<=1211:
-                tap(dev,(x,649),lambda f:selector(f[1]) and
-                    cv2.absdiff(strip,f[1][614:666,552:1210]).mean()<4)
-                a=wait_selector(dev,icons=icons)
-                break
-        # 右箭头只滚动一格，不更改预览。仅在已核实的装备页允许点击该坐标。
-        tap(dev,(1233,650),lambda f:selector(f[1]) and cv2.absdiff(strip,f[1][614:666,552:1210]).mean()<4,.35)
-        a=wait_selector(dev,previous=strip)
+    if preview(a,icons)>=24:a=_find_master(dev,a,icons)
     require(selector(a) and preview(a,icons)<24,'没有核实目标御主服「'+name+'」，保留预览，请检查是否持有。')
     tap(dev,(90,40),lambda f:selector(f[1]) and preview(f[1],icons)<24,1.2)
     final=dev.wait(('confirm',),10)

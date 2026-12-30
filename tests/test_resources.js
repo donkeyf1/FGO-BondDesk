@@ -73,6 +73,33 @@ test('窗口关闭使用通过鉴权的 keepalive，切后台和取消退出不�
 });
 const sample={userGame:[{userId:1,lv:'55',actMax:'100',freeStone:'12',chargeStone:'8'}],
   userItem:[100,101,102,103,104].map((itemId,i)=>({userId:'1',itemId:String(itemId),num:String(i)}))};
+test('按登录回满时刻估算初始 AP，已有结算或不确定时不回到抓包起点',()=>{
+  const js=webSource('actions.js');
+  const ap=Function(js.slice(js.indexOf('function remainingAp('),js.indexOf('function currentStock('))+';return remainingAp;')();
+  const stamp=1800000000;
+  const read=actRecoverAt=>engine.readResources({userGame:[{actMax:147,actRecoverAt}]});
+  const m={stamp,resources:read(String(stamp+7500))};
+  for(const [sec,want] of [[0,122],[299,122],[300,123],[1450,126],[7500,147],[8000,147]])
+    assert.equal(ap(m,147,stamp+sec),want);
+  for(const value of [null,0,1.8e12,{},'invalid',' 1800007500','1800007500.0',true])
+    assert.equal(read(value).actRecoverAt,undefined);
+  for(const extra of [{estimate:true},{captureNotice:'跨抓包'},{changes:{k:{runs:1}}},{resources:read(stamp+90000)}])
+    assert.equal(ap({...m,...extra},147,stamp),null);
+  assert.equal(ap({...m,apBalance:{maximum:147,balance:0}},147,stamp+1000),0);
+  assert.equal(ap(m,140,stamp),null);
+});
+test('估算首选苹果跟随 BBC，手动改选后保留，不能从 BBC 开启碎石',()=>{
+  const js=webSource('actions.js');
+  const nodes={},ui=k=>nodes[k]??={value:'',checked:false};
+  const h=Function('ui',js.slice(js.indexOf('let stockKey='),js.indexOf('function applyApProgress('))+
+    ';return {syncAppleHint,manual(){manualPref=true}}')(ui);
+  for(const [i,kind] of ['gold','silver','blue','copper'].entries()){
+    h.syncAppleHint(kind);assert.equal(ui('rot-pref').value,String(i));
+  }
+  h.syncAppleHint('stone');
+  assert.equal(ui('rot-pref').value,'3');assert.equal(ui('rot-stone').checked,false);
+  h.manual();ui('rot-pref').value='2';h.syncAppleHint('silver');assert.equal(ui('rot-pref').value,'2');
+});
 test('userItem 103 is a sapling and zero inventory is retained',()=>{
   assert.deepEqual(engine.readResources(sample),{level:55,max:100,quartz:20,free:12,paid:8,apples:[0,1,4,2],lanterns:null});
 });
@@ -108,7 +135,12 @@ test('stock renders once per capture, never turns on stones',()=>{
   const fill=Function('ui','account','text','show','accountDemo','fmt','fmtTime',js.slice(js.indexOf('let stockKey='),js.indexOf('function renderAccount()'))+';return fillStock;')(ui,account,()=>{},()=>{},false,String,String);
   fill();assert.equal(ui('rot-apmax').value,100);assert.equal(ui('rot-stock2').value,4);assert.equal(ui('rot-stone').checked,false);
   ui('rot-stock2').value=30;fill();assert.equal(ui('rot-stock2').value,30);
+  account.rotation.apBalance={maximum:100,balance:60};
+  fill();assert.equal(ui('rot-apnow').value,60);
+  account.rotation.apBalance={maximum:150,balance:110};
+  fill();assert.equal(ui('rot-apnow').value,0);
   account.rotation={stamp:100,profile:'b'};fill();assert.equal(ui('rot-stock2').value,'');
+  assert.equal(ui('rot-apnow').value,0);
 });
 
 // Mount the real control on a small in-memory DOM. No account or device is read.
@@ -122,7 +154,7 @@ function mountEmbers(){
   }
   nodes['rot-embers']=createElement('div');
   let next=[],edit;
-  const BDShelf={roster:()=>new Map([[1,{}],[2,{}]]),picker:(_,save)=>save(next),
+  const BDShelf={roster:()=>new Map([[1,{}],[2,{}]]),validTargets:require('../web/shelf.js').validTargets,picker:(_,save)=>save(next),
     queue:(list,_,changed)=>{edit=fn=>{fn(list);changed()};return createElement('div')}};
   const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'../web/embers.js'),'utf8');
   const owner={};
@@ -135,6 +167,25 @@ function mountEmbers(){
   };
   return {ui:owner.emberUI,node,change,choose:team=>{next=team;nodes['bd-open'].onclick()},edit:fn=>edit(fn)};
 }
+
+test('优先强化仅在同时启用存放时可选，切换顺序后重新确认，变还仍沿用 BBC 范围',()=>{
+  const {ui,node,change,choose}=mountEmbers();
+  change('store5',true);change('sell5',true);change('train',true);
+  choose([{id:1,level:90}]);change('train-first',true);
+  change('train-authorize',true);change('authorize',true);
+  const saved=ui.preferences();
+  assert.equal(ui.options().trainFirst,true);
+  assert.deepEqual(ui.options().stars,[4,5]);
+  assert.equal(node('sell3').checked,true);
+  assert.match(ui.describe(),/BBC 强化指定从者.*放入保管室.*保管室满后.*全部一至五星/);
+  ui.restore(saved,ui.training());
+  assert.equal(ui.options().trainAuthorized,true);
+  assert.equal(ui.options().authorized,true);
+  change('train-first',false);
+  assert.equal(ui.options().authorized,false);
+  assert.equal(ui.options().trainAuthorized,undefined);
+  assert.equal(ui.options().trainFirst,undefined);
+});
 
 test('BBC independent storage, sale and feeding rows cover every combination without a limit',()=>{
   for(const storage of [0,4,5])for(const sell of [0,3,4,5])for(const train of [false,true]){
@@ -162,7 +213,7 @@ test('BBC independent storage, sale and feeding rows cover every combination wit
       assert.match(ui.describe(),{3:/变还一至三星种火/,4:/变还一至四星种火，不限张数/,5:/变还全部一至五星种火/}[sell]);
     }
     if(storage)assert.match(ui.describe(),storage===5?/将五星种火放入/:/将四、五星种火放入/);
-    if(train)assert.match(ui.describe(),storage?/放入保管室.*保管室满后，BBC 强化指定从者/:/^BBC 强化指定从者/);
+    if(train)assert.match(ui.describe(),storage?/放入保管室.*保管室满后，BBC 强化指定从者/:/BBC 强化指定从者/);
     if(train&&sell)assert.match(ui.describe(),/强化指定从者.*变还/);
     if(mode==='stop')assert.match(node('note').textContent,/暂停任务/);
     assert.doesNotMatch(ui.describe(),/63 张|105 张/);
@@ -287,7 +338,7 @@ test('BBC training consent follows ordered targets and is independent of sale co
   assert.equal(ui.options().trainAuthorized,undefined);
 });
 
-test('满仓强化上限由整份名单共用，按账号回读，不限制保管或变还',()=>{
+test('每次满仓共用总上限，按账号回读并将旧强化上限迁移到存放和变还',()=>{
   const team=[{id:1,level:80},{id:2,level:90}];
   for(const store of [false,true])for(const sell of [false,true]){
     const {ui,node,change,choose}=mountEmbers();
@@ -298,18 +349,19 @@ test('满仓强化上限由整份名单共用，按账号回读，不限制保�
     choose(team);
     change('train-authorize',true);
     assert.equal(node('train-limit').value,'');
-    assert.match(ui.describe(),/强化不限张数/);
+    assert.match(ui.describe(),/每次满仓不限张数/);
     const unlimited=ui.options();
     assert.equal(unlimited.trainLimit,undefined);
     change('train-limit','17');
     assert.equal(node('train-authorize').checked,false);
-    assert.equal(ui.options().authorized,sell);
+    assert.equal(ui.options().authorized,false);
+    if(sell)change('authorize',true);
     change('train-authorize',true);
-    assert.deepEqual(ui.options(),{...unlimited,limit:0,trainLimit:17});
+    assert.deepEqual(ui.options(),{...unlimited,limit:17});
     assert.deepEqual(ui.training(),team);
-    assert.match(ui.describe(),/每次满仓整份强化名单合计最多用 17 张，下次满仓重新计数/);
-    assert.match(node('note').textContent,/每次满仓合计最多 17 张/);
-    if(sell)assert.match(ui.describe(),/变还一至四星种火，不限张数/);
+    assert.match(ui.describe(),/每次满仓合计最多处理 17 张.*下次满仓重新计数/);
+    assert.match(node('note').textContent,/每次满仓合计最多处理 17 张/);
+    assert.doesNotMatch(ui.describe(),/不限张数/);
     const saved=JSON.parse(JSON.stringify(ui.preferences()));
     const fresh=mountEmbers();
     fresh.ui.restore(saved,team);
@@ -321,13 +373,18 @@ test('满仓强化上限由整份名单共用，按账号回读，不限制保�
     assert.deepEqual(fresh.ui.options(),ui.options());
     fresh.ui.block(false);
     assert.equal(fresh.node('train-limit').disabled,false);
+    const legacy={...saved,limit:0,trainLimit:17,saleScope:saved.saleScope.replace('/limit/17','')};
+    fresh.ui.restore(legacy,team);
+    assert.deepEqual(fresh.ui.options(),ui.options());
     for(const trainLimit of [0,18,undefined,-1,'17']){
       fresh.ui.restore({...saved,trainLimit},team);
-      assert.equal(fresh.ui.options().trainAuthorized,undefined);
-      assert.equal(fresh.ui.options().authorized,sell);
+      assert.throws(()=>fresh.ui.options(),/1 至 99999/);
+      assert.equal(fresh.node('authorize').checked,false);
+      assert.equal(fresh.node('train-authorize').checked,false);
     }
     change('train',false);
-    assert.equal(node('train-limit').disabled,true);
+    assert.equal(node('train-limit').disabled,!store&&!sell);
+    assert.equal(ui.options().limit,store||sell?17:0);
     assert.ok(!Object.hasOwn(ui.options(),'trainLimit'));
     assert.ok(!Object.hasOwn(ui.preferences(),'trainLimit'));
     ui.restore(null);
@@ -335,7 +392,66 @@ test('满仓强化上限由整份名单共用，按账号回读，不限制保�
   }
 });
 
-test('满仓强化上限只接受正整数或留空，输入有误不按不限量授权',()=>{
+test('关闭自动喂从者保留总上限和名单草稿，不恢复强化许可',()=>{
+  const team=[{id:2,level:95},{id:1,level:80}];
+  for(const store of [false,true])for(const sell of [false,true]){
+    const old=mountEmbers();
+    if(store)old.change('store5',true);
+    if(sell){old.change('sell4',true);old.change('authorize',true)}
+    old.change('train',true);
+    old.choose(team);
+    old.change('train-limit','100');
+    if(sell)old.change('authorize',true);
+    old.change('train-authorize',true);
+    const active=old.ui.preferences();
+    old.change('train',false);
+    const saved=JSON.parse(JSON.stringify(old.ui.preferences()));
+    assert.deepEqual(old.ui.training(),[]);
+    assert.equal(saved.trainingScope,'');
+    assert.equal(saved.trainLimit,undefined);
+    const fresh=mountEmbers();
+    // 即使有旧授权和名单残留，显式停用仍优先。
+    fresh.ui.restore({...saved,trainAuthorized:true,trainingScope:active.trainingScope},team);
+    assert.equal(fresh.node('train').checked,false);
+    assert.equal(fresh.node('train-authorize').checked,false);
+    assert.deepEqual(fresh.ui.options(),old.ui.options());
+    assert.deepEqual(fresh.ui.training(),[]);
+    assert.equal(fresh.ui.options().trainDraft,undefined);
+    assert.equal(fresh.ui.options().trainLimit,undefined);
+    fresh.ui.restore(JSON.parse(JSON.stringify(fresh.ui.preferences())),[]);
+    fresh.change('train',true);
+    assert.deepEqual(fresh.ui.training(),team);
+    assert.equal(fresh.node('train-limit').value,'100');
+    assert.equal(fresh.ui.options().limit,100);
+    assert.equal(fresh.ui.options().trainAuthorized,undefined);
+    assert.equal(fresh.ui.options().authorized,sell);
+    fresh.change('train-authorize',true);
+    assert.equal(fresh.ui.options().trainAuthorized,true);
+  }
+});
+
+test('停用草稿按账号清空，异常名单不可复用，非法上限不能变成无限额授权',()=>{
+  const {ui,node,change,choose}=mountEmbers();
+  change('train',true);choose([{id:2,level:80}]);change('train-limit','0');change('train',false);
+  const saved=JSON.parse(JSON.stringify(ui.preferences()));
+  ui.restore(saved);
+  change('train',true);
+  assert.throws(()=>ui.options(),/1 至 99999/);
+  assert.equal(node('train-authorize').disabled,true);
+  for(const targets of [[null],[{id:3,level:80}],[{id:2,level:121}],[{id:1,level:60},{id:1,level:66}]]){
+    ui.restore({...saved,limitDraft:undefined,trainDraft:{targets,limitText:'100'}});
+    change('train',true);
+    assert.deepEqual(ui.training(),[]);
+    assert.equal(node('train-limit').value,'');
+  }
+  ui.restore(saved);
+  ui.restore(null);
+  change('train',true);
+  assert.deepEqual(ui.training(),[]);
+  assert.equal(node('train-limit').value,'');
+});
+
+test('满仓处理上限只接受正整数或留空，输入有误不按不限量授权',()=>{
   const {ui,node,change,choose}=mountEmbers();
   change('train',true);
   choose([{id:1,level:80}]);
@@ -357,7 +473,7 @@ test('满仓强化上限只接受正整数或留空，输入有误不按不限�
     assert.equal(node('train-authorize').disabled,false);
     assert.equal(ui.options().trainAuthorized,undefined);
     change('train-authorize',true);
-    assert.equal(ui.options().trainLimit,value?Number(value):undefined);
+    assert.equal(ui.options().limit,value?Number(value):0);
     assert.equal(ui.options().trainAuthorized,true);
   }
 });
