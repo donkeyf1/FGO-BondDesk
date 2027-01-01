@@ -99,7 +99,7 @@ def target_name(sid):
 
 
 def summary(step):
-    rows = [f"第 {step['start']}–{step['end']} 局"]
+    rows = [f"第 {step['start']}–{step['end']} 局"+(' · 计划使用茶壶' if step.get('tea') else '')]
     for n, slot in enumerate(step['slots'], 1):
         if not slot['id']:
             rows.append(f"{n}  {slot['name'] or '空位'}")

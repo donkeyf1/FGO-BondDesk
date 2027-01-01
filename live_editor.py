@@ -131,6 +131,7 @@ class Editor(tk.Toplevel):
         self.name=tk.StringVar(self)
         self.start=tk.StringVar(self)
         self.end=tk.StringVar(self)
+        self.tea=tk.BooleanVar(self)
         self._layout()
         self.protocol('WM_DELETE_WINDOW',self.cancel)
         self.bind('<Escape>',lambda e:self.cancel() if e.widget.winfo_toplevel()==self else None)
@@ -199,6 +200,9 @@ class Editor(tk.Toplevel):
         self.remove_btn=_btn(side,'删除本段',self.remove)
         self.remove_btn.grid(row=3,column=0,columnspan=2,sticky='ew')
         self.remove_btn.configure(fg=ERROR,bg='#fcefeb')
+        self.tea_btn=tk.Checkbutton(side,text='本段计划使用茶壶',variable=self.tea,command=self.change_tea,
+                                    bg=WHITE,fg=TEAL,font=(FONT,-14),activebackground=WHITE,anchor='w')
+        self.tea_btn.grid(row=4,column=0,columnspan=2,sticky='ew',pady=(8,0))
 
         body=tk.Frame(work,bg=WHITE,padx=10,pady=8)
         body.grid(row=0,column=1,sticky='nsew')
@@ -244,13 +248,22 @@ class Editor(tk.Toplevel):
         issue=teams.range_issue(self.doc,self.idx)
         self.message(issue,bool(issue))
 
+    def change_tea(self):
+        seg=self.doc['segments'][self.idx]
+        if self.tea.get():seg['tea']=True
+        else:seg.pop('tea',None)
+        self.dirty=True
+        self.draw_list()
+        self.message('只记录本段计划。导入、换队和只读检查均不会操作茶壶。')
+
     def draw_list(self):
         parts=self.doc['segments']
         self.total.configure(text=f'编队区间  ·  {len(parts)} 段')
         self.parts.delete(0,'end')
         for i,s in enumerate(parts):
             issue=teams.range_issue(self.doc,i)
-            self.parts.insert('end',f" {'!' if issue else ''} {i+1} 段   ·   {s['start'] or '—'}–{s['end'] or '—'} 局")
+            mark=('!' if issue else '')+('壶' if s.get('tea') else '')
+            self.parts.insert('end',f" {mark} {i+1} 段  ·  {s['start'] or '—'}–{s['end'] or '—'} 局")
             if issue:self.parts.itemconfigure(i,fg=ERROR,selectbackground=ERROR)
         self.parts.selection_set(self.idx)
         self.parts.activate(self.idx)
@@ -266,6 +279,7 @@ class Editor(tk.Toplevel):
             self.name.set(self.doc['name'])
             self.start.set(str(seg['start'] or ''))
             self.end.set(str(seg['end'] or ''))
+            self.tea.set(seg.get('tea',False))
             self.part_title.configure(text=f'编队 {self.idx+1}')
             self.draw_list()
             for n,b in enumerate(self.supports):
@@ -484,6 +498,12 @@ def check_widgets(root):
         editor.append()
         editor.update()
         assert editor.idx==1 and len(editor.cells)==15
+        assert editor.tea_btn.winfo_ismapped() and not editor.tea.get()
+        editor.tea_btn.invoke()
+        assert [p.get('tea',False) for p in editor.doc['segments']]==[False,True]
+        assert '壶' in editor.parts.get(1) and '壶' not in editor.parts.get(0)
+        editor.tea_btn.invoke()
+        assert 'tea' not in editor.doc['segments'][1]
         assert editor.apply_btn.winfo_ismapped() and editor.cells[0,'ce'].winfo_height()>=42
         slots=editor.doc['segments'][1]['slots']
         for field in FIELDS:

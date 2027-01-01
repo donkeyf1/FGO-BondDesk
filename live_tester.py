@@ -361,7 +361,7 @@ class Panel:
     def set_plan(self,steps,feeds,index,name,imported):
         self.steps,self.feeds=steps,feeds
         self.team_name,self.imported=name,imported
-        self.part.configure(values=[f"第 {s['start']}–{s['end']} 局" for s in self.steps])
+        self.part.configure(values=[f"第 {s['start']}–{s['end']} 局"+(' · 茶壶' if s.get('tea') else '') for s in self.steps])
         self.part.current(index)
         self.describe_step()
         self.archive.interface(('导入队伍' if imported else '自定义编队')+

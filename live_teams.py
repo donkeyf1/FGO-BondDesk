@@ -41,7 +41,7 @@ def _parts(doc, index=_NO_INDEX):
 
 def _support(part, index):
     label = f'第 {index+1} 段'
-    _check(type(part) is dict and part.keys() == {'start', 'end', 'slots'}, label + '字段错误。')
+    live_plan.segment_tea(part, label)
     slots = part['slots']
     _check(type(slots) is list and len(slots) == 6, label + '需要六个位置。')
     _check(slots.count(SUPPORT) == 1, label + '需要且只能有一个助战位。')
@@ -187,7 +187,7 @@ def from_steps(steps, name='我的队伍'):
     for i, step in enumerate(steps, 1):
         label = f'第 {i} 段'
         _check(type(step) is dict and step.keys() == {'start', 'end', 'slots', 'tea'}, label + '含有无法转换的分段字段。')
-        _check(step['tea'] is False, label + '包含茶壶设置，无法转为自定义队伍。')
+        _check(type(step['tea']) is bool, label + '茶壶设置无效。')
         rows = step['slots']
         _check(type(rows) is list and len(rows) == 6, label + '需要六个位置。')
         slots = []
@@ -203,7 +203,10 @@ def from_steps(steps, name='我的队伍'):
             sid = people.find(row['id'], where + '从者')['id']
             slots.append(dict(servant=sid, ce=card(row['ce'], where + '通常礼装'),
                               rewardCe=card(row['grand'], where + '报酬礼装')))
-        doc['segments'].append(dict(start=step['start'], end=step['end'], slots=slots))
+        part = dict(start=step['start'], end=step['end'], slots=slots)
+        if step['tea']:
+            part['tea'] = True
+        doc['segments'].append(part)
     rebuilt = compile_team(doc)
     for i, (source, target) in enumerate(zip(steps, rebuilt), 1):
         for j, (a, b) in enumerate(zip(source['slots'], target['slots']), 1):

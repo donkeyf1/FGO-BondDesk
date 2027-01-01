@@ -20,6 +20,41 @@ const rec={base,key:'A',plan,profile:'B',config:{multiplier:3}};
 const receipt={...feed,plan:'A',state:'done'};
 const earned=(history,events=[],r=rec)=>liveRewards(r,history,events,lookup,engine.bondQuartz);
 
+const teaCode=part('function teaRange(','function replayPlan(');
+const {teaRange,teaSummary}=new Function('fmt',teaCode+'\nreturn {teaRange,teaSummary}')(String);
+test('同队可用 3 个茶壶，规划与交给桌面的分段、库存上限和中途续跑一致',()=>{
+  const catalog={rateCap:5000,servants:[1,2,3,4,5].map(id=>({...lookup(id),name:'从者'+id,
+    variants:{0:{cost:3,traits:[]}}})),ces:[]};
+  const servants=catalog.servants.map(({id})=>({id,rank:1,points:100,maxRank:10,ascension:0}));
+  const config={mode:'runs',quest:{name:'茶壶测试',bond:20,ap:40},level:10,maxCost:114,runLimit:7,
+    teaCount:3,multiplier:2,autoLanterns:0,manualLanterns:[],slots:servants.map(s=>({servant:s.id})),memoryMode:'low'};
+  const result=engine.plan(catalog,{servants,inventory:[]},config);
+  const doc={getElementById:id=>({getClientRects:()=>[1],textContent:'0'})};
+  const bundle=new Function('visiblePlan','resultConfig','document','personInfo','personName',
+    teaCode+part('function rotationBundle()', 'function stageGoals(')+'\nreturn rotationBundle')(
+      ()=>result,config,doc,new Map(),id=>'从者'+id);
+  assert.deepEqual(bundle().steps.map(s=>[s.start,s.end,s.tea]),[[1,3,true],[4,7,false]]);
+  assert.deepEqual(teaRange(result,2,5),{count:2,spans:[[2,3]]});
+  assert.match(teaSummary(result,2,5,true),/2 个.*2–3 局自动开.*自动关/);
+  assert.match(teaSummary(result,2,5,false),/勾选/);
+  assert.match(teaSummary(result,4,7,true),/不用茶壶.*自动关/);
+  config.teaCount=2;
+  assert.throws(bundle,/超过可用茶壶数/);
+});
+test('跨段合并连续茶壶区间，间隔的不用茶壶，尾段按指定结束局截断',()=>{
+  const steps=[true,true,false,true].map(tea=>({runs:2,tea}));
+  assert.deepEqual(teaRange({steps},2,7),{count:4,spans:[[2,4],[7,7]]});
+  assert.match(teaSummary({steps},2,7,true),/第 2–4、7 局自动开/);
+  assert.deepEqual(teaRange({steps},5,6),{count:0,spans:[]});
+});
+
+test('奇偶交替列出全部五个用壶局，范围很长也显示最后一段',()=>{
+  const steps=Array.from({length:19},(_,i)=>({runs:1,tea:i%2===0}));
+  assert.equal(teaSummary({steps},1,9,true),'计划使用茶壶 5 个 · 第 1、3、5、7、9 局自动开，其余局自动关。');
+  assert.match(teaSummary({steps},4,9,true),/3 个.*第 5、7、9 局自动开/);
+  assert.match(teaSummary({steps},1,19,true),/10 个.*第 1、3、5、7、…、19 局（共 10 段）自动开/);
+});
+
 test('only completed runs since the plan snapshot, including early caps and deduplicated openings',()=>{
   const history={intervals:[[1,2],[9,10]],cuts:[{after:2,end:8,targets:[[1,10]]}]};
   const events=[receipt,{...receipt,plan:'another'},receipt];

@@ -139,10 +139,12 @@ def form_reminders(bundle,first,last,own):
     return out
 
 import supply
+from release_update import Updates
 
 class Jobs:
     def __init__(self):
         self.lock=threading.RLock()
+        self.updates=Updates(dc.VERSION,dc.USER)
         self.display=RunDisplay(dc.USER, action=self.widget_action)
         self.control=None
         self.plans={}
@@ -193,6 +195,7 @@ class Jobs:
         # 使用与手动暂停相同的取消信号，让任务自行归还 BBC 脚本并写完回执。
         with self.lock:
             self.exiting=True
+            self.updates.close()
             self.ticket=None
             self.stop.set()
             if dc.installer.state['busy']:dc.installer.cancel.set()
@@ -388,7 +391,7 @@ class Jobs:
             if mode=='auto':
                 self.control=b['_pause_control']=widget_control.PauseControl()
                 self.display.begin(self.job,k,b.get('runs',last),prior,first,last,d.get('widgetSeed'),
-                                   title=self.title,control=self.control,supply=self.meter.stats())
+                                   title=self.title,control=self.control,supply=self.meter.stats(),steps=b.get('steps',()))
             else:
                 self.control=None
                 self.display.invalidate_resume()
@@ -504,6 +507,8 @@ class Jobs:
     def api(self,d):
         self.last=time.monotonic()
         op=d['op']
+        if isinstance(op,str) and op.startswith('release-'):
+            return self.updates.api(d)
         if op=='widget-settings':
             if 'characters' in d:
                 return self.display.configure(d.get('visible'),d.get('topmost'),characters=d['characters'])

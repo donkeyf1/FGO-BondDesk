@@ -126,6 +126,15 @@ def check_equipment(slots, where, *, draft=False, owned=None):
             used.append(place)
 
 
+def segment_tea(part, where):
+    """与手帐自定义编队共用的可选计划标记。它不代表任何游戏操作授权。"""
+    _check(type(part) is dict and part.keys() in ({'start','end','slots'}, {'start','end','slots','tea'}),
+           where + '字段错误。')
+    flag = part.get('tea', False)
+    _check(type(flag) is bool, where + '茶壶设置须为 true 或 false。')
+    return flag
+
+
 def _custom(doc, *, owned=None):
     _check(doc.keys() == {'format', 'name', 'segments'}, '自定义队伍字段错误。')
     name = doc['name']
@@ -138,7 +147,7 @@ def _custom(doc, *, owned=None):
     next_run = 1
     for index, part in enumerate(parts, 1):
         where = f'第 {index} 段'
-        _check(type(part) is dict and part.keys() == {'start', 'end', 'slots'}, where + '字段错误。')
+        tea = segment_tea(part, where)
         start, end, slots = part['start'], part['end'], part['slots']
         _check(type(start) is int and type(end) is int and 1 <= start <= end <= 999999, where + '起止局无效。')
         _check(start == next_run, f'{where}应从第 {next_run} 局开始，不能留空或重叠。')
@@ -163,7 +172,7 @@ def _custom(doc, *, owned=None):
                 card = cards.find(slot[source], label + title)['name']
                 row[dest] = card + ' · 满破'
         check_equipment(entries, where, owned=owned)
-        steps.append(dict(start=start, end=end, slots=entries, tea=False))
+        steps.append(dict(start=start, end=end, slots=entries, tea=tea))
     return steps
 
 

@@ -10,7 +10,7 @@ WEB=ROOT/'web'
 USER=Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'AppData/Local')))/'BondDesk'
 STATE=USER/'records'
 SETTINGS=USER/'preferences.json'
-VERSION='1.1.2'
+VERSION='1.1.3'
 BUILD=build_identity.current(ROOT)
 mutex=threading.Lock()
 def load():

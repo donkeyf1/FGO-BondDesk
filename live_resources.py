@@ -12,10 +12,11 @@ import launch_check
 import overflow
 import supply
 import training
+import teapot
 from device import require
 
 GROUPS = [
-    ('补给与道具', ['ap_view', 'ap_locate', 'stone_view', 'tea_view']),
+    ('补给与道具', ['ap_view', 'ap_locate', 'stone_view', 'tea_view', 'tea_toggle']),
     ('梦火与种火', ['full_view', 'full_manage', 'ember_view', 'ember_layout', 'ember_filter',
                   'ember_preview_view', 'ember_preview',
                   'training_view', 'training_detail', 'lantern_view', 'lantern_detail']),
@@ -24,7 +25,8 @@ ACTIONS = {
     'ap_view': ('苹果选择与备用规则', '读取 BBC 首选苹果、备用许可和当前行动力回复窗口，标出本屏首选。', False),
     'ap_locate': ('翻页定位可用苹果', '从行动力回复列表按 BBC 的规则查找，可滑动列表，停在目标行，不选道具。', True),
     'stone_view': ('检查碎石提示', '仅在行动力回复确认框核对圣晶石消耗和恢复后 AP，不会确认。', False),
-    'tea_view': ('出击道具与茶壶', '检查茶壶库存和开关。单一道具可能直接切换，请手动打开多道具设置弹窗后再检查。', False),
+    'tea_view': ('出击道具与茶壶', '在队伍确认页等待茶壶轮显，或读取多道具弹窗。标出茶壶开关并读取库存。', False),
+    'tea_toggle': ('切换茶壶开关', '确认后只切换一次茶壶，不点击开始任务。可再次操作恢复原设置。', True),
     'full_view': ('检查从者满仓弹窗', '识别按钮和正文，用本机文字识别区分从者、保管室和礼装上限。不关闭弹窗。', False),
     'full_manage': ('关闭满仓提示并查看保管室', '只关闭已核实的从者满仓提示。若返回关卡列表，进入保管室存入页后停止，不选卡、不存卖。', True),
     'ember_view': ('种火清单与容量', '在变还或保管室存入页核对星级、选中状态和本屏可处理数量。', False),
@@ -38,7 +40,7 @@ ACTIONS = {
     'lantern_detail': ('选择从者看梦火详情', '从梦火名单切到七列，必要时筛选并翻页，核对卡面和开放等级后停在详情页。', True),
 }
 SERVANT = {'training_view', 'training_detail', 'lantern_view', 'lantern_detail'}
-PAIRS = {'ap_view':'ap_locate', 'full_view':'full_manage', 'ember_view':'ember_filter',
+PAIRS = {'tea_view':'tea_toggle', 'ap_view':'ap_locate', 'full_view':'full_manage', 'ember_view':'ember_filter',
          'ember_preview_view':'ember_preview',
          'training_view':'training_detail', 'lantern_view':'lantern_detail'}
 
@@ -79,26 +81,19 @@ def _apple(dev, cfg, frame, operate, log, show, authorize):
     _point(show, (None,image,None), (610,row+28), log)
 
 
-def _tea(frame, log, show):
-    a = frame[1]
-    if gear.panel(a):
-        item = gear.tea_switch(a)
-        require(item is not None, '出击道具弹窗内未找到唯一茶壶开关。')
-        point, state = item
-        log('道具弹窗 · 茶壶' + ('开启' if state else '关闭'))
-        _point(show,frame,point,log)
+def _tea(dev, frame, operate, log, show, authorize):
+    frame, control = teapot.observe(dev, first=frame)
+    state = '开' if control.enabled else '关'
+    log(('道具弹窗' if control.dialog else '队伍确认') + ' · 茶壶' + state)
+    _point(show, frame, control.point, log)
+    if not operate:
+        count = teapot.stock(frame[1], 0, launch_check.empty_item)
+        log(f'本机读取茶壶库存 · {count} 个。未调整开关。')
         return
-    require(gear.on_team(frame), '请停在队伍确认页或打开出击道具弹窗。')
-    state = gear.tea_state(a)
-    zero = launch_check.empty_item(a)
-    log('出击道具区域 · ' + ('识别到零库存' if zero else '未见零库存标记') +
-        (' · 灰色关闭开关可见' if launch_check._off_nearby(a) else ''))
-    if state is None:
-        log('当前帧未显示可辨认的茶壶，可能正轮显其他道具。')
-        return
-    log('茶壶 · ' + ('开启' if state else '关闭'))
-    count = 0 if zero else gear.stock(a,0,launch_check.empty_item)
-    log(f'本机读取茶壶库存 · {count} 个。未调整开关。')
+    target = '关' if control.enabled else '开'
+    authorize(f'茶壶当前为「{state}」，将切到「{target}」。只操作茶壶，不出击。游戏会保留开关设置。')
+    teapot.apply_control(dev, control, not control.enabled)
+    log(f'已核实茶壶切换到「{target}」，未出击。')
 
 
 def _full(frame, log, show):
@@ -324,8 +319,8 @@ def run(dev,cfg,frame,req,log,show,authorize):
         require(apguard.panel(a)=='confirm','请停在行动力回复确认框。')
         after = supply.proof(a)
         log('画面提示消耗 1 个圣晶石 · 恢复后 AP ' + (str(after) if after else '未读清') + ' · 未授权、未确认。')
-    elif mode=='tea_view':
-        _tea(frame,log,show)
+    elif mode in ('tea_view','tea_toggle'):
+        _tea(dev,frame,mode=='tea_toggle',log,show,authorize)
     elif mode=='full_view':
         _full(frame,log,show)
     elif mode=='full_manage':

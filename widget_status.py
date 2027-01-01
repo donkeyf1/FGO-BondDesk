@@ -2,6 +2,7 @@
 import threading
 import time
 import secrets
+from collections import deque
 from pathlib import Path
 
 import local_data
@@ -61,6 +62,8 @@ class RunDisplay:
         self.started = None
         self.elapsed = self.completed = self.total = self.first = self.last = 0
         self.amounts = None
+        self.tea_ranges = deque()
+        self.tea_target = self.tea_used = 0
         self._set_supply(None)
         self.reward_details = dict.fromkeys(_REWARD_DETAILS)
         self.rewards = []
@@ -196,13 +199,18 @@ class RunDisplay:
         if self.window:
             self.window.shutdown()
 
-    def begin(self, job, key, total, history, first, last, seed, *, title='', control=None, supply=None):
+    def begin(self, job, key, total, history, first, last, seed, *, title='', control=None, supply=None, steps=()):
         with self.lock:
             self.title, self.control = title, control
             self.can_resume = False
             self.resume_token = self.action_note = ''
             self.job, self.key, self.total = job, key, total
             self.first, self.last = first, last
+            # 只取本次启动范围。按已验证、按局号排序的编成段计数，不展开整份方案。
+            self.tea_ranges = deque((max(first, s['start']), min(last, s['end'])) for s in steps
+                                    if s.get('tea') and s['start'] <= last and s['end'] >= first)
+            self.tea_target = sum(b-a+1 for a, b in self.tea_ranges)
+            self.tea_used = 0
             self.completed = sum(b-a+1 for a, b in history.get('intervals', []))
             self.extra = sum(map(len, history.get('extras', {}).values()))
             self.completed += self.extra
@@ -272,7 +280,16 @@ class RunDisplay:
                 if extra:
                     self.extra += 1
                 else:
-                    self.cursor = (self.cursor if number is None else number) + 1
+                    settled = self.cursor if number is None else number
+                    # 提前收段的余量不计消耗。已结算的用壶局号从队首移除，补记也不会重计。
+                    while self.tea_ranges and self.tea_ranges[0][1] < settled:
+                        self.tea_ranges.popleft()
+                    if self.tea_ranges and self.tea_ranges[0][0] <= settled:
+                        _, end = self.tea_ranges.popleft()
+                        self.tea_used += 1
+                        if settled < end:
+                            self.tea_ranges.appendleft((settled+1, end))
+                    self.cursor = settled + 1
                 self.session_runs += 1
                 self.last_run = self.clock()
                 self.pulse()
@@ -295,6 +312,8 @@ class RunDisplay:
                        sessionRuns=self.session_runs, recovered=self.recovered,
                        bbcStatus=self._contact('bbc',now), deviceStatus=self._contact('device',now),
                        switches=self.switches, stalls=self.stalls, aiCalls=self.ai_calls, aiResolved=self.ai_resolved)
+        if self.tea_target:
+            metrics.update(teaUsed=self.tea_used, teaTarget=self.tea_target)
         if self.started is None:
             return metrics
         duration = max(0, int(now - self.last_run))
@@ -360,6 +379,8 @@ class RunDisplay:
                                    switches=self.switches,recovered=self.recovered,stalls=self.stalls,
                                    aiCalls=self.ai_calls,aiResolved=self.ai_resolved,apples=self.apples,
                                    applesEstimated=self.apples_estimated,applesUnknown=self.apples_unknown,seed=self.seed)
+                if self.tea_target:
+                    self.report.update(teaUsed=self.tea_used, teaTarget=self.tea_target)
             self.changed.notify_all()
 
     def state(self):

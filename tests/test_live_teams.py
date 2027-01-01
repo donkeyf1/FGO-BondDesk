@@ -141,8 +141,22 @@ class Teams(TestCase):
             with self.assertRaises(ValueError):
                 teams.compile_team(doc)
 
+    def test_tea_plan_can_roundtrip_and_new_segment_defaults_off(self):
+        doc=squad()
+        doc['segments'][0]['tea']=True
+        teams.append_segment(doc,0)
+        self.assertTrue(teams.valid_draft(doc))
+        steps=teams.compile_team(doc)
+        self.assertEqual([s['tea'] for s in steps],[True,False])
+        self.assertEqual(teams.compile_team(teams.from_steps(steps)),steps)
+        for bad in ('true',1,None,{},[]):
+            doc['segments'][0]['tea']=bad
+            self.assertFalse(teams.valid_draft(doc))
+            with self.assertRaisesRegex(ValueError,'茶壶'):
+                teams.compile_team(doc)
+
     def test_from_steps_refuses_lossy_conversion(self):
-        for pos, field, value in ((None, 'tea', True), (None, 'extra', 1), (0, 'form', '第一阶段'),
+        for pos, field, value in ((None, 'tea', 1), (None, 'extra', 1), (0, 'form', '第一阶段'),
                                   (0, 'condition', '限制'), (0, 'ce', '迦勒底之人'), (0, 'name', '其他名字'),
                                   (2, 'grand', '迦勒底之人 · 满破')):
             steps = teams.compile_team(squad())

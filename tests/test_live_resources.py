@@ -14,11 +14,12 @@ class Services(TestCase):
         self.dev.cancelled.return_value=False
         self.frame=(None,self.a,'confirm')
         self.dev.snap.return_value=self.frame
+        self.dev.peek.return_value=self.frame
         self.log=[]
         self.show=Mock()
         self.authorize=Mock()
         for name in ['bridge._request','lantern.spend','lantern.spend_selected','training.one','embers.sell_batch',
-                     'embers.archive_batch','apguard.replenish','gear.set_tea','ds_recovery.advise','subprocess.Popen']:
+                     'embers.archive_batch','apguard.replenish','teapot.set_tea','ds_recovery.advise','subprocess.Popen']:
             self.enterContext(patch(name,side_effect=AssertionError(name)))
 
     def go(self,key):
@@ -34,11 +35,11 @@ class Services(TestCase):
             self.assertFalse(r.ACTIONS[read][2])
             self.assertTrue(r.ACTIONS[write][2])
             self.assertEqual(read in r.SERVANT,write in r.SERVANT)
-        self.assertNotIn('tea_view',r.PAIRS)
+        self.assertEqual(r.PAIRS['tea_view'],'tea_toggle')
         self.assertNotIn('stone_view',r.PAIRS)
         for key,(_,_,active) in r.ACTIONS.items():
             if active:
-                with self.subTest(key=key),patch('bridge.settings',return_value={'apple_type':'gold'}),self.assertRaises(RuntimeError):
+                with self.subTest(key=key),patch('teapot.SCAN_SECONDS',0),patch('bridge.settings',return_value={'apple_type':'gold'}),self.assertRaises(RuntimeError):
                     self.go(key)
                 self.authorize.assert_not_called()
                 self.dev.run.assert_not_called()
@@ -62,7 +63,7 @@ class Services(TestCase):
             self.assertEqual([c.args[2] for c in self.dev.run.call_args_list],['swipe'])
 
     def test_tea_and_stone(self):
-        with patch('gear.tea_state',return_value=True),patch('gear.stock',return_value=4),patch('launch_check.empty_item',return_value=False):
+        with patch('teapot.tea_state',return_value=True),patch('teapot.stock',return_value=4),patch('launch_check.empty_item',return_value=False):
             self.go('tea_view')
             self.assertIn('4 个',' '.join(self.log))
         with patch('apguard.panel',return_value='confirm'),patch('supply.proof',return_value=102):
@@ -149,6 +150,7 @@ class Services(TestCase):
     def _sale_list(self):
         self.frame=(None,self.a,None)
         self.dev.snap.return_value=self.frame
+        self.dev.peek.return_value=self.frame
         self.sell=self.enterContext(patch('embers.sell',return_value=True))
         self.store=self.enterContext(patch('embers.store',return_value=False))
         self.empty=self.enterContext(patch('embers.empty',return_value=True))

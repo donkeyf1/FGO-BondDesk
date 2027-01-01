@@ -47,7 +47,7 @@ class Inspect(TestCase):
         self.assertIn('未识别到补给', self.show('supply', 'sv'))
 
     def test_confirm_tea_state(self):
-        with patch.object(li.gear, 'tea_state', return_value=False):
+        with patch.object(li.teapot, 'tea_state', return_value=False):
             self.assertIn('茶壶关闭', self.show('supply', 'confirm'))
             self.assertIn('出击道具识别', self.show('page', 'confirm'))
 

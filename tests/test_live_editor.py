@@ -27,6 +27,20 @@ class Drafts(TestCase):
         self.assertEqual(ed.read_draft(),(self.doc,1))
         with self.assertRaises(ValueError):ed.teams.compile_team(self.doc)
 
+    def test_tea_in_only_selected_segment_survives_draft(self):
+        ui=Mock(doc=self.doc,idx=1,dirty=False)
+        ui.tea.get.return_value=True
+        ed.Editor.change_tea(ui)
+        self.assertTrue(ui.dirty)
+        ed.save_draft(self.doc,1)
+        doc,index=ed.read_draft()
+        steps=ed.teams.compile_team(doc)
+        self.assertEqual([s['tea'] for s in steps],[False,True])
+        self.assertEqual(index,1)
+        ui.tea.get.return_value=False
+        ed.Editor.change_tea(ui)
+        self.assertNotIn('tea',self.doc['segments'][1])
+
     def test_corrupt_draft_preserved(self):
         self.path.parent.mkdir()
         self.path.write_bytes(b'{oops')

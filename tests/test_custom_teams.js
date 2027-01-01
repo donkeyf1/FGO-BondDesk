@@ -5,6 +5,19 @@ const c=require('../web/custom-teams.js');
 const {customBondRates}=require('../web/engine.js')();
 const {servants:s,ces}=globalThis.BOND_CATALOG;
 const read=x=>c.parse(JSON.stringify(x),s,ces);
+test('自定义茶壶 · 同队九段交替开关，文件不能越过可用上限',()=>{
+ const raw=c.example(),slots=raw.segments[0].slots;
+ raw.segments=Array.from({length:9},(_,i)=>({start:i+1,end:i+1,slots,tea:i%2===0}));
+ const saved=read(raw);
+ const run=n=>c.planFor(saved,{name:'演练',ap:40},s,ces,undefined,n);
+ assert.throws(()=>run(4),/共需 5 个茶壶/);
+ assert.throws(()=>run(undefined),/可用茶壶数/);
+ assert.deepEqual(run(5).steps.map(s=>s.tea),[true,false,true,false,true,false,true,false,true]);
+ assert.equal(run(9).steps.filter(s=>s.tea).length,5);
+ for(const bad of ['true',1,null,{}]){
+  raw.segments[0].tea=bad; assert.throws(()=>read(raw),/茶壶设置/);
+ }
+});
 test('自定义队伍 · 删除重叠区间或断档区间，保留后段长度与队伍',()=>{
  for(const end of [4,10,100]){
   const parts=read(c.example()).segments;

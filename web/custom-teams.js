@@ -41,7 +41,8 @@ function validate(raw,people,ces,inventory){
  let next=1,assist=-1;
  const segments=raw.segments.map((part,i)=>{
   const where='第 '+(i+1)+' 段';
-  object(part,['start','end','slots'],where);
+  object(part,['start','end','slots','tea'],where);
+  if('tea' in part&&typeof part.tea!=='boolean')fail(where+'的茶壶设置 tea 须为 true 或 false');
   const start=integer(part.start,where+'起始局'),end=integer(part.end,where+'结束局');
   if(start!==next)fail(where+'应从第 '+next+' 局开始，不能留空或重叠');
   if(end<start)fail(where+'结束局不能小于起始局');
@@ -68,7 +69,7 @@ function validate(raw,people,ces,inventory){
    }
    return {servant:p.id,ce:card(slot.ce,false),rewardCe:card(slot.rewardCe,true)};
   });
-  return {start,end,slots};
+  return part.tea?{start,end,slots,tea:true}:{start,end,slots};
  });
  return {format:FORMAT,name:raw.name.trim(),segments};
 }
@@ -91,19 +92,22 @@ function parse(text,people,ces,inventory){
  }
  return validate(raw,people,ces,inventory);
 }
-function planFor(input,quest,people,ces,inventory){
+function planFor(input,quest,people,ces,inventory,teaCount=0){
  const data=validate(input,people,ces,inventory);
  const runs=data.segments.at(-1).end;
+ const need=data.segments.reduce((n,s)=>n+(s.tea?s.end-s.start+1:0),0);
+ if(need&&(!Number.isSafeInteger(teaCount)||need>teaCount))
+  fail('这套队伍共需 '+need+' 个茶壶，超过「可用茶壶数」。请调整编成页的数量或取消部分区间的茶壶。');
  if(quest.singleRun&&runs>1)fail('所选关卡只能执行一局');
  if(!quest.name?.trim())fail('请先在编成页选择关卡');
  const ceMap=new Map(ces.map(c=>[c.id,c]));
  const card=id=>id?{id,name:ceMap.get(id).name,level:1}:null;
- const steps=data.segments.map(({start,end,slots},i)=>{
+ const steps=data.segments.map(({start,end,slots,tea=false},i)=>{
   const members=slots.map(s=>s===support?null:s.servant);
   const cards=slots.map(s=>s===support?[null,null]:[card(s.ce),card(s.rewardCe)]);
   const grand=slots.flatMap((s,j)=>s.rewardCe?[j]:[]);
   return {runs:end-start+1,formationIndex:i,members,cards,grand,supportIndex:slots.indexOf(support),
-   gains:[],milestones:[],reached:[],reached15:[],bond15:[],tea:false,formLabels:slots.map(()=>''),forms:slots.map(()=>null),
+   gains:[],milestones:[],reached:[],reached15:[],bond15:[],tea,formLabels:slots.map(()=>''),forms:slots.map(()=>null),
    servantCosts:slots.map(()=>0),formCoverage:slots.map(()=>[]),cost:null};
  });
  return {customTeams:data,runs,steps,ap:runs*(quest.ap||0),switches:steps.length-1,feeds:[],quartz:0,total:0,
@@ -118,7 +122,7 @@ function example(){
 function guide(people,ces){
  return ['# 羁绊手帐 · 自定义队伍配置','',
  '## 给 AI 的指令','请按我提供的上场名单、礼装和局数安排分段。只输出一个有效的 UTF-8 JSON 对象，不要 Markdown 围栏、说明、注释、重复字段或尾随逗号。只能使用下方名称表中的完整名称或手帐 ID。若我给了昵称、重名或信息不足，先向我确认。不要猜测持有情况。','',
- '## 文件格式','- 顶层只写 format、name、segments。format 固定为 "bond-desk-teams/1"。name 是 1 至 60 字的配置名。文件不超过 2 MB。','- segments 为 1 至 500 个区间。每段只写 start、end、slots。起止局为 1 至 999999 的整数，两端都包含。第一段从 1 开始，下一段起始局等于上一段结束局加一。中途启动可在结果页修改起始局。','- slots 是长度为 6 的数组，依次对应游戏 1–6 号位。每段有且仅有一个字符串 "助战"，各段位置相同，并与 BBC 一致。助战和助战礼装由 BBC 选择。','- 其他五项为对象。servant 必填，ce 表示通常礼装，rewardCe 表示冠位报酬提升礼装。二者可省略或填 null，表示空栏，会卸除原有礼装。保留牵绊礼装栏。只有具备对应栏位的冠位从者才能设置 rewardCe。','- ID 为手帐内部数字 ID，不是图鉴编号。只支持手帐可识别的满破礼装，名称不加“满破”。每段自有从者不得重复，同段自有通常与报酬栏合并计数，每种满破五星限一张，其他满破礼装按已知库存。英灵肖像、英灵逢魔等受限系列各限一张。不同段可复用。','- 不写关卡、账号、脚本、设备、密钥、梦火、补给或其他授权。配置仅排队，不计算羁绊收益。','',
+ '## 文件格式','- 顶层只写 format、name、segments。format 固定为 "bond-desk-teams/1"。name 是 1 至 60 字的配置名。文件不超过 2 MB。','- segments 为 1 至 500 个区间。每段写 start、end、slots。可选 tea 字段，只能填布尔值 true 或 false。留空默认不用茶壶，true 代表本段每局 1 个。合计不能超过编成页的可用茶壶数。导入不会授权使用道具。起止局为 1 至 999999 的整数，两端都包含。第一段从 1 开始，下一段起始局等于上一段结束局加一。中途启动可在结果页修改起始局。','- slots 是长度为 6 的数组，依次对应游戏 1–6 号位。每段有且仅有一个字符串 "助战"，各段位置相同，并与 BBC 一致。助战和助战礼装由 BBC 选择。','- 其他五项为对象。servant 必填，ce 表示通常礼装，rewardCe 表示冠位报酬提升礼装。二者可省略或填 null，表示空栏，会卸除原有礼装。保留牵绊礼装栏。只有具备对应栏位的冠位从者才能设置 rewardCe。','- ID 为手帐内部数字 ID，不是图鉴编号。只支持手帐可识别的满破礼装，名称不加“满破”。每段自有从者不得重复，同段自有通常与报酬栏合并计数，每种满破五星限一张，其他满破礼装按已知库存。英灵肖像、英灵逢魔等受限系列各限一张。不同段可复用。','- 不写关卡、账号、脚本、设备、密钥、梦火、补给或其他授权。配置仅排队，不计算羁绊收益。','',
  '## 导入与执行','在目标关卡打开「自定义队伍」→「导入配队」，核对持有、冠位、COST、关卡限制和灵基形象。点「应用到结果」后，每段对应一个编队编号，可分别绑定 BBC 脚本。需使脚本依赖位置与队伍一致。先用「只读检查」。只换当前起始局的队伍选「只换队」，自动跨段选「一键启动周回」。继续未完成的任务请用「上次周回」，重新应用会创建新任务。','',
  '## 示例',JSON.stringify(example(),null,2),'','## 从者名称表（ID 和正式名称）',...people.map(p=>p.id+' '+p.name+'　No.'+p.no+' '+(globalThis.BOND_QUEST_CLASSES?.icons?.[p.classId]?.label||'')),'','## 满破礼装名称表（ID 和正式名称）',...ces.map(c=>c.id+' '+c.name)].join('\n');
 }
@@ -213,14 +217,15 @@ function drawTabs(){
  const tabs=by('list');
  tabs.replaceChildren(...draft.segments.map((a,i)=>{
   const b=button('',()=>{idx=i;draw()});
-  b.append(element('small','编队 '+(i+1)),element('strong','第 '+(a.start||'?')+'–'+(a.end||'?')+' 局'));
+  b.append(element('small','编队 '+(i+1)+(a.tea?' · 茶壶':'')),element('strong','第 '+(a.start||'?')+'–'+(a.end||'?')+' 局'));
   const issue=rangeIssue(draft.segments,i);
   if(issue)b.append(element('small',issue,'ct-conflict'));
   b.setAttribute('aria-pressed',String(i===idx));return b;
  }));
  by('remove').disabled=draft.segments.length===1;
  by('add').disabled=draft.segments.length>=MAX;
- by('total').textContent=draft.segments.length+' 段';
+ const pots=draft.segments.reduce((n,s)=>n+(s.tea?Math.max(0,s.end-s.start+1):0),0);
+ by('total').textContent=draft.segments.length+' 段'+(pots?' · 茶壶 '+fmt(pots)+' 个':'');
  note();
 }
 function choice(item,isPerson){
@@ -342,6 +347,7 @@ function pick(pos,field){
 function draw(){
  const a=draft.segments[idx];
  by('name').value=draft.name;
+ by('tea').checked=a.tea===true;
  for(const k of ['start','end'])by(k).value=a[k]||'';
  const pos=a.slots.indexOf(support)+1;
  by('assist').value=pos;
@@ -400,6 +406,11 @@ const supportButtons=Array.from(by('assist').options,opt=>{
 });
 by('support-bar').append(...supportButtons);
 by('assist').onchange=e=>setSupport(Number(e.target.value));
+by('tea').onchange=e=>{
+ const seg=draft.segments[idx];
+ if(e.target.checked)seg.tea=true;else delete seg.tea;
+ remember();drawTabs();
+};
 by('add').onclick=()=>{
  const last=draft.segments.at(-1);
  if(!Number.isSafeInteger(last.end)||last.end<1||last.end>=LIMIT)return notify('请先核对末段结束局。',true);
@@ -457,14 +468,14 @@ by('file').onchange=async e=>{
 by('apply').onclick=()=>{
  try{
   if(busy()||reading||context!==$('quest').value)fail('当前任务或关卡已改变，请关闭后再打开。');
-  const {quest,frontBonus,eventBonus}=configFromForm();
-  const plan=planFor(draft,quest,people,ces,lineupCEInventory());
+  const {quest,frontBonus,eventBonus,teaCount,multiplier}=configFromForm();
+  const plan=planFor(draft,quest,people,ces,lineupCEInventory(),teaCount);
   if(quest.fixedSupport&&quest.supportPosition>0&&quest.supportPosition!==plan.steps[0].supportIndex+1)fail('本关要求助战位为 '+quest.supportPosition+' 号位。');
   if(quest.supportPosition<0)fail('这个关卡不允许使用助战。');
   if(result?.customTeams&&JSON.stringify(result.customTeams)===JSON.stringify(plan.customTeams)&&resultConfig?.quest.name===quest.name&&
      $('result-stale').hidden&&!confirm('当前结果已是这套配队。重新应用会新建任务并从第 1 局开始。继续原进度请取消并返回结果。'))return;
   resultLoadToken++;rotationCache={};showingFewer=false;restoredPreview=false;
-  resultConfig={quest,mode:'runs',runLimit:plan.runs,formationCount:plan.steps.length,level:15,multiplier:1,frontBonus,eventBonus};
+  resultConfig={quest,mode:'runs',runLimit:plan.runs,formationCount:plan.steps.length,level:15,teaCount,multiplier,frontBonus,eventBonus};
   result=plan;resultFingerprint=currentPlanFingerprint();
   renderResult({switchTab:true,scroll:true});
   main.close();

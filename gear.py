@@ -1,4 +1,4 @@
-"""国服确认页。御主服以本地 BBC 的 SN 和男女图标为准，道具只操作茶壶。"""
+"""国服确认页。御主服以本地 BBC 的 SN 和男女图标为准。"""
 import json
 import time
 from pathlib import Path
@@ -251,83 +251,3 @@ def choose_master(dev,name,icons):
     # 已在装备页按目标服装的大图复核两次。确认页的缩略图只用于下次跳过重复选择。
     require(on_team(final),'选择御主服后未返回队伍确认页，请检查游戏弹窗。')
     dev.log('已选中御主服 · '+name+'，已返回队伍确认页。')
-
-
-def tea_switch(a):
-    """定位道具设置中唯一的茶壶，不依赖道具个数或次序。"""
-    if not panel(a):return None
-    m=cv2.matchTemplate(a[278:497,285:990],REF['pot'],cv2.TM_CCOEFF_NORMED)
-    _,s,_,(x,y)=cv2.minMaxLoc(m)
-    if s<.93:return None
-    m[max(0,y-12):y+13,max(0,x-19):x+20]=0
-    if m.max()>.90:return None
-    x+=285+127
-    y+=278+28
-    for state,key in ((False,'off'),(True,'on')):
-        if match(a,x-22,y-22,key,18):return (x,y),state
-    return None
-
-
-def tea_state(a):
-    import navigation
-    if not match(a,760,650,'tea',10):return None
-    button=a[657:701,862:906]
-    if cv2.absdiff(button,navigation.REF['off']).mean()<8:return False
-    if (button[:,:,2].astype('int16')-button[:,:,0]>80).mean()>.23:return True
-    return None
-
-
-def tea_frame(dev):
-    deadline=time.monotonic()+8
-    last=None
-    while time.monotonic()<deadline:
-        frame=dev.peek()
-        require(on_team(frame),'出击道具核验时离开队伍确认页，未点击。')
-        a=frame[1]
-        state=tea_state(a)
-        if state is not None and state is last:return a,state
-        last=state
-        time.sleep(.14)
-    return None,None
-
-
-def stock(a,runs,empty):
-    require(not empty(a),'本段需要茶壶，当前持有 0 个，未启动 BBC。')
-    import lantern
-    reads=lantern.read(a,[(808,676,853,696),(810,675,853,697)])
-    nums=[int(t) for t,c in reads if t.isdecimal() and len(t)<=3 and c>=.87]
-    require(nums and len(set(nums))==1,'无法核实茶壶库存，请检查游戏持有数。')
-    require(nums[0]>=runs,f'本段需要 {runs} 个茶壶，当前持有 {nums[0]} 个，未启动 BBC。')
-    return nums[0]
-
-
-def set_tea(dev,want,runs,empty):
-    a,state=tea_frame(dev)
-    if state is None:
-        require(not want,'本段需要茶壶，但未找到可用的茶壶开关。')
-        dev.log('未看到茶壶开关，保留其他出击道具设置。')
-        return
-    if want:dev.log(f'本段预计使用 {runs} 个茶壶，已核对库存 {stock(a,runs,empty)} 个。')
-    if state!=want:_switch_tea(dev,state,want)
-    dev.log('茶壶已核对 · '+('开' if want else '关')+'，其他道具沿用游戏设置。')
-
-
-def _switch_tea(dev,state,want):
-    # 单一道具直接切换，多种道具弹出菜单。动画期间不对轮播区重发点击。
-    # BBC 空闲检查和库存 OCR 可能跨过一轮图标，先重取稳定的茶壶帧。
-    dev.guard()
-    _,live=tea_frame(dev)
-    require(live is state and not dev.cancelled(),'茶壶状态已改变，未点击。')
-    dev.run('shell','input','tap',884,679)
-    time.sleep(.85)
-    frame=dev.snap()
-    if panel(frame[1]):
-        loc=tea_switch(frame[1])
-        require(loc is not None and loc[1]==state,'未核实独立茶壶开关，未调整其他道具。')
-        point=loc[0]
-        tap(dev,point,lambda f:tea_switch(f[1])==loc)
-        tap(dev,(640,564),lambda f:tea_switch(f[1])==(point,want),.84)
-    else:
-        require(on_team(frame),'未识别出击道具设置页，不重复操作。')
-    _,after=tea_frame(dev)
-    require(after is want,'未核实茶壶开关切换结果，不重复点击。')

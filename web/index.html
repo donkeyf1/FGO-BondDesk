@@ -29,6 +29,8 @@
   <script defer src="advanced.js"></script>
   <script defer src="bond-ce-names.js"></script>
   <script defer src="run-report.js"></script>
+  <link rel="stylesheet" href="release-update.css">
+  <script defer src="release-update.js"></script>
   <script defer src="actions.js"></script>
   <script defer src="diagnostics.js"></script>
   <link rel="stylesheet" href="custom-teams.css">
@@ -41,10 +43,18 @@
       <div class="header-data">
         <span class="version" id="version"></span>
         <button type="button" id="update-team" disabled>更新编成资料</button>
+        <button id="release-pill" type="button" aria-haspopup="dialog" hidden>
+          <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 15V5m-4 4 4-4 4 4"/><circle cx="10" cy="10" r="8"/></svg>
+          <span id="release-label"></span>
+        </button>
         <button type="button" id="desk-gear"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 5h16M2 15h16"/><circle cx="7" cy="5" r="2.6" fill="#1e4851"/><circle cx="13" cy="15" r="2.6" fill="#1e4851"/></svg>设置</button>
       </div>
     </div>
     <p class="shell header-status" id="team-update-status" role="status" hidden></p>
+    <p class="shell header-status" id="release-result" role="status" hidden>
+      <span id="release-result-text"></span>
+      <button type="button" id="release-dismiss" aria-label="关闭更新结果">×</button>
+    </p>
     <p class="shell header-status" id="ds-screen-upgrade" role="status" hidden>AI 恢复可发送完整游戏画面。此设备沿用旧版遮挡，可在「设置 → 高级选项」确认发送范围。</p>
     <p class="shell header-status" id="app-update-controls" hidden>
       <button type="button" id="app-update">检查程序更新</button>
@@ -93,9 +103,33 @@
     <p class="desk-description" id="paper-text" role="status">选定目录后，自动读取新生成的 toplogin 文件。</p>
   </div>
 </section>
+<dialog class="desk-dialog" id="release-dialog" aria-labelledby="release-title" aria-describedby="release-versions">
+  <div class="rel-head">
+    <img src="app.svg" width="46" height="46" alt="">
+    <div><h2 id="release-title">检查更新</h2><p id="release-versions">羁绊手帐 · Windows x64</p></div>
+    <button type="button" class="desk-close" id="release-close" aria-label="关闭更新窗口">×</button>
+  </div>
+  <div id="release-info" hidden>
+    <div class="rel-intro"><h3>更新内容</h3><span id="release-meta"></span></div>
+    <div id="release-notes" role="region" aria-label="版本说明" tabindex="0"></div>
+    <button id="release-expand" type="button" aria-controls="release-notes" aria-expanded="false" hidden>展开全部</button>
+  </div>
+  <div id="release-transfer" hidden>
+    <div class="rel-intro"><strong id="release-stage"></strong><span id="release-amount"></span></div>
+    <progress id="release-progress" aria-label="下载进度"></progress>
+  </div>
+  <p id="release-message" role="status"></p>
+  <div class="rel-actions">
+    <a id="release-page" target="_blank" rel="noopener noreferrer" href="https://github.com/donkeyf1/FGO-BondDesk/releases/latest">GitHub 发布页 ↗</a>
+    <button id="release-reveal" type="button" hidden>打开文件夹</button>
+    <button id="release-later" type="button">关闭</button>
+    <button id="release-action" type="button" hidden></button>
+  </div>
+</dialog>
 <dialog class="desk-dialog" id="desk-about" aria-labelledby="desk-about-title">
   <div class="desk-dialog-head"><h2 id="desk-about-title">关于羁绊手帐</h2><button type="button" class="desk-close" id="about-close" aria-label="关闭关于">×</button></div>
-  <p class="note">FGO Bond Desk · Windows x64 · 1.1.2 正式版</p>
+  <p class="note">FGO Bond Desk · Windows x64 · 1.1.3 正式版</p>
+  <button type="button" id="release-about" class="desk-link" aria-haspopup="dialog" hidden>检查更新</button>
   <div class="desk-safety">
     <strong>桌面版开发与维护 · <span id="author-name">donkey</span></strong>
     <p><a id="author-video" href="https://www.bilibili.com/video/BV1ZCStznEpG/" target="_blank" rel="noopener noreferrer">在 B 站观看使用教程 ↗</a></p>
@@ -185,8 +219,16 @@
     <p id="diag-status" role="status"></p>
   </div>
   <p class="note" id="desk-error" role="status"></p>
+  <div id="release-settings" hidden>
+    <button type="button" class="desk-link" id="release-check" aria-haspopup="dialog">
+      <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 15V5m-4 4 4-4 4 4"/><circle cx="10" cy="10" r="8"/></svg>
+      <span>检查更新</span>
+    </button>
+    <span id="release-summary"></span>
+    <label class="check"><input id="release-auto" type="checkbox" checked>启动时自动检查更新</label>
+  </div>
   <div class="desk-dialog-head"><button type="button" id="desk-forget" class="desk-link">清除本机账号缓存</button><button type="button" class="primary" id="desk-save">完成</button></div>
-  <p class="desk-foot">羁绊手帐 · Windows 1.1.2 正式版 · 非官方工具<span id="desk-build"></span><br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
+  <p class="desk-foot">羁绊手帐 · Windows 1.1.3 正式版 · 非官方工具<span id="desk-build"></span><br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
 </dialog>
 <dialog class="desk-dialog" id="desk-picker" aria-labelledby="pick-title">
   <div class="desk-dialog-head"><h2 id="pick-title">选择历史数据</h2><button type="button" id="pick-close" class="desk-close" aria-label="关闭">×</button></div>
@@ -464,7 +506,8 @@
     <p class="note">换段优先返回「上次执行」。没有标记时，按方案完整关卡名和难度在列表中查找。周回期间请勿切换关卡。</p>
     <p class="note" id="rot-remember"></p>
     <div class="rotation-row"><strong>出击道具</strong><label class="check"><input type="checkbox" id="rot-items" autocomplete="off">允许自动使用出击道具</label></div>
-    <p class="note">开启后，按每段规划开关茶壶，库存不足时暂停。其他道具沿用游戏开关。未授权时，须关闭开关或确认库存为零。</p>
+    <div id="rot-tea-plan" class="rotation-led"></div>
+    <p class="note">自动周回按每段计划开关茶壶，补刷时关闭。库存不足时暂停，其他道具沿用游戏开关。未授权时须关掉道具或确认库存为零。</p>
     <div class="rotation-row"><strong>AP 补给</strong><label class="check"><input type="checkbox" id="rot-stone" autocomplete="off">本次允许使用圣晶石</label></div>
     <div id="rot-stone-options" hidden>
       <div class="rotation-row"><select aria-label="圣晶石补给策略" id="rot-strategy"><option value="after">全部苹果用完后碎石</option><option value="direct">直接碎石</option></select>
@@ -552,7 +595,7 @@
     <label>起始局<input id="ct-start" type="number" min="1" max="999999"></label>
     <label>结束局<input id="ct-end" type="number" min="1" max="999999"></label>
     <label>助战位置<select id="ct-assist"><option value="1">1 号位</option><option value="2">2 号位</option><option value="3">3 号位</option><option value="4">4 号位</option><option value="5">5 号位</option><option value="6">6 号位</option></select></label></div>
-    <div class="ct-line"><b id="ct-count"></b><button id="ct-fill" type="button">带入当前编成</button><button id="ct-remove" type="button">删除本段</button></div>
+    <div class="ct-line"><b id="ct-count"></b><label class="check"><input id="ct-tea" type="checkbox">本段使用茶壶</label><button id="ct-fill" type="button">带入当前编成</button><button id="ct-remove" type="button">删除本段</button></div>
     <div id="ct-grid"></div>
     <p class="note">各段共用助战位。仅支持满破礼装，空栏会卸除原礼装，牵绊礼装保留。请核对持有、冠位、形象和 COST。</p>
    </section>

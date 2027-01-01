@@ -57,6 +57,18 @@ class LivePlan(TestCase):
         plan['segments'][0]['slots'][0]['ce'] = None
         self.assertEqual(self.read(plan)[0]['slots'][0]['ce'], '')
 
+    def test_optional_tea_is_not_an_authorization(self):
+        doc=example()
+        doc['segments'][0]['tea']=True
+        doc['segments'][1]['tea']=False
+        self.assertEqual([s['tea'] for s in self.read(doc)],[True,False])
+        for field,value in [('tea',1),('tea','false'),('tea',None),('allow_items',True)]:
+            with self.subTest(field=field,value=value):
+                bad=example()
+                bad['segments'][0][field]=value
+                with self.assertRaises(ValueError):
+                    self.read(bad)
+
     def test_bad_boundaries_and_support(self):
         for start in (True, 0, 10, 12, 1000000):
             plan = example()

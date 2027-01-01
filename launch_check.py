@@ -34,7 +34,11 @@ def _off_nearby(a):
 def verify_launch(dev, team, *, clock):
     import gear
     if team.get('allow_items') is True and 'tea' in team:
-        gear.set_tea(dev,team['tea'],team['runs'],empty_item)
+        import diagnostics
+        import teapot
+        diagnostics.phase('茶壶开关')
+        teapot.set_tea(dev,team['tea'],team['runs'],empty_item)
+        diagnostics.phase('出击准备')
     started=clock.monotonic()
     allowed=team.get('allow_items') is True
     seen_zero=False
@@ -48,7 +52,11 @@ def verify_launch(dev, team, *, clock):
         require(k=='confirm','已离开队伍确认页，未启动 BBC。')
         if allowed:
             require(not gear.panel(a),'出击道具设置页仍未关闭。')
-            if 'tea' not in team:dev.log('已允许游戏自动使用出击道具，未改变游戏开关。')
+            if 'tea' in team:
+                # 复用最终核对阵容的这一帧。其他道具轮显时不等、不点、不改。
+                visible=teapot.tea_state(a)
+                require(visible is None or visible is team['tea'], '出击前茶壶开关已变化，未启动 BBC。')
+            else:dev.log('已允许游戏自动使用出击道具，未改变游戏开关。')
             break
         now=clock.monotonic()
         require(now-started<=12,uncertain)

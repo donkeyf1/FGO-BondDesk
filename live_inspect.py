@@ -8,6 +8,7 @@ import cevision as ce
 import embers
 import filters
 import gear
+import teapot
 import lantern
 import lineup
 import navigation as nav
@@ -120,9 +121,9 @@ def _supply(a):
                 out.append('果实图标位置不明确。')
         return out
     if gear.panel(a):
-        tea = gear.tea_switch(a)
+        tea = teapot.tea_switch(a)
         return ['出击道具 · 茶壶' + (('开启' if tea[1] else '关闭') if tea else '状态不明')]
-    tea = gear.tea_state(a)
+    tea = teapot.tea_state(a)
     if tea is not None:
         return ['出击道具 · 茶壶' + ('开启' if tea else '关闭')]
     screens = ((embers.qp_limit, '变还 · QP 上限提醒'), (embers.sold_page, '变还 · 完成回执'),
@@ -178,7 +179,7 @@ def _page(a, page, cfg):
         out = ['当前页面 · ' + PAGES[page]]
         if page in ('confirm','edit','arrange','dialog'):
             out.append('可测试 · 队伍与礼装识别')
-            if page == 'confirm' and gear.tea_state(a) is not None:
+            if page == 'confirm' and teapot.tea_state(a) is not None:
                 out.append('可测试 · 出击道具识别')
         elif page in cardlayout.TARGET:
             state = filters.button(a, page)

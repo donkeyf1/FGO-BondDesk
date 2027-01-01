@@ -70,6 +70,9 @@ function rotationBundle() {
     if (total !== plan.runs || feeds.some(f => !boundaries.has(f.afterRun))) {
       return fail('总局数或梦火时间与编队边界不一致，已停止。');
     }
+    if (Number.isSafeInteger(resultConfig.teaCount) && teaRange(plan,1,total).count > resultConfig.teaCount) {
+      return fail('方案安排的茶壶超过可用茶壶数，请重新计算。');
+    }
     const quote = value => '"' + String(value).replaceAll('"', '""') + '"';
     const csv = '\uFEFF' + rows.map(row => row.map(quote).join(',')).join('\r\n');
     const data = {format: 'fgo-bond-rotation/1', quest, runs: total, feedCount, feeds, steps, csv};
@@ -279,6 +282,31 @@ function liveRewards(rec,history,receipts,lookup,quartzFor){
 function stageIndex(plan,next){
   let sum=0;
   return plan.steps.findIndex(row=>(sum+=row.runs)>=next);
+}
+function teaRange(plan,first,last){
+  let pos=1,count=0;
+  const spans=[];
+  for(const step of plan.steps){
+    if(pos>last)break;
+    const start=Math.max(first,pos),end=Math.min(last,pos+step.runs-1);
+    pos+=step.runs;
+    if(step.tea!==true||start>end)continue;
+    count+=end-start+1;
+    const prev=spans.at(-1);
+    if(prev&&prev[1]+1===start)prev[1]=end;
+    else spans.push([start,end]);
+  }
+  return {count,spans};
+}
+function teaSummary(plan,first,last,allowed){
+  const {count,spans}=teaRange(plan,first,last);
+  if(!count)return allowed?'本次不用茶壶，出击前自动关。':'本次不用茶壶。';
+  const formatSpan=([a,b])=>a===b?String(a):a+'–'+b;
+  const when=spans.length<=6?spans.map(formatSpan).join('、'):
+    spans.slice(0,4).map(formatSpan).join('、')+'、…、'+formatSpan(spans.at(-1));
+  const range='第 '+when+' 局'+(spans.length>6?'（共 '+spans.length+' 段）':'');
+  return '计划使用茶壶 '+fmt(count)+' 个 · '+range+
+    (allowed?'自动开'+(count<last-first+1?'，其余局自动关。':'。'):'。请勾选「允许自动使用出击道具」。');
 }
 // 跨抓包重算只需本方案的站位、每局加点、开放时点，无需保留历次账号快照。
 function replayPlan(rec){
@@ -1772,6 +1800,7 @@ function refreshRange(){
   forecast(ok?count*cost:0);
   text('rot-span',ok?'第 '+(n+1)+' 段起 · 共 '+fmt(count)+' 局'+(cost?' · 预计 '+fmt(count*cost)+' AP':''):
     finished||a>plan.runs?'本方案已完成':'请核对起始局和结束局');
+  text('rot-tea-plan',ok?teaSummary(plan,a,z,ui('rot-items').checked):'');
   const receipts=(r.profile && paper?.profile===r.profile ? paper.verified : [])??[];
   const events=ok?pendingLanternEvents(plan,receipts,a,z):[];
   const first=events[0];
@@ -2145,7 +2174,7 @@ async function proceed(mode){
         if(embers)msg.push(globalThis.emberUI.describe());
         if(training.length)msg.push('强化目标为 '+data.training.map(t=>t.name+' #'+t.id+' 至 Lv.'+t.level).join('、')+'。按游戏内自动配置选择种火星级，BBC 直接确认强化。请先检查游戏推荐设置，手帐不逐张核对。单批可能超过目标等级，不会自动再临或使用圣杯。'+
           (embers.limit?'强化、存放和变还共用上限。推荐数量超过剩余额度时会减选，无法确认数量时不提交。':''));
-        msg.push(allowItems?'允许使用出击道具。手帐按方案开关茶壶，其他道具沿用游戏开关。请核对库存与授权。':'出击道具未授权。若开关开启且未确认库存为零，将暂停。');
+        msg.push(allowItems?teaSummary(r.plan,first,lastRun,true)+'其他出击道具沿用游戏开关。':'出击道具未授权。若开关开启且未确认库存为零，将暂停。');
         if(data.auto){
           if(data.catchUp)msg.push('梦火目标未达标时，原队由 BBC 满绊停止，每批最多 10 局，旧助战版逐局补刷，可能额外消耗 AP 和苹果。补刷不开茶壶，不占下一段局数。');
           const supply=lanternSupply(r,data.events.length);
@@ -2197,7 +2226,7 @@ async function pause(){
   }catch(e){alert(e.message+' 请检查 BBC，必要时手动停止。');}
 }
 async function poll(){
-  if(checking||!loaded||processing)return;
+  if(checking||!loaded||processing||globalThis.bondDeskUpdates?.installing)return;
   checking=true;
   const v=view, key=v?.key||last?.key||'';
   const prev=job, before=connected;
@@ -2261,6 +2290,16 @@ async function init(){
     ui('paper-auto').checked=localStorage.getItem('bond-rotation-paper')==='on';
   }catch{}
   saveAccountLabel();
+  globalThis.bondDeskUpdates?.attach(call,async()=>{
+    // Give a short, already in-flight status request time to finish.
+    for(let n=0;checking&&n<20;n++)await new Promise(resolve=>setTimeout(resolve,60));
+    if(job.busy||worker||updatingGameData||processing||paperReading||choosing||manualGate||
+       widgetSaving||linkChecking||desk?.installer?.busy)
+      throw new Error('手帐正在执行任务，请等任务结束后再重启更新。');
+    if(!cacheReady)throw new Error('正在加载本机设置，请稍后重试。');
+    savePlannerCache(questProfiles.has($('quest').value));
+    if(!ui('cache-warning').hidden)throw new Error('未能保存当前设置，已取消重启。请检查本机存储空间。');
+  });
   ui('rot-first').oninput=ui('rot-last').oninput=refreshRange;
   ui('rot-segment').onclick=()=>{
     if(!view)return;

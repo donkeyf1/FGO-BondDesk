@@ -122,6 +122,9 @@ class JournalTest(unittest.TestCase):
     def test_current_module_and_transition_are_visible_in_export(self):
         dg.start('auto', self.plan, 1, 2)
         dg.phase('出击准备')
+        dg.phase('茶壶开关')
+        self.assertIn('手帐当前模块为茶壶开关',dg.recovery_progress())
+        dg.phase('出击准备')
         dg.phase('战斗与结算')
         dg.phase('do-not-include-private-input')
         dg.error('run', RuntimeError('test'))
@@ -130,6 +133,7 @@ class JournalTest(unittest.TestCase):
         page = archive['故障索引.html'].decode('utf8')
         self.assertIn('模块 战斗与结算', page)
         self.assertIn('进入模块 · 出击准备', page)
+        self.assertIn('进入模块 · 茶壶开关', page)
         self.assertNotIn(b'do-not-include-private-input', b''.join(archive.values()))
 
     def test_separate_capture_and_export_consent(self):

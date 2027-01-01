@@ -18,7 +18,7 @@ GROUPS = {
     'ce': ('礼装选择与转移', 'batch_equipment bond_emblem card_feedback ce_conflict ce_paging remove_equips transfer'),
     'scripts': ('BBC 匹配与启动', 'auto_match scriptbank bbc_start'),
     'gear': ('御主装备', 'gear'),
-    'supply': ('AP 补给与出击道具', 'apguard itemguard supply'),
+    'supply': ('AP 补给与出击道具', 'apguard itemguard teapot supply'),
     'lantern': ('梦火与中断续接', 'lantern_resume lantern_picker'),
     'embers': ('满仓与种火处理', 'ember_engine embers overflow feedback'),
     'battle': ('监控、奖励与满绊', 'battle_monitor rotation stagegoals reward_review monitoring'),

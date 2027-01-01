@@ -11,6 +11,7 @@ import runner
 import stagegoals
 import watch
 import stalled_game
+import teapot
 import widget_events
 from device import require
 from runstate import Interrupt, Run
@@ -64,11 +65,9 @@ def prepare(run: Run, *, extra=False):
 def _preflight(run: Run, batch: Batch, count: int):
     dev, team = run.dev, batch.team
     batch.resume_frame = None
+    team.update(teapot.directive(run.step, count, extra=batch.extra,
+                                allowed=run.bundle.get('_allow_items', False)))
     run.log(bridge.set_count(count))
-    team['allow_items'] = run.bundle.get('_allow_items', False)
-    tea = not batch.extra and bool(run.step.get('tea'))
-    require(not tea or team['allow_items'] is True, '本段指定了茶壶，请先核对出击道具。')
-    team.update(tea=tea, runs=count)
     if run.in_battle:
         run.services.refresh_apple(dev)
         if run.live_battle:

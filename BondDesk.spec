@@ -8,6 +8,13 @@ import runpy
 identity = Path(workpath) / 'build-id.txt'
 identity.write_text(runpy.run_path(str(p/'build_identity.py'))['fingerprint'](p), encoding='ascii')
 media.append((str(identity),'.'))
+# Independently bootable so Windows can release BondDesk.exe and every loaded runtime DLL.
+u=Analysis([str(p/'update_worker.py')],pathex=[str(p)],binaries=[],datas=[],
+           hiddenimports=[],hookspath=[],hooksconfig={},runtime_hooks=[],
+           excludes=['tkinter','numpy','cv2','PIL','win32com','pip','setuptools','IPython'],noarchive=False,optimize=0)
+worker=EXE(PYZ(u.pure),u.scripts,u.binaries,u.datas,[],name='BondDeskUpdate',console=False,
+           strip=False,upx=False,icon=str(p/'BondDesk.ico'))
+media.append((worker.name,'.'))
 a=Analysis([str(p/'desktop.py')],pathex=[str(p)],binaries=[],datas=media,
    hiddenimports=['tkinter.filedialog','lantern','cv2','numpy'],hookspath=[],hooksconfig={},
    runtime_hooks=[],excludes=['IPython','matplotlib','pandas','scipy','pytest','sphinx','notebook','win32com','torch','tensorflow','pytz','tornado','jupyter','numpy.tests','setuptools','pydoc','idlelib','onnxruntime','pip','PyQt5','PyQt6','PySide6'],noarchive=False,optimize=0)

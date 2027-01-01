@@ -1,0 +1,62 @@
+/* Desktop checks are separate from game data refreshes and BBC settings. */
+#release-pill, #release-check {display:inline-flex; align-items:center; gap:6px; white-space:nowrap}
+#release-pill svg, #release-check svg {width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.55; stroke-linecap:round; stroke-linejoin:round}
+#release-pill {border-radius:99px; background:#deeeff; border:1px solid #9cc7fe; color:#184c9d; min-height:32px; padding:6px 12px 6px 9px; font-weight:650}
+#release-pill:hover {background:white; border-color:white}
+#release-settings {display:flex; align-items:center; flex-wrap:wrap; gap:5px 12px; padding:11px 0; margin:8px 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); font-size:13px}
+#release-settings .check {margin-left:auto; font-size:13px; font-weight:500}
+#release-summary {color:#536b7d; font-size:12px}
+#release-check, #release-about {color:#185cb4; font-size:14px}
+#desk-gear.rel-dot, #release-check.rel-dot {position:relative}
+#desk-gear.rel-dot::after, #release-check.rel-dot::after {content:""; position:absolute; top:1px; right:0; width:8px; height:8px; border-radius:50%; background:#3487ff; box-shadow:0 0 0 2px #fff}
+#desk-gear.rel-dot::after {right:-2px; top:-2px; background:#5aa9ff; box-shadow:0 0 0 2px #102e38}
+#release-check.rel-dot {padding-right:12px}
+#release-dialog {width:min(534px,calc(100% - 28px)); padding:0; overflow:auto; color:#19283b; border-radius:16px; border:1px solid #d9e3ef; box-shadow:0 16px 70px #0b1e3540; font-size:14px}
+#release-dialog::backdrop {background:rgb(11 28 46 / 38%)}
+.rel-head {display:flex; align-items:center; gap:14px; padding:23px 24px 19px; background:linear-gradient(115deg,#f0f6ff,#fbfdff); border-bottom:1px solid #e4ecf6}
+.rel-head h2 {margin:0; color:#142944; font-size:21px; letter-spacing:.01em; line-height:1.4}
+#release-versions {margin:3px 0 0; color:#456282; font-size:14px; white-space:pre-wrap; line-height:1.55; font-variant-numeric:tabular-nums}
+#release-close {margin-left:auto; align-self:flex-start; border:0; background:none; min-height:30px; padding:3px 7px; font-size:23px; font-weight:400}
+#release-close:hover {background:#e6eef9}
+#release-info, #release-transfer {padding:17px 23px 0}
+.rel-intro {display:flex; gap:8px; justify-content:space-between; align-items:baseline; flex-wrap:wrap; margin-bottom:9px}
+.rel-intro h3 {font-size:15px; color:#142944; margin:0; font-weight:650}
+.rel-intro span {font-size:12px; color:#607894; font-variant-numeric:tabular-nums}
+#release-notes {overflow-wrap:anywhere; line-height:1.7; color:#354d65}
+#release-notes.rel-short p:nth-child(n+4) {display:none}
+#release-expand {font-size:13px; color:#205fbb; background:none; border:0; min-height:25px; padding:0 0 0 16px; font-weight:500}
+#release-expand:hover {text-decoration:underline}
+#release-dialog .rel-actions {position:sticky; bottom:0}
+#release-notes p {margin:0 0 8px}
+#release-notes p:last-child {margin-bottom:0}
+#release-notes strong {color:#142e4d}
+#release-notes .rel-bullet {position:relative; padding-left:16px}
+.rel-bullet::before {content:""; position:absolute; left:2px; top:.66em; width:5px; height:5px; background:#347ae0; border-radius:50%}
+#release-message {margin:14px 23px 18px; font-size:13px; line-height:1.65; color:#546d87; overflow-wrap:anywhere; user-select:text}
+#release-message.rel-error {color:#a23f26}
+#release-result:not([hidden]) {display:flex; align-items:center; gap:10px; color:#c9f9ed}
+#release-result.rel-warning {color:#ffdfa1}
+#release-dismiss {background:none; color:inherit; border:0; padding:0 6px; min-height:24px; font-size:20px}
+#release-dialog[aria-busy="true"] #release-action {opacity:1; cursor:wait}
+#release-reveal {border-color:transparent; background:transparent; font-weight:500; padding-inline:6px}
+#release-transfer {font-size:13px; color:#195abe}
+#release-progress {appearance:none; display:block; width:100%; height:7px; border:0; border-radius:5px; overflow:hidden; background:#e5edf7; accent-color:#2267df}
+#release-progress::-webkit-progress-bar {background:#e5edf7}
+#release-progress::-webkit-progress-value {background:#2267df; border-radius:5px}
+.rel-actions {display:flex; align-items:center; gap:9px; flex-wrap:wrap; justify-content:flex-end; background:#f7f9fc; border-top:1px solid #e4ebf2; padding:15px 23px}
+#release-page {margin-right:auto; color:#245ba4; font-size:13px; text-decoration:none}
+#release-page:hover {text-decoration:underline}
+.rel-actions button {font-size:14px; font-weight:600; min-height:36px; padding:7px 15px; border-color:#cbd8e9; border-radius:8px; color:#28415f}
+.rel-actions .rel-primary {background:#225bdd; color:white; border-color:#2154cb}
+.rel-actions .rel-primary:hover {background:#194fc8}
+@media (max-width:510px) {
+  #release-notes.rel-short p:nth-child(n+3) {display:none}
+  #release-settings .check {margin-left:0}
+  #release-pill {font-size:12px; padding:4px 8px}
+  #release-info, #release-transfer, .rel-head, .rel-actions {padding-inline:16px}
+  #release-message {margin-inline:16px}
+  .rel-head {gap:10px}
+  #release-versions {font-size:13px}
+  .rel-actions button {padding:7px 11px}
+  #release-page {width:100%}
+}

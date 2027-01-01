@@ -6,6 +6,7 @@ from unittest.mock import Mock,patch
 import numpy as np
 
 import gear
+import teapot
 import lantern
 import runner
 
@@ -44,36 +45,41 @@ class Gear(unittest.TestCase):
         for x in [437,687]:
             for state in ['off','on']:
                 a=panel(state,x)
-                self.assertEqual(gear.tea_switch(a),((x+127,404),state=='on'))
+                self.assertEqual(teapot.tea_switch(a),((x+127,404),state=='on'))
                 a[375:403,x:x+40]=0
-                self.assertIsNone(gear.tea_switch(a))
+                self.assertIsNone(teapot.tea_switch(a))
         a=panel()
         a[376:400,437:476]=gear.REF['pot']
-        self.assertIsNone(gear.tea_switch(a))
+        self.assertIsNone(teapot.tea_switch(a))
 
     def test_zero_and_insufficient_tea_never_click(self):
         dev=Mock()
+        dev.cancelled.return_value=False
+        dev.peek.return_value=(None,panel(),'confirm')
         for n in [0,1]:
-            with patch.object(gear,'tea_frame',return_value=(object(),False)), \
-                    patch.object(lantern,'read',return_value=[('1',.99)]):
+            with patch.object(lantern,'read',return_value=[(str(n),.99)]),patch('time.sleep'):
                 with self.assertRaisesRegex(RuntimeError,'茶壶'):
-                    gear.set_tea(dev,True,2,lambda a:n==0)
+                    teapot.set_tea(dev,True,2,lambda a:n==0)
         dev.run.assert_not_called()
 
     def test_check_then_toggle_only_the_required_segment(self):
         dev=Mock()
-        with patch.object(gear,'tea_frame',side_effect=[(None,False),(None,True),(None,True),(None,False)]), \
-                patch.object(gear,'stock',return_value=3),patch.object(gear,'_switch_tea') as switch:
-            for wanted in (True,True,False,False):gear.set_tea(dev,wanted,3,None)
-            self.assertEqual([args[1:] for args,_ in switch.call_args_list],[(False,True),(True,False)])
+        frames=[((None,panel(),'confirm'),teapot.Control(teapot.TEAM_BUTTON,k,False))
+                for k in (False,True,True,False)]
+        with patch.object(teapot,'observe',side_effect=frames),patch.object(teapot,'stock',return_value=3), \
+                patch.object(teapot,'_tap') as tap,patch.object(teapot,'_wait_after') as after:
+            after.side_effect=[frames[1][1],frames[-1][1]]
+            for wanted in (True,True,False,False):teapot.set_tea(dev,wanted,3,None)
+            self.assertEqual([args[2].enabled for args,_ in tap.call_args_list],[False,True])
 
     def test_guarded_switch_never_retries_unknown_modal(self):
         dev=Mock()
         dev.cancelled.return_value=False
         dev.snap.return_value=(None,panel(),'confirm')
-        with patch.object(gear,'tea_frame',return_value=(None,False)),patch.object(gear.time,'sleep'):
+        control=teapot.Control(teapot.TEAM_BUTTON,False,False)
+        with patch.object(teapot,'observe',return_value=(None,control)),patch('time.sleep'):
             dev.peek.return_value=(None,panel('on'),'confirm')
-            with self.assertRaisesRegex(RuntimeError,'变化'):gear._switch_tea(dev,False,True)
+            with self.assertRaisesRegex(RuntimeError,'变化'):teapot.apply_control(dev,control,True)
         dev.run.assert_called_once_with('shell','input','tap',884,679)
 
     def test_no_outfit_click_outside_selection_page(self):

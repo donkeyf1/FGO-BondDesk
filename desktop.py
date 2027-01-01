@@ -5,6 +5,7 @@ import os,sys,json,secrets,threading,subprocess,ctypes,re,http.client,hashlib,cs
 import deskcfg as cfg
 import diagnostics
 import instance_switch as switch
+import update_install
 import time
 from rotation_host import Jobs
 from planbundle import LIMIT
@@ -20,6 +21,7 @@ TYPES={'.png':'image/png','.html':'text/html; charset=utf-8','.js':'text/javascr
        '.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.txt':'text/plain; charset=utf-8'}
 STATIC=set('index.html custom-teams.js custom-teams.css items/bond-back.png items/filter-all.svg app.js app-update.js catalog.js engine.js data-update.js quest-index.js quest-classes.js quests.js portrait-data.js style.css actions.js rotation.css app.svg desk.css bootstrap.js diagnostics.js advanced.js advanced.css bond-ce-names.js rewards.css shelf.js shelf.css shelf-data.js embers.js embers.css'.split())
 STATIC.add('run-report.js')
+STATIC.update(('release-update.js','release-update.css'))
 class Gateway(BaseHTTPRequestHandler):
     def log_message(self,*a):pass
     def setup(self):
@@ -37,6 +39,9 @@ class Gateway(BaseHTTPRequestHandler):
         self.send_header('X-Frame-Options','DENY')
         self.send_header('Cross-Origin-Resource-Policy','same-origin')
         self.send_header('Referrer-Policy','no-referrer')
+        if self.command=='GET' and self.path=='/' and self.server.restarted:
+            self.send_header('X-BondDesk-Restart',self.server.restarted)
+            self.send_header('X-BondDesk-Result',self.server.update_result)
         self.send_header('Permissions-Policy','camera=(), microphone=(), geolocation=()')
         self.end_headers()
         self.wfile.write(raw)
@@ -85,6 +90,12 @@ class Gateway(BaseHTTPRequestHandler):
                 if not self.server.window_event(data.get('window'),op=='window-open'):
                     return self.reply(410,dict(closed=True))
                 return self.reply(200,dict(ok=True))
+            if op=='release-install':
+                require(set(data)=={'op','version'} and isinstance(data['version'],str),'更新请求不匹配。')
+                handoff=self.server.prepare_update(data['version'])
+                # Only the already authenticated tab receives the replacement session key.
+                try:return self.reply(200,dict(restarting=True,id=handoff.id,key=handoff.key))
+                finally:self.server.stopped.set()
             if op=='handover':
                 if not self.server.retire(data.get('version')):return self.reply(409,dict(error=switch.BUSY))
                 try:return self.reply(200,dict(closing=True))
@@ -96,7 +107,9 @@ class Gateway(BaseHTTPRequestHandler):
             if self.server.closing and op in ('instance','version'):
                 # 刚关窗就重开时，允许新实例核实身份并等待端口释放。
                 return self.reply(200,data.get('challenge') if op=='instance' else dict(version=cfg.VERSION,handover=1))
-            if not self.server.enter():return self.reply(410,dict(closed=True))
+            if not self.server.enter():
+                if self.server.updating:return self.reply(409,dict(error='正在准备更新，请稍候。'))
+                return self.reply(410,dict(closed=True))
             try:
                 res=self.server.jobs.api(data)
                 diagnostics.result(op,res)
@@ -116,6 +129,9 @@ class App(ThreadingHTTPServer):
         self.stopped=threading.Event()
         self.gate=threading.RLock()
         self.retiring=False
+        self.updating=False
+        self.restarted=''
+        self.update_result=''
         self.calls=0
         self.windows={}
         self.departed={}
@@ -127,7 +143,7 @@ class App(ThreadingHTTPServer):
         self.host=ADDR+':'+str(self.server_port)
     def enter(self):
         with self.gate:
-            if self.retiring:return False
+            if self.retiring or self.updating:return False
             self.calls+=1
             return True
     def leave(self):
@@ -154,7 +170,31 @@ class App(ThreadingHTTPServer):
             return True
     def idle(self):
         with self.gate:
-            return not self.retiring and not self.calls and not self.jobs.working()
+            return not self.retiring and not self.updating and not self.calls and not self.jobs.working()
+    def check_windows(self):
+        now=time.monotonic()
+        require(self.close_at is None and not self.closing,'窗口已关闭，已取消更新。')
+        require(sum(now-t<WINDOW_TTL for t in self.windows.values())<=1,
+                '请先关闭其他手帐窗口，再从当前窗口重启更新。')
+    def prepare_update(self,version):
+        with self.gate:
+            self.check_windows()
+            require(self.idle(),'手帐仍在执行任务，请等周回、换队或资源操作结束后再重启更新。')
+            self.updating=True
+        handoff=None
+        try:
+            handoff=update_install.prepare(self.jobs.updates,version)
+            with self.gate:
+                self.check_windows()
+                require(not self.jobs.working(),'手帐正在执行任务，已取消更新。')
+                handoff.commit()
+                self.retiring=True
+                return handoff
+        except Exception:
+            if handoff:handoff.abort()
+            raise
+        finally:
+            with self.gate:self.updating=False
     def retire(self,version):
         # 状态核实和封闭请求入口在同一把锁下进行，不在切换期间接受新任务。
         with self.gate:
@@ -165,6 +205,7 @@ class App(ThreadingHTTPServer):
         with self.gate:
             if self.closing:return self.jobs.finishing()
             if self.retiring:return not self.stopped.is_set()
+            if self.updating:return True
             if self.close_at is not None:
                 if time.monotonic()<self.close_at:return True
                 self.retiring=self.closing=True
@@ -233,11 +274,13 @@ def acquire(port,session):
     return bind_after_switch(port,peer.token)
 
 
-def run():
+def run(restart=None):
     cfg.USER.mkdir(parents=True,exist_ok=True)
-    app=acquire(PORT,SESSION)
+    app=bind_after_switch(PORT,'') if restart else acquire(PORT,SESSION)
     if app is None:return
     with app:
+        if restart:
+            _,app.restarted,app.token,app.update_result=restart
         diagnostics.cleanup()
         # 等待用户确认期间原手帐可能更新了目录设置。
         cfg.cfg.clear()
@@ -247,15 +290,34 @@ def run():
         temp.replace(SESSION)
         try:
             app.jobs.display.restore()
-            present(app.token)
             app.timeout=.3
-            while app.alive():app.handle_request()
+            if restart:
+                # Reuse the old browser tab and its profile. Only open a new window
+                # if the original tab was closed or could not reconnect.
+                update_install.signal_restart(restart)
+                fallback=time.monotonic()+18
+            else:
+                present(app.token)
+                fallback=None
+            while app.alive():
+                app.handle_request()
+                if fallback is not None:
+                    with app.gate:
+                        if app.windows or app.departed:fallback=None
+                    if fallback is not None and time.monotonic()>=fallback:
+                        fallback=None
+                        present(app.token)
         finally:
+            app.jobs.updates.close()
             app.jobs.display.shutdown()
             if SESSION.exists() and SESSION.read_text('ascii')==app.token:SESSION.unlink()
 
 def selfcheck():
     # 检查发布包。不会读取或写入模拟器、浏览器配置或实际周回进度。
+    if '--check-version' in sys.argv:
+        if sys.argv[sys.argv.index('--check-version')+1]!=cfg.VERSION:raise ValueError('version')
+    if getattr(sys,'frozen',False):
+        assert (Path(sys.executable).parent/'runtime'/update_install.HELPER).is_file()
     import tkinter, cv2, numpy, lantern, navigation, bridge, cevision, device, questguard
     if '--empty-profile' in sys.argv:
         assert not cfg.cfg and not cfg.SETTINGS.exists() and not cfg.STATE.exists()
@@ -288,6 +350,8 @@ def selfcheck():
     import components,emulators,bbc_assist
     assert emulators.serial('localhost:7555')=='127.0.0.1:7555' and components.TAG and bbc_assist.CURRENT
     page=(cfg.WEB/'index.html').read_text('utf-8')
+    import release_update
+    assert 'id="release-dialog"' in page and not release_update.newer('v0.0.1',cfg.VERSION)
     assert 'export-check' in page and cfg.VERSION in page and 'id="paper-source"' in page
     assert all(f'id="{name}"' in page for name in ('rot-timing','rot-watch-warning','desk-build'))
     assert 'window-close' in (cfg.WEB/'bootstrap.js').read_text('utf8')
@@ -349,9 +413,11 @@ if __name__=='__main__':
         except PermissionError:sys.exit(24)
         except Exception:sys.exit(1)
     else:
-        try:run()
+        restart=update_install.take_restart()
+        try:run(restart)
         except Exception as exc:
             diagnostics.error('start-up',exc)
+            if restart:sys.exit(1)
             msg=str(exc) if isinstance(exc,RuntimeError) else '启动失败，请先完整解压并检查目录权限。'
             ctypes.windll.user32.MessageBoxW(0,msg,'羁绊手帐',0x10)
 

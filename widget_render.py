@@ -86,6 +86,20 @@ def _supply_icon(kind):
         shape([(5,11),(19,11),(16,15),(12,17),(8,15)], '#f1952d')
         pen.rounded_rectangle(_xy(4,10,20,13),_S,'#ffe070',ink,width=_S)
         pen.ellipse(_xy(10,17,14,20),'#51caf4',ink,width=_S)
+    elif kind == 'tea':
+        # 和苹果共用轮廓色。透明把手、上翘壶嘴和金色壶盖在小尺寸下也能分辨。
+        pen.ellipse(_xy(14,6.5,23.6,16.6),'#b397f1',ink,width=_S)
+        pen.ellipse(_xy(16.5,9,21.3,14.2),(0,0,0,0),ink,width=_S)
+        shape([(8,13),(5,11),(3.7,8.3),(0.6,8),(2,12),(3.7,15),(7,17)],'#c3abff')
+        shape([(0.5,7.7),(4,7.7),(4.5,9.5),(1.2,9.5)],'#ffda6a')
+        pen.rounded_rectangle(_xy(8,18,16,21),_S,'#ffda6a',ink,width=_S)
+        pen.ellipse(_xy(4.1,6.3,20,20),'#9574d9',ink,width=_S)
+        pen.ellipse(_xy(5.4,7.4,18.5,17.5),'#d1b0ff')
+        pen.ellipse(_xy(7,12,17.2,18.8),'#ff9cce')
+        pen.ellipse(_xy(7,10.5,10.5,13.5),'#fff8ff')
+        pen.ellipse(_xy(10.1,2,14,6),'#ffce55',ink,width=_S)
+        shape([(6.7,8),(8.5,5.6),(12,5),(15.5,5.6),(17.3,8)],'#f1e1ff')
+        pen.rounded_rectangle(_xy(6,7.4,18,9.2),_S,'#ffe782',ink,width=_S)
     else:
         base, shade = _FRUIT[kind]
         pen.line([_xy(12,9),_xy(13,4),_xy(15,2)],ink,width=2*_S)
@@ -114,7 +128,7 @@ def _asset(name):
         return _asset('ember')
     if name in ('loading', 'slow_load'):
         return _asset('running')
-    if name == 'item-lantern' or name.removeprefix('item-') in _FRUIT:
+    if name in ('item-lantern', 'item-tea') or name.removeprefix('item-') in _FRUIT:
         return _supply_icon(name[5:])
     path = _ART / (name + '.png')
     with Image.open(path) as image:
@@ -191,6 +205,12 @@ def elapsed_text(seconds):
     hours, rest = divmod(max(0, int(seconds or 0)), 3600)
     mins, secs = divmod(rest, 60)
     return f'{hours:02}:{mins:02}:{secs:02}'
+
+
+def _tea_counts(state):
+    target, used = state.get('teaTarget'), state.get('teaUsed')
+    if type(target) is int and target > 0:
+        return _count(used), _count(target)
 
 
 @lru_cache(maxsize=2)
@@ -375,7 +395,9 @@ def render_details(state, scale=1.0, *, title_seconds=0.):
     supply = _supply_counts(state)
     unknown = state.get('applesUnknown')
     unknown = unknown if supply and type(unknown) is int and unknown>0 else 0
-    supply_height = (66 if supply else 0) + (20 if unknown else 0)
+    tea = _tea_counts(state)
+    tea_height = 32 if tea else 0
+    supply_height = tea_height + (66 if supply else 0) + (20 if unknown else 0)
     offset = supply_height + 22*len(stats) + (10 if stats else 0)
     height = (216 + len(notes) * 18 if notes else 200) + offset
     canvas = Image.new('RGBA', _xy(width, height))
@@ -412,8 +434,11 @@ def render_details(state, scale=1.0, *, title_seconds=0.):
         (143, '羁绊礼装', 'cards', 'cards', '张'),
         (175, '已用梦火', 'lantern', 'lanterns', '个'),
     )
-    # 三行共用同一条分隔轴，单位和数值不因目标位数不同而错开。
+    # 各行共用同一条分隔轴，单位和数值不因目标位数不同而错开。
     amounts = [(_count(state.get(key)), _count(state.get(key + 'Target'))) for _, _, _, key, _ in rows]
+    if tea:
+        rows += ((207, '已用茶壶', 'tea', 'teaUsed', '个'),)
+        amounts.append(tea)
     for size in (17, 15, 13, 11, 10):
         number, goal = _font('number', size), _font('medium', min(size, 14))
         split = edge - 18 - max(goal.getlength(target) for _, target in amounts) / _S
@@ -427,13 +452,13 @@ def render_details(state, scale=1.0, *, title_seconds=0.):
         right(edge, y, unit, font, muted)
         right(edge-18, y, target, goal, muted)
         right(split-6, y, '/', _font('medium', 13), '#94a2ad')
-        right(split-18, y, current, number, accent if name != 'lantern' else ink)
+        right(split-18, y, current, number, ink if name in ('lantern','tea') else accent)
     if supply:
-        pen.line(_xy(margin,195,edge,195),fill=light,width=_S)
-        _text(pen,margin,212,'本次使用苹果',_font('label',13),ink)
+        pen.line(_xy(margin,195+tea_height,edge,195+tea_height),fill=light,width=_S)
+        _text(pen,margin,212+tea_height,'本次使用苹果',_font('label',13),ink)
         approximate = state.get('applesEstimated') and any(key!='stones' for key,_ in supply)
         total = _count(sum(n for _,n in supply))
-        right(edge,212,('约 ' if approximate else '共 ')+total+' 个',font,muted)
+        right(edge,212+tea_height,('约 ' if approximate else '共 ')+total+' 个',font,muted)
         step = min(72, (edge-margin+3)/len(supply))
         for i,(key,n) in enumerate(supply):
             x = margin + round(step*i)
@@ -447,8 +472,8 @@ def render_details(state, scale=1.0, *, title_seconds=0.):
                 label = _count(n)
                 if value_font.getlength(label) > (step-27)*_S:
                     label = _fit(label,value_font,step-27)
-            canvas.alpha_composite(icon,_xy(x,226))
-            _text(pen,x+26,238,label,value_font,ink)
+            canvas.alpha_composite(icon,_xy(x,226+tea_height))
+            _text(pen,x+26,238+tea_height,label,value_font,ink)
     if unknown:
         _text(pen,margin,182+supply_height,f'另有 {unknown} 次补给未核实',font,muted)
     if stats:
