@@ -54,6 +54,7 @@ class RunDisplay:
         self.window = None
         self.visible = self.topmost = False
         self.characters = True
+        self.loot_drops = True
         self.error = ''
         self.revision = 0
         self.data_revision = 0
@@ -107,7 +108,8 @@ class RunDisplay:
         try:
             data = local_data.load(self.path, {})
             self.configure(data.get('visible') is True, data.get('topmost') is True,
-                           characters=data.get('characters') is not False, save=False)
+                           characters=data.get('characters') is not False,
+                           loot_drops=data.get('lootDrops') is not False, save=False)
         except (OSError, ValueError, AttributeError):
             self._failure('小窗偏好读取失败，请在应用设置中重新开启。')
 
@@ -163,14 +165,16 @@ class RunDisplay:
             self.action_note = '请在手帐中确认剩余范围和消耗设置。'
             return True
 
-    def configure(self, visible, topmost, save=True, *, characters=_UNCHANGED):
+    def configure(self, visible, topmost, save=True, *, characters=_UNCHANGED, loot_drops=_UNCHANGED):
         if (type(visible) is not bool or type(topmost) is not bool
-                or (characters is not _UNCHANGED and type(characters) is not bool)):
+                or any(v is not _UNCHANGED and type(v) is not bool for v in (characters,loot_drops))):
             raise ValueError('小窗选项无效。')
         with self.lock:
             self.visible, self.topmost = visible, topmost
             if characters is not _UNCHANGED:
                 self.characters = characters
+            if loot_drops is not _UNCHANGED:
+                self.loot_drops = loot_drops
             if not visible:
                 self.resume_token = self.action_note = ''
             self.error = ''
@@ -178,7 +182,8 @@ class RunDisplay:
             self.changed.notify_all()
             if save:
                 try:
-                    local_data.write(self.path, dict(visible=visible, topmost=topmost, characters=self.characters))
+                    local_data.write(self.path, dict(visible=visible, topmost=topmost,
+                                                     characters=self.characters, lootDrops=self.loot_drops))
                 except OSError:
                     self.error = '设置仅本次生效，请检查本机存档目录。'
             try:
@@ -386,7 +391,8 @@ class RunDisplay:
     def state(self):
         with self.lock:
             now = self.clock()
-            return dict(visible=self.visible, topmost=self.topmost, characters=self.characters, phase=self.current,
+            return dict(visible=self.visible, topmost=self.topmost, characters=self.characters,
+                        lootDrops=self.loot_drops, phase=self.current,
                         error=self.error, revision=self.revision, dataRevision=self.data_revision,
                         pausing=self.control.mode if self.control else '', canResume=self.can_resume,
                         resumeRequest=self._resume(),
@@ -403,6 +409,7 @@ class RunDisplay:
                 phase = next((name for end, name in self.rewards if end > now), phase)
             cards, quartz = self.amounts or (None, None)
             return dict(phase=phase, reason=self.reason, detail=self.detail, characters=self.characters,
+                        lootDrops=self.loot_drops,
                         job=self.job, key=self.key, title=self.title, first=self.first, last=self.last,
                         pausing=self.control.mode if self.control else '', canResume=self.can_resume,
                         actionNote=self.action_note, running=self.started is not None, topmost=self.topmost,

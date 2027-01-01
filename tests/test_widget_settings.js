@@ -9,8 +9,62 @@ const fixture=new Function('call',[
   js.slice(js.indexOf('function widgetControls('),js.indexOf('function syncWidget(')),
   js.slice(js.indexOf("ui('widget-visible').onchange="),js.indexOf("const pick=ui('desk-picker')")),
   "return {sync:widgetControls,visible:ui('widget-visible'),characters:ui('widget-characters'),",
-  "  pinned:ui('widget-topmost'),warning:ui('widget-warning')};"
+  "  pinned:ui('widget-topmost'),drops:ui('widget-loot-drops'),warning:ui('widget-warning')};"
 ].join('\n'));
+
+test('收获掉落默认打开，跟随小窗和角色可用性，单独记住选择',async()=>{
+  assert.match(read('index.html'),/id="widget-loot-drops" role="switch" checked disabled[^>]*>收获掉落动画/);
+  let revision=0, saved={visible:false,topmost:true,revision};
+  const send=async(op,data)=>{
+    assert.equal(op,'widget-settings');
+    return saved={...data,revision:++revision};
+  };
+  const f=fixture(send);
+  f.sync(saved);
+  assert.ok(f.drops.checked&&f.drops.disabled);
+  const change=async(control,checked)=>{
+    control.checked=checked;
+    await control.onchange();
+  };
+  await change(f.visible,true);
+  assert.ok(f.drops.checked&&!f.drops.disabled);
+  await change(f.drops,false);
+  assert.deepEqual(saved,{visible:true,topmost:true,characters:true,lootDrops:false,revision:2});
+  await change(f.pinned,false);
+  await change(f.characters,false);
+  assert.ok(!f.drops.checked&&f.drops.disabled);
+  await change(f.visible,false);
+  await change(f.visible,true);
+  assert.ok(!f.drops.checked&&f.drops.disabled);
+  await change(f.characters,true);
+  const next=fixture(send);
+  next.sync(saved);
+  assert.ok(!next.drops.checked&&!next.drops.disabled);
+  await change(next.drops,true);
+  assert.ok(saved.lootDrops);
+});
+
+test('保存掉落设置时禁用重复提交，旧轮询及失败不能覆盖上次选择',async()=>{
+  let finish;
+  const f=fixture((op,data)=>new Promise((resolve,reject)=>{
+    finish=()=>data.lootDrops?reject(new Error('写入失败')):resolve({...data,revision:6});
+  }));
+  const old={visible:true,topmost:false,characters:true,revision:5};
+  f.sync(old);
+  f.drops.checked=false;
+  const pending=f.drops.onchange();
+  assert.ok(f.drops.disabled&&f.visible.disabled&&f.characters.disabled&&f.pinned.disabled);
+  finish();
+  await pending;
+  f.sync(old);
+  assert.ok(!f.drops.checked&&!f.drops.disabled);
+  f.drops.checked=true;
+  const failed=f.drops.onchange();
+  finish();
+  await failed;
+  assert.ok(!f.drops.checked&&!f.drops.disabled&&!f.warning.hidden);
+  assert.equal(f.warning.textContent,'写入失败');
+});
 
 test('角色默认显示，关闭小窗和重新打开都保留隐藏选择',async()=>{
   assert.match(read('index.html'),/id="widget-characters" role="switch" checked disabled>显示咕哒子和玛修/);

@@ -1,5 +1,6 @@
 """按战斗、结算的先后顺序记账。BBC 运行期间只在指定的停滞场景接管。"""
 import time
+import admission
 import bridge
 import frameio
 import task_wake
@@ -545,6 +546,13 @@ def launch(dev,n,log,commit,cancelled,record=None,score_base=None,prior=None,
                     active=False
                     a=dev.snap()[1]
                     require(overflow.detect(a),'BBC 停止后满仓提示已变化，请核对画面。')
+            # 旧满仓弹窗也可能只有居中的「关闭」。先检查戴冠战的入场限制，
+            # 不重复识别，也不让通用回关逻辑先关闭提示后重进。
+            if (armed and not active and tracker.won<n and k=='unknown'
+                    and admission.refused(dev,a,getattr(dev,'ds_quest',None))):
+                if not _overflow_clear(tracker,s.get('battle_settings') or {},batch.mismatch):
+                    raise admission.OutOfPasses(review=f'本批已核实 {tracker.won}/{n} 局，BBC 剩余次数或结算状态不一致。')
+                raise admission.OutOfPasses(tracker.won)
             # 停机后再次复查局数和画面，停止本身不增加战果。
             if armed and not active and k in ('unknown','disconnect') and overflow._buttons(a) and overflow.detect(a):
                 require(_overflow_clear(tracker,settings,batch.mismatch),

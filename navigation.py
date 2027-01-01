@@ -3,6 +3,7 @@ import time, functools, json
 import numpy as np
 import cv2
 import frameio
+import admission
 from theme_match import foreground_match
 import questguard
 import apguard
@@ -589,8 +590,10 @@ def duel_entry_target(a,point,quest):
     return ''
 
 
+# 入场道具由游戏判断。名称、消耗和持有量都不截取，也不参与帧间比对。
 _DUEL_TEXT=((426,93,859,140),(509,465,770,508),(385,539,488,590),
-            (761,540,926,587),(480,263,802,300),(585,348,852,391))
+            (761,540,926,587),(480,263,802,300))
+_GRAND_TEXT=(*_DUEL_TEXT[:4],(422,207,860,242),(731,260,791,299))
 
 
 def _duel_layout(a,target):
@@ -608,7 +611,7 @@ def _duel_layout(a,target):
 
 
 def confirm_duel_entry(dev,a,target):
-    """仅确认已核实关卡的风暴罐说明，后续只允许进入助战选择。"""
+    """狂战士低难度的入场确认，后续只允许进入助战选择。"""
     if not _duel_layout(a,target):return False
     import lantern, unicodedata
     rows=lantern.read(a,_DUEL_TEXT,details=True)
@@ -621,7 +624,7 @@ def confirm_duel_entry(dev,a,target):
         text=text[:-1]+'Ⅰ'
     if (questguard.duel_name(text)!=target or len(text)!=len(scores)
             or any(q<.90 for c,q in zip(text,scores) if '\u4e00'<=c<='\u9fff')):return False
-    for (text,scores),expected in zip(rows[1:],('是否挑战该关卡?','取消','任务开始','AP消耗:40','风暴罐消耗:1')):
+    for (text,scores),expected in zip(rows[1:],('是否挑战该关卡?','取消','任务开始','AP消耗:40')):
         if (unicodedata.normalize('NFKC',text).replace(' ','')!=expected
                 or len(scores)!=len(text) or min(scores)<.90):return False
     dev.guard()
@@ -630,6 +633,7 @@ def confirm_duel_entry(dev,a,target):
     for x,y,r,b in _DUEL_TEXT:
         if (cv2.absdiff(a[y:b,x:r],fresh[y:b,x:r]).max(axis=2)>38).mean()>.009:return False
     require(not dev.cancelled(),'已请求暂停。')
+    if dev.bbc_active is True:return False
     dev.log('已核对戴冠战入场提示，进入助战选择。')
     dev.run('shell','input','tap',837,563)
     return True
@@ -659,34 +663,54 @@ def _grand_level(a,role):
     return strokes
 
 
-def grand_prompt(dev,a,expected):
-    """仅在已核实并点击目标卡片后处理。回复 AP 仅打开列表，不能授权任何补给。"""
-    if not expected or _grand_level(a,expected[0])!=expected[1]:return ''
+def _grand_read(a,expected):
+    """先区分入场、补给和其他弹窗。仅保留明确属于入场确认、可让 DS 复看的疑点。"""
+    if not expected or _grand_level(a,expected[0])!=expected[1]:return
     import lantern,unicodedata
-    role,level=expected
-    boxes=(_DUEL_TEXT[0],*_DUEL_TEXT[1:4],_DUEL_TEXT[5],(422,207,860,242),(731,260,791,299))
-    rows=lantern.read(a,boxes,details=True)
-    if len(rows)!=len(boxes):return ''
+    rows=lantern.read(a,_GRAND_TEXT,details=True)
+    if len(rows)!=len(_GRAND_TEXT):return
     def clean(text):return unicodedata.normalize('NFKC',text).replace(' ','').replace('[','〔').replace(']','〕')
-    title,question,cancel,button,item,warning,cost=[clean(t) for t,_ in rows]
-    if not title.startswith('冠位钻研战〔'+role+'〕'):return ''
-    if (question,cancel,item)!=('是否挑战该关卡?','取消','风暴罐消耗:1'):return ''
+    title,question,cancel,button,warning,cost=[clean(t) for t,_ in rows]
+    # 难度已按独立笔画核对。Ⅶ 被 OCR 读成 V 时不能再用末尾文字覆盖笔画结果。
+    if not title.startswith('冠位钻研战〔'+expected[0]+'〕') or cancel!='取消':return
+    ask='是否挑战该关卡?'
+    if question!=ask and (len(question)!=len(ask) or sum(a!=b for a,b in zip(question,ask))>1):return
+    def confident(i):
+        text,scores=rows[i]
+        return len(text)==len(scores) and all(p>=.89 for c,p in zip(text,scores)
+                if ('\u4e00'<=c<='\u9fff' or i and c.isalnum()))
     if button=='回复AP' and warning.rstrip('。')=='当前AP不足,无法开始该关卡':
-        action='回复AP'
-    elif button=='任务开始' and cost=='40' and '不足' not in warning:
-        action='任务开始'
-    else:return ''
-    for i,(t,confidence) in enumerate(rows):
-        if i==5 and action=='任务开始':continue
-        if i==6 and action=='回复AP':continue
-        if len(t)!=len(confidence) or any(p<.89 for c,p in zip(t,confidence)
-                if ('\u4e00'<=c<='\u9fff' or i and c.isalnum())):return ''
+        if question==ask and all(confident(i) for i in range(5)):return '回复AP',''
+        return
+    if (button!='任务开始' or cost!='40' or not confident(5)
+            or any(word in warning for word in ('不足','无法','不能','购买','圣晶石'))):return
+    if question!=ask or not confident(1):return '任务开始','入场问句识别不完整'
+    if not confident(0):return '任务开始','关卡标题置信度偏低'
+    if not confident(3):return '任务开始','任务开始按钮置信度偏低'
+    return '任务开始',''
+
+
+def _grand_fresh(dev,a,expected,action):
+    """模型响应期间可能已切页。再次核对按钮、标题、限制提示，不比对库存和背景。"""
     dev.guard()
     _,fresh,page=dev.snap()
-    if page or _grand_level(fresh,role)!=level or apguard.panel(fresh):return ''
-    for x,y,r,b in (*boxes[:5],boxes[5] if action=='回复AP' else boxes[6]):
-        if (cv2.absdiff(a[y:b,x:r],fresh[y:b,x:r]).max(axis=2)>38).mean()>.009:return ''
+    if page or _grand_level(fresh,expected[0])!=expected[1] or apguard.panel(fresh):return
+    for x,y,r,b in (_GRAND_TEXT[:5] if action=='回复AP' else _GRAND_TEXT):
+        if (cv2.absdiff(a[y:b,x:r],fresh[y:b,x:r]).max(axis=2)>38).mean()>.009:return
     require(not dev.cancelled(),'已请求暂停。')
+    if dev.bbc_active is not True:return fresh
+
+
+def grand_prompt(dev,a,expected,*,review=None):
+    """只在原关卡已核实后调用。回复 AP 只打开列表，不能授权任何补给。"""
+    decision=_grand_read(a,expected)
+    if not decision:return ''
+    action,doubt=decision
+    if doubt and not review:return ''
+    fresh=_grand_fresh(dev,a,expected,action)
+    if fresh is None:return ''
+    if doubt:
+        return action if review(fresh,expected,doubt) else ''
     dev.log('戴冠战入场 · '+('AP 不足，打开回复 AP 列表，按 BBC 设置补给。' if action=='回复AP' else '确认进入助战选择。'))
     dev.run('shell','input','tap',837,563)
     return action
@@ -696,7 +720,7 @@ class ReturnPaused(RuntimeError):
     """结算回关时收到停止请求，尚未点击下一场的关卡。"""
 
 
-def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
+def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False,resume_grand=False):
     """只在 BBC 已停止且上一段已结算时调用。每一步最多点击一次。"""
     dev.guard()
     targets(step,cfg)
@@ -718,6 +742,17 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
     grand=None
     opened_ap=False
     retried_menu=False
+    reviewed=False
+    def review_entry(image,target,doubt):
+        nonlocal reviewed
+        if reviewed or stop_at_list or dev.bbc_active or dev.cancelled():return False
+        import ds_recovery as ds
+        reviewed=True
+        if not ds.enabled():
+            dev.log('戴冠战入场 · '+doubt+'，未启用 AI，继续本地复查。')
+            return False
+        dev.log('戴冠战入场 · '+doubt+'，请 DeepSeek 仅定位入场按钮。')
+        return ds.grand_entry(dev,image,target,doubt)
     def check_stop():
         if not dev.cancelled():return
         if (not stop_at_list and not verified_list and '上次执行的关卡' not in used
@@ -725,6 +760,18 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
                 and used.intersection({'战利品下一步','关闭连续出击提示'})):
             raise ReturnPaused('已请求暂停。')
         raise RuntimeError('已请求暂停。')
+
+    if resume_grand:
+        # 只接管与本次任务明确匹配的弹窗，不把关卡列表当作已点击。
+        check_stop()
+        grand=questguard.grand_dialog_title(quest.get('name'))
+        _,current,page=dev.snap()
+        require(not stop_at_list and not verified_list and not page and grand
+                and quest.get('ap') in (40,'40') and not dev.bbc_active and not apguard.panel(current)
+                and _grand_read(current,grand),'入场确认页已变化，请回到原关卡助战页继续。')
+        used.add('上次执行的关卡')
+        duel_until=time.monotonic()+25
+        dev.log('已匹配目标戴冠战入场框，从当前步骤继续，不重选关卡。')
 
     while True:
         check_stop()
@@ -771,6 +818,8 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
             reply_deadline=time.monotonic()+20
             deadline=max(reply_deadline,deadline+time.monotonic()-started)
             continue
+        if admission.refused(dev,a,quest):
+            raise admission.OutOfPasses()
         _check_capacity(a)
         if k=='confirm':
             if meter:meter.finish()
@@ -795,7 +844,7 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
             continue
         if (grand and not k and time.monotonic()<duel_until
                 and '上次执行的关卡' in used and (not opened_ap or reply_deadline is not None)):
-            prompt=grand_prompt(dev,a,grand)
+            prompt=grand_prompt(dev,a,grand,review=review_entry)
             if prompt:
                 if prompt=='回复AP':
                     opened_ap=True
@@ -836,6 +885,10 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
         elif isinstance(getattr(dev,'ds_quest',None),dict):
             if idle_since is None:idle_since=time.monotonic()
             elif time.monotonic()-idle_since>=25 and tried<3:
+                if reviewed and grand and _grand_level(a,grand[0])==grand[1]:
+                    # 同一弹窗不再发送给没有入场权限的普通「结算回关」。
+                    dev.log('戴冠战入场 · 未确认可用的入场按钮，已保留当前进度。')
+                    break
                 import ds_recovery as ds
                 if ds.enabled():
                     stage='补给后返回' if reply_deadline is not None else '结算回关'
@@ -878,6 +931,7 @@ def back_to_team(dev,quest,step,cfg,*,stop_at_list=False,verified_list=False):
                 deadline+=time.monotonic()-started
                 if stop_at_list:return
                 if not new_card and '戴冠战入场提示' not in used:
+                    reviewed=False
                     duel_target=duel_entry_target(verified,point,quest)
                     if isinstance(quest,dict) and quest.get('ap') in (40,'40'):
                         grand=questguard.grand_dialog_title(quest.get('name'))

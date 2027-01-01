@@ -251,7 +251,7 @@ def start(mode, bundle, first, last):
     with _LOCK:
         task = dict(enabled=_capture(), details=_details(), recent=[], buffer=[], labels=dict(task=secrets.token_hex(4), mode=mode),
                     formations={lo:v[0] for lo,v in bundle.get('_bindings',{}).items() if type(v[0]) is int},
-                    steps=[(s['start'], s['end']) for s in bundle['steps']], page=None, frame=None)
+                    steps=[(s['start'], s['end']) for s in bundle['steps']], runEnd=last, page=None, frame=None)
         _THREAD.task = task
     _position(task, first)
     _write('任务开始', first=first, last=last, crownDialog=mode!='check' and bundle.get('_own_only',True),
@@ -275,6 +275,7 @@ def recovery_progress():
     if info.get('module') in _PHASES:parts.append('手帐当前模块为'+info['module'])
     if task.get('previousModule') in _PHASES:parts.append('前一模块为'+task['previousModule'])
     if type(info.get('run')) is int:parts.append('任务定位到第 %d 局'%info['run'])
+    if type(task.get('runEnd')) is int:parts.append('本次范围到第 %d 局'%task['runEnd'])
     point=task.get('checkpoint') or {}
     kind=point.get('kind')
     if kind in ('settled','extra','cut') and type(point.get('credited')) is int and type(point.get('following')) is int:
@@ -347,7 +348,7 @@ def phase(name):
 
 @_guard
 def recovery_step(action,x,y,result):
-    if action not in ('retry','close','notice','next','entry','node','map','chapter','exit','back_menu'):return
+    if action not in ('retry','close','notice','next','entry','node','map','chapter','exit','back_menu','confirm_grand_entry'):return
     if type(x)!=int or type(y)!=int or not 0<=x<1280 or not 0<=y<720:return
     labels={'changed':'页面已变化，等待本地识别','still':'画面未变化','duplicate':'已阻止重复点击'}
     if result in labels and getattr(_THREAD,'task',None):

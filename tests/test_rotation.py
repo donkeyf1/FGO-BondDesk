@@ -313,7 +313,7 @@ class GrandEntry(TestCase):
         self.dev=Mock()
         self.dev.cancelled.return_value=False
         self.dev.snap.return_value=(None,self.a.copy(),None)
-        self.labels=['冠位钻研战〔狂战士〕｜','是否挑战该关卡？','取消','任务开始','AP消耗：40','风暴罐消耗：1']
+        self.labels=['冠位钻研战〔狂战士〕｜','是否挑战该关卡？','取消','任务开始','AP消耗：40']
         def read(*args,**kwargs):
             output=[(s,[.99]*len(s)) for s in self.labels]
             output[0][1][-1]=.34
@@ -340,13 +340,13 @@ class GrandEntry(TestCase):
         self.a[104:132,827:830]=240
         self.a[104:132,832:834]=240
         self.dev.snap.return_value=(None,self.a.copy(),None)
-        self.labels=['冠位钻研战〔魔术师〕V','是否挑战该关卡？','取消','回复AP','风暴罐消耗：1',
+        self.labels=['冠位钻研战〔魔术师〕V','是否挑战该关卡？','取消','回复AP',
                      '当前AP不足，无法开始该关卡。','40']
         target=nav.questguard.grand_dialog_title('冠位钻研战〔Caster〕 Ⅶ')
         self.assertEqual(target,('魔术师','vii'))
         for other in (None,('魔术师','vi'),('魔术师','v'),('狂战士','vii')):
             self.assertFalse(nav.grand_prompt(self.dev,self.a,other))
-        for index,s in [(3,'确定'),(4,'圣晶石消耗：1'),(5,'当前风暴罐不足')]:
+        for index,s in [(3,'确定'),(4,'圣晶石消耗：1'),(4,'当前风暴罐不足')]:
             old=self.labels[index]
             self.labels[index]=s
             self.assertFalse(nav.grand_prompt(self.dev,self.a,target))
@@ -354,16 +354,16 @@ class GrandEntry(TestCase):
         self.dev.run.assert_not_called()
         self.assertEqual(nav.grand_prompt(self.dev,self.a,target),'回复AP')
         self.dev.run.assert_called_once_with('shell','input','tap',837,563)
-        self.labels[3],self.labels[5]='任务开始',''
+        self.labels[3],self.labels[4]='任务开始',''
         self.assertEqual(nav.grand_prompt(self.dev,self.a,target),'任务开始')
-        self.labels[6]='50'
+        self.labels[5]='50'
         self.assertFalse(nav.grand_prompt(self.dev,self.a,target))
 
     def test_labels_difficulty_cost_and_stale_frame(self):
         check=self.nav.confirm_duel_entry
         self.assertFalse(check(self.dev,self.a,self.target+'i'))
         self.ocr.assert_not_called()
-        for i,wrong in enumerate(['冠位钻研战〔狂战士〕Ⅱ','是否恢复行动力？','返回','开始任务','AP消耗：50','圣晶石消耗：1']):
+        for i,wrong in enumerate(['冠位钻研战〔狂战士〕Ⅱ','是否恢复行动力？','返回','开始任务','AP消耗：50']):
             old=self.labels[i]
             self.labels[i]=wrong
             self.assertFalse(check(self.dev,self.a,self.target))
@@ -379,6 +379,20 @@ class GrandEntry(TestCase):
         with self.assertRaisesRegex(RuntimeError,'暂停'):
             check(self.dev,self.a,self.target)
         self.dev.run.assert_not_called()
+
+    def test_no_admission_item_ocr_or_pixel_compare(self):
+        for boxes in (self.nav._DUEL_TEXT,self.nav._GRAND_TEXT):
+            self.assertTrue(all(bottom<=338 or top>=424 for _,top,_,bottom in boxes))
+        fresh=self.a.copy()
+        fresh[338:424,490:945]=255
+        self.dev.snap.return_value=(None,fresh,None)
+        self.assertTrue(self.nav.confirm_duel_entry(self.dev,self.a,self.target))
+        self.labels[4:]=['撤退或败北之时，将只消耗AP。','40']
+        target=('狂战士','i')
+        self.assertEqual(self.nav.grand_prompt(self.dev,self.a,target),'任务开始')
+        self.labels[4]='当前风暴罐不足，无法开始该关卡。'
+        self.assertFalse(self.nav.grand_prompt(self.dev,self.a,target))
+        self.assertEqual(self.dev.run.call_count,2)
 
     def test_single_stroke_recognized_as_corner_quote_in_live_popup(self):
         self.labels[0]='冠位钻研战〔狂战士〕「'

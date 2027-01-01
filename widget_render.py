@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+import widget_loot
 
 
 WIDTH, PANEL_HEIGHT = 228, 70
@@ -133,6 +134,8 @@ def _asset(name):
     path = _ART / (name + '.png')
     with Image.open(path) as image:
         asset = image.convert('RGBA')
+    if name == 'running':
+        widget_loot.empty_tray(asset)
     # 高分辨率原画按比例适配小窗上半部，避免超出边界挡住状态和计数。
     if name in _STATES and asset.size != _xy(WIDTH, _ART_HEIGHT):
         asset.thumbnail(_xy(WIDTH, _ART_HEIGHT), Image.Resampling.LANCZOS)
@@ -214,7 +217,7 @@ def _tea_counts(state):
 
 
 @lru_cache(maxsize=2)
-def _frame(phase, reason, completed, total, size, pausing, characters):
+def _frame(phase, reason, completed, total, size, pausing, characters, loot):
     _, glyph, tone = _STATES['paused' if pausing else phase]
     accent, ink = _COLORS[tone]
     canvas = Image.new('RGBA', _xy(WIDTH, HEIGHT))
@@ -223,7 +226,10 @@ def _frame(phase, reason, completed, total, size, pausing, characters):
                           13 * _S, '#ffffff', '#c9d7da', _S)
     if characters:
         pose = {'idle': 'paused', 'loading': 'running', 'slow_load': 'running'}.get(phase, phase)
-        canvas.alpha_composite(_asset(pose), _art_position(pose))
+        art = _asset(pose)
+        if pose == 'running':
+            art = widget_loot.fill_tray(art, loot, _asset)
+        canvas.alpha_composite(art, _art_position(pose))
     pen.ellipse(_xy(14, 121, 29, 136), fill=accent)
     canvas.alpha_composite(_asset(glyph), _xy(15, 122))
     x = _runs(pen, completed, total)
@@ -240,7 +246,7 @@ def _frame(phase, reason, completed, total, size, pausing, characters):
     return canvas.resize(size, Image.Resampling.LANCZOS)
 
 
-def render(snapshot, scale=1.0):
+def render(snapshot, scale=1.0, *, drop=None):
     """Return a fresh RGBA frame. A ticking clock only redraws its own text."""
     phase = snapshot.get('phase')
     if phase not in _STATES:
@@ -257,7 +263,13 @@ def render(snapshot, scale=1.0):
     size = round(WIDTH * scale), round(height * scale)
     values = (snapshot.get('planned',snapshot.get('completed')), snapshot.get('total'))
     values = tuple(v if type(v) is int and 0 <= v <= 9999999 else None for v in values)
-    frame = _frame(phase, reason, *values, size, snapshot.get('pausing', ''), characters).copy()
+    mining = characters and phase in widget_loot.MINING
+    loot = widget_loot.totals(snapshot) if mining else (0, 0)
+    frame = _frame(phase, reason, *values, size, snapshot.get('pausing', ''), characters,
+                   widget_loot.tray(loot)).copy()
+    if mining and snapshot.get('lootDrops') is not False:
+        widget_loot.ground(frame, loot, _asset, frame.width / 1822,
+                           _art_position('running')[1] * scale / _S, round(_ART_HEIGHT*scale), drop)
     clock = Image.new('RGBA', _xy(119, 20), 'white')
     time = elapsed_text(snapshot.get('elapsed'))
     font = _font('medium', 14)

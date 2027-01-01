@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 from typing import Callable, Any
 
+import admission
 import bridge
 import diagnostics
 import ds_recovery as ds
@@ -135,6 +136,14 @@ def _observe(run: Run, batch: Batch, count: int):
         tracker = watch.launch(run.dev, count, run.log, batch.commit, run.cancelled,
                                score_base=base, **options)
         result = Report(count, tracker)
+    except admission.OutOfPasses as exc:
+        recorded = run.extra_count - extra_before if batch.extra else run.number - start
+        if exc.review:
+            raise
+        if exc.won != recorded or bridge.state()['device_running']:
+            raise admission.OutOfPasses(review='本批结算或 BBC 状态不一致。') from exc
+        run.sent = False
+        raise
     except (overflow.Full, relaunch.Exited, ds.Lost, stalled_game.Interrupted) as exc:
         if batch.extra:
             if not isinstance(exc, overflow.Full):

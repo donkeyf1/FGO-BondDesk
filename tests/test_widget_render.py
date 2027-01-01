@@ -131,10 +131,12 @@ class WidgetRender(TestCase):
         self.assertGreaterEqual(diff[0], 97)
         self.assertGreaterEqual(diff[1], 152)
 
-    def test_totals_and_supply_are_hover_only(self):
+    def test_targets_and_supply_are_hover_only(self):
         summary = dict(self.sample, apples=dict(gold=1,silver=0,blue=3,copper=14,stones=2),
-                       applesEstimated=True,applesUnknown=2,quartz=115,cards=9)
-        self.assertEqual(widget.render(self.sample).tobytes(),widget.render(summary).tobytes())
+                       applesEstimated=True,applesUnknown=2,quartz=115,cards=9,quartzTarget=210,cardsTarget=12)
+        same_loot = dict(self.sample,quartz=115,cards=9)
+        self.assertEqual(widget.render(same_loot).tobytes(),widget.render(summary).tobytes())
+        self.assertNotEqual(widget.render(self.sample).tobytes(),widget.render(summary).tobytes())
         with patch.object(widget,'_text', wraps=widget._text) as draws:
             tip = widget.render_details(summary)
         texts = [args[3] for args,_ in draws.call_args_list]

@@ -60,6 +60,9 @@ def view(a,clean,stage,*,screen='',info=False,context=None):
         return regions(a,(231,88,422,150),(226,646,417,689))
     if screen=='uncertain':
         return regions(a,(1008,0,1280,88),(539,120,756,164))
+    if stage=='戴冠战入场':
+        # 只保留标题、入场提示、问句与按钮。个人资源、背包和底栏不参与定位。
+        return regions(a,(392,86,902,145),(348,161,949,249),(281,456,994,607))
     if stage=='中断战斗':
         return regions(a,(380,272,900,403),(340,510,537,595),(740,511,940,595))
     if stage in ('梦火目标恢复','梦火页面','梦火已提交'):

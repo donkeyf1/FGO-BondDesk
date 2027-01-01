@@ -5,6 +5,7 @@ import json
 import os
 import time
 
+import admission
 import batchcfg
 import bridge
 import device
@@ -227,6 +228,8 @@ def _dispatch(task: Run, due: str) -> Result:
                 result = run_entry.to_team(task, entry, due)
                 if result.action is Action.NEXT:
                     result = stage_task.execute(task)
+        except admission.OutOfPasses:
+            raise
         except RuntimeError as exc:
             if not run_recovery.prepare_retry(task,before,exc):raise
             continue
@@ -292,6 +295,16 @@ def run(mode, bundle, first, last, serial, log, cancelled, progress, ack=False, 
             # 本次没有接管战斗、补给或推进局数，保留旧断点供切回原设备后继续。
             raise
         except Exception as exc:
+            if (isinstance(exc, admission.OutOfPasses) and exc.won is None and not task.sent
+                    and task.info.get('pending') and task.number == task.first):
+                raise RuntimeError('风暴罐不足。已保留上次待核实的进度，请补充后再核对。') from exc
+            if (isinstance(exc, admission.OutOfPasses) and not exc.review and not task.sent and not task.feeding
+                    and not task.live_battle and not task.in_battle and not task.dev.bbc_active
+                    and not (task.meter and task.meter.pending)
+                    and task.bundle.get('_resume_fight') != task.number):
+                msg = f'风暴罐不足，已暂停。第 {task.number} 局未出击，补充后请关闭游戏提示，从第 {task.number} 局继续。'
+                task.checkpoint('paused', msg)
+                return msg
             if task.bundle.get('_claim_bond') is True and task.number==task.first and not task.sent:
                 # 补记核验失败时保留原始战斗断点，允许画面稳定后重试。
                 raise

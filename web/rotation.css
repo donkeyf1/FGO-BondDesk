@@ -47,8 +47,9 @@
 #rot-config-range {font-size:12px;font-weight:400;color:var(--muted)}
 .rot-config-body {display:grid;gap:12px;min-width:0;margin-top:12px}
 #widget-settings {background:#f0f7f6;border:1px solid #d3e6e1;border-radius:10px;padding:12px 14px;margin:14px 0}
-#widget-settings .actions {gap:14px}
-#widget-settings .check {font-size:13px;cursor:pointer}
+#widget-settings .actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px;width:100%;margin:3px 0 4px}
+@media (max-width:460px) {#widget-settings .actions {grid-template-columns:1fr}}
+#widget-settings .check {align-items:center;font-size:13px;cursor:pointer}
 #widget-settings .check:has(:disabled) {opacity:.55;cursor:default}
 #widget-settings input {appearance:none;width:32px;height:18px;margin:0;border:0;border-radius:12px;background:#92a4ae;position:relative;cursor:inherit}
 #widget-settings input::after {content:'';position:absolute;top:3px;left:3px;width:12px;height:12px;border-radius:50%;background:white}

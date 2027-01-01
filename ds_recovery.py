@@ -434,6 +434,10 @@ def advise(dev,a,stage,quest,*,lantern_context=None,history=(),cause=None):
         pair=[str(answer.get(k,'')) for k in ('before','after')]
         levels=' · '+' → '.join(pair) if all(re.fullmatch(r'1[0-5]/1[0-5]',v) for v in pair) else ''
         point=(point if act in ('close','retry','open_limit','confirm_limit') else '')+' · '+reason+levels
+    if stage==ds_steps.GRAND_ENTRY:
+        reasons={'match':'入场提示符合目标','loading':'画面加载中','arrived':'已经到达',
+                 'mismatch':'关卡不符','unavailable':'按钮不可用或提示不足','unclear':'画面不清'}
+        point+=' · '+reasons.get(str(answer.get('reason')),'未给出分类')
     if act=='wait' and (thumb:=_wait_frame(a)) is not None:
         dev._ds_last_wait=(stage,quest['name'],time.monotonic(),thumb)
     dev.log('DeepSeek · '+stage+' · 建议'+ACTIONS[act]+point)
@@ -563,6 +567,7 @@ def incident(dev,a,stage):
 @widget_events.scoped(None)
 def fallback(dev,a,stage,*,lantern_context=None,ready=None,cause=None):
     """一轮只执行一个本地核实的动作。点击改变页面后才请求下一步。"""
+    if stage==ds_steps.GRAND_ENTRY:return False  # 只有持有本次选关记录的专用入口能发起。
     quest=getattr(dev,'ds_quest',None)
     if not isinstance(quest,dict) or not enabled() or dev.bbc_active or dev.cancelled():
         if stage.startswith('梦火'):
@@ -618,6 +623,57 @@ def fallback(dev,a,stage,*,lantern_context=None,ready=None,cause=None):
     finally:
         dev._ds_in_step=False
         dev._ds_last_change=None
+
+@widget_events.scoped(None)
+def grand_entry(dev,a,expected,doubt):
+    """仅供原关卡入场流程使用。返回真只表示已处理点击，后续页面仍由回关循环识别。"""
+    import navigation as nav, questguard, diagnostics
+    stage=ds_steps.GRAND_ENTRY
+    action=ds_steps.GRAND_ACTION
+    def eligible():
+        quest=getattr(dev,'ds_quest',None)
+        return (isinstance(quest,dict) and quest.get('ap') in (40,'40') and expected
+                and questguard.grand_dialog_title(quest.get('name'))==expected
+                and not dev.bbc_active and not dev.cancelled() and enabled())
+    if (doubt not in ds_steps.GRAND_DOUBTS or not eligible()
+            or getattr(dev,'_ds_in_step',False) is True):return False
+    dev._ds_in_step=True
+    dev._ds_last_change=None
+    try:
+        diagnostics.ds_begin(stage,doubt)
+        for attempt in range(2):
+            try:
+                answer=advise(dev,a,stage,dev.ds_quest,cause=doubt)
+            except RuntimeError:
+                if not eligible():raise
+                dev.guard()
+                dev.log('戴冠战入场 · 暂未取得有效建议，继续本地复查。')
+                return False
+            if not eligible():return False
+            if answer.get('action')!='wait' or attempt:break
+            # 静态入场框有时被当成加载页。只再问一次，已切页则直接交回主循环。
+            time.sleep(1.2)
+            if not eligible():return False
+            a=nav._grand_fresh(dev,a,expected,'任务开始')
+            if a is None or not eligible():return False
+        if answer.get('action')!=action:
+            dev.log('戴冠战入场 · 未收到明确入场建议，不点击，交回本地复查。')
+            return False
+        x,y=answer.get('x'),answer.get('y')
+        if (questguard.grand_dialog_title(answer.get('name'))!=expected
+                or type(x)!=int or type(y)!=int or not (760<=x<=920 and 545<=y<=584)
+                or answer.get('reason') not in (None,'match')):
+            dev.log('戴冠战入场 · 建议的关卡、难度、按钮位置或判断结果不符，未点击。')
+            return False
+        fresh=nav._grand_fresh(dev,a,expected,'任务开始')
+        if fresh is None or not eligible():
+            dev.log('戴冠战入场 · 画面或任务已变化，丢弃旧建议。')
+            return False
+        return _checked_tap(dev,stage,action,x,y,fresh)
+    finally:
+        dev._ds_in_step=False
+        dev._ds_last_change=None
+
 
 def lantern_point(dev,a,feed,action):
     """仅供原有梦火授权流程在异常重入时定位。这里没有提交或通用点击入口。"""

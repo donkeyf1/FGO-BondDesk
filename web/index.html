@@ -128,7 +128,7 @@
 </dialog>
 <dialog class="desk-dialog" id="desk-about" aria-labelledby="desk-about-title">
   <div class="desk-dialog-head"><h2 id="desk-about-title">关于羁绊手帐</h2><button type="button" class="desk-close" id="about-close" aria-label="关闭关于">×</button></div>
-  <p class="note">FGO Bond Desk · Windows x64 · 1.1.3 正式版</p>
+  <p class="note">FGO Bond Desk · Windows x64 · 1.1.4 正式版</p>
   <button type="button" id="release-about" class="desk-link" aria-haspopup="dialog" hidden>检查更新</button>
   <div class="desk-safety">
     <strong>桌面版开发与维护 · <span id="author-name">donkey</span></strong>
@@ -144,11 +144,13 @@
       <strong>周回小窗</strong>
       <div class="actions">
         <label class="check"><input type="checkbox" id="widget-visible" role="switch">显示桌面小窗</label>
-        <label class="check"><input type="checkbox" id="widget-characters" role="switch" checked disabled>显示咕哒子和玛修</label>
         <label class="check"><input type="checkbox" id="widget-topmost" role="switch" disabled>始终置顶</label>
+        <label class="check"><input type="checkbox" id="widget-characters" role="switch" checked disabled>显示咕哒子和玛修</label>
+        <label class="check"><input type="checkbox" id="widget-loot-drops" role="switch" checked disabled aria-describedby="widget-drop-note">收获掉落动画</label>
       </div>
     </div>
-    <p>悬停查看圣晶石、羁绊礼装和梦火进度。拖动可移动小窗，右键可预约本局结束后暂停、立即暂停、继续周回或切换置顶。</p>
+    <p id="widget-drop-note">关闭掉落动画后，圣晶石和礼装只显示在盾牌上。悬停可查看全部收益。</p>
+    <p>拖动小窗可调整位置。右键可预约本局结束后暂停、立即暂停、继续周回或切换置顶。</p>
     <p id="widget-warning" role="status" hidden></p>
     <p id="widget-busy-note" hidden>周回期间只可调整小窗，其他设置在任务停止后可用。</p>
   </section>
@@ -228,7 +230,7 @@
     <label class="check"><input id="release-auto" type="checkbox" checked>启动时自动检查更新</label>
   </div>
   <div class="desk-dialog-head"><button type="button" id="desk-forget" class="desk-link">清除本机账号缓存</button><button type="button" class="primary" id="desk-save">完成</button></div>
-  <p class="desk-foot">羁绊手帐 · Windows 1.1.3 正式版 · 非官方工具<span id="desk-build"></span><br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
+  <p class="desk-foot">羁绊手帐 · Windows 1.1.4 正式版 · 非官方工具<span id="desk-build"></span><br><button type="button" class="desk-link" id="about-open">关于与视频教程 · donkey</button></p>
 </dialog>
 <dialog class="desk-dialog" id="desk-picker" aria-labelledby="pick-title">
   <div class="desk-dialog-head"><h2 id="pick-title">选择历史数据</h2><button type="button" id="pick-close" class="desk-close" aria-label="关闭">×</button></div>

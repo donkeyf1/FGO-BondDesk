@@ -40,7 +40,8 @@ class RunDisplayTests(TestCase):
         self.assertFalse(state['visible'])
         self.assertTrue(state['running'])
         self.assertEqual(state['elapsedMs'], 91000)
-        self.assertEqual(json.loads(self.display.path.read_text()), dict(visible=False, topmost=True, characters=True))
+        self.assertEqual(json.loads(self.display.path.read_text()),
+                         dict(visible=False, topmost=True, characters=True, lootDrops=True))
         other = RunDisplay(self.root, factory=self.factory)
         other.restore()
         self.assertTrue(other.state()['topmost'])
@@ -69,7 +70,7 @@ class RunDisplayTests(TestCase):
         self.display._menu('unpin', {})
         self.display._closed()
         self.assertEqual(json.loads(self.display.path.read_text()),
-                         dict(visible=False, topmost=False, characters=False))
+                         dict(visible=False, topmost=False, characters=False, lootDrops=True))
         other = RunDisplay(self.root, factory=self.factory)
         other.restore()
         self.assertFalse(other.snapshot()['characters'])
@@ -79,6 +80,37 @@ class RunDisplayTests(TestCase):
                 self.jobs.api(dict(prefs, characters=invalid))
         self.assertFalse(self.jobs.api(dict(op='widget-settings'))['characters'])
         self.assertTrue(self.jobs.api(dict(prefs, characters=True))['characters'])
+
+    def test_drop_preference_migrates_and_persists_through_menu_and_restart(self):
+        self.display.path.write_text('{"visible": true, "topmost": false, "characters": true}')
+        self.display.restore()
+        self.assertTrue(self.jobs.api(dict(op='widget-settings'))['lootDrops'])
+        self.start()
+        self.jobs.busy = True
+        prefs = dict(op='widget-settings', visible=True, topmost=False, characters=True, lootDrops=False)
+        self.assertFalse(self.jobs.api(prefs)['lootDrops'])
+        self.assertFalse(self.jobs.api(dict(op='state'))['widget']['lootDrops'])
+        state = self.display.snapshot()
+        self.assertFalse(state['lootDrops'])
+        self.assertEqual((state['quartz'], state['cards']), (32, 2))
+        self.display._menu('pin', {})
+        self.assertTrue(self.display.state()['topmost'])
+        self.assertFalse(self.jobs.api(dict(op='widget-settings', visible=True,
+                                           topmost=True, characters=False))['lootDrops'])
+        self.display._closed()
+        self.assertEqual(json.loads(self.display.path.read_text()),
+                         dict(visible=False, topmost=True, characters=False, lootDrops=False))
+        other = RunDisplay(self.root, factory=self.factory)
+        other.restore()
+        self.assertFalse(other.snapshot()['lootDrops'])
+        for bad in (None, 'false', 0, 1):
+            with self.assertRaises(ValueError):
+                self.jobs.api(dict(prefs, lootDrops=bad))
+        self.assertFalse(self.display.state()['visible'])
+        self.assertFalse(self.display.state()['lootDrops'])
+        self.assertTrue(self.jobs.api(dict(prefs, lootDrops=True))['lootDrops'])
+        self.assertTrue(self.display.snapshot()['lootDrops'])
+        self.assertFalse(self.jobs.stop.is_set())
 
     def test_shared_clock_survives_scopes_and_freezes_on_finish(self):
         for pause, error, final in [(True, True, 'paused'), (False, True, 'error'), (False, False, 'done')]:

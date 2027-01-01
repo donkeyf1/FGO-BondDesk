@@ -2,6 +2,7 @@
 import hashlib
 import re
 import time
+import admission
 import bridge
 import deskcfg
 import device
@@ -163,6 +164,8 @@ def inspect_entry(run: Run, startup_exit, due):
             run.log(f'按原方案第 {run.first} 局的重登断点恢复，优先续接原战斗。')
         run_recovery.resume_game(run,allow_battle=allow_battle,acknowledged=run.ack)
     entry = _entry_frame(dev)[1]
+    if admission.refused(dev, entry, run.quest):
+        raise admission.OutOfPasses()
     # 玩家可能从保管室、变还或强化分类页启动。只有明确空选、无未结算战斗、
     # 无补给待核实、无正在运行的 BBC 时才允许沿原关卡路线返回。
     from_inventory = False
@@ -293,6 +296,24 @@ def claim(run: Run, entry, due) -> Result:
     return NEXT
 
 
+def _grand_entry_start(run, image, due):
+    """自动运行可从目标的入场框开始，或接回旧版同一局的断点。"""
+    if due or run.quest.get('ap') not in (40,'40'):return False
+    expected=navigation.questguard.grand_dialog_title(run.quest.get('name'))
+    if not expected:return False
+    info=run.info
+    new=not info and run.first==1
+    paused=(run.first>1 and info and info.get('state')=='paused' and info.get('next')==run.first
+            and info.get('pending') is False and info.get('last')==run.last
+            and str(info.get('reason','')).startswith('换段时未能确认结算'))
+    if (not (new or paused) or run.number!=run.first or run.in_battle or run.live_battle or run.sent
+            or any(info.get(k) for k in ('resumeLogin','battlePaused','unsettledBattle','apListPaused'))
+            or (run.meter and run.meter.pending) or run.dev.bbc_active or run.cancelled() or run.returned):return False
+    decision=navigation._grand_read(image,expected)
+    # 新方案没有此前的选关记录，只接清晰匹配的正常入场，不接补给或模糊画面。
+    return bool(decision and (not new or decision==('任务开始','')))
+
+
 def to_team(run: Run, entry, due) -> Result:
     dev, info, bundle = run.dev, run.info, run.bundle
     if run_recovery.if_full(run).action is Action.NEXT:
@@ -343,12 +364,20 @@ def to_team(run: Run, entry, due) -> Result:
             run.services.refresh_apple(dev)
             run.log(f'已核对存档，处理上一局的升绊奖励，从第 {run.first} 局恢复，不重复计数。')
             back()
+        elif not info and run.first==1 and _grand_entry_start(run,entry,due):
+            bridge.assist_ready()
+            run.services.refresh_apple(dev)
+            back(resume_grand=True)
         elif info and info['next'] == run.first and info['state'] in ('ready', 'done', 'paused') and not info['pending']:
             _, image, page = dev.snap()
             screen = navigation.rv.detect_frame(image)
             if page != 'confirm' and ((screen['kind'] in ('victory', 'loot', 'repeat') and screen['proof'])
                                       or (run.first > 1 and (screen['kind'] == 'friend' or screen.get('bond_reward')))):
                 back()
+            elif (not page and screen['kind']=='unknown' and _grand_entry_start(run,image,due)):
+                bridge.assist_ready()
+                run.services.refresh_apple(dev)
+                back(resume_grand=True)
             elif (page != 'confirm' and bundle.get('_session') and screen['kind']=='unknown'
                   and (navigation.last_quest(image,run.quest) or navigation.scroll_list(dev,image,run.quest))):
                 back(verified_list=True)

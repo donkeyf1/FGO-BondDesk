@@ -1084,21 +1084,26 @@ function widgetControls(w){
   if((w.revision??0)>=(widgetPrefs?.revision??0))widgetPrefs=w;
   if(widgetSaving)return;
   const visible=ui('widget-visible'), pinned=ui('widget-topmost'), characters=ui('widget-characters');
+  const drops=ui('widget-loot-drops');
   visible.checked=!!widgetPrefs.visible;
   visible.disabled=false;
   pinned.checked=!!widgetPrefs.topmost;
   characters.checked=widgetPrefs.characters!==false;
+  drops.checked=widgetPrefs.lootDrops!==false;
   characters.disabled=pinned.disabled=!visible.checked;
+  drops.disabled=!visible.checked||!characters.checked;
   text('widget-warning',widgetPrefs.error||'');
   show('widget-warning',!!widgetPrefs.error);
 }
 async function saveWidget(){
   if(widgetSaving)return;
   const visible=ui('widget-visible'), pinned=ui('widget-topmost'), characters=ui('widget-characters');
-  widgetSaving=visible.disabled=pinned.disabled=characters.disabled=true;
+  const drops=ui('widget-loot-drops');
+  widgetSaving=visible.disabled=pinned.disabled=characters.disabled=drops.disabled=true;
   let state;
   try{
-    state=await call('widget-settings',{visible:visible.checked,topmost:pinned.checked,characters:characters.checked});
+    state=await call('widget-settings',{visible:visible.checked,topmost:pinned.checked,
+      characters:characters.checked,lootDrops:drops.checked});
   }catch(e){
     state={...widgetPrefs,error:e.message};
   }finally{
@@ -1184,7 +1189,8 @@ function pushWidgetRewards(rec,s,state){
 }
 function connectData(){
   const dlg=ui('desk-options');
-  ui('widget-visible').onchange=ui('widget-topmost').onchange=ui('widget-characters').onchange=saveWidget;
+ui('widget-visible').onchange=ui('widget-topmost').onchange=ui('widget-characters').onchange=
+  ui('widget-loot-drops').onchange=saveWidget;
   const pick=ui('desk-picker');
   ui('install-kit').onclick=async()=>{
     if(!confirm('从 MaaFgo 的 GitHub 发布页获取约 492 MB 的 Windows x64 MXU 官方压缩包？需要至少 1.6 GB 可用空间。校验后只提取识别和通信组件，保存在本机，不上传账号数据。'))return;

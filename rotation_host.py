@@ -493,9 +493,10 @@ class Jobs:
                     if mode=='auto':
                         stopped=stopped or self.control.stopped
                         saved=info(k)
-                        resume=(stopped or need or failed) and first<=saved.get('next',first)<=last
-                        diagnostics.finish(need,stopped,failure=failed)
-                        self.display.finish(stopped,need or failed,text,can_resume=resume)
+                        held=not failed and not need and saved.get('state')=='paused' and saved.get('reason')==text
+                        resume=(held or stopped or need or failed) and first<=saved.get('next',first)<=last
+                        diagnostics.finish(need or held,stopped,failure=failed)
+                        self.display.finish(stopped or held,need or failed,text,can_resume=resume)
                     self.failed=need
                     self.line=text
                     self.log(text)
@@ -510,10 +511,11 @@ class Jobs:
         if isinstance(op,str) and op.startswith('release-'):
             return self.updates.api(d)
         if op=='widget-settings':
-            if 'characters' in d:
-                return self.display.configure(d.get('visible'),d.get('topmost'),characters=d['characters'])
-            if 'visible' not in d and 'topmost' not in d:return self.display.state()
-            return self.display.configure(d.get('visible'),d.get('topmost'))
+            options={}
+            if 'characters' in d:options['characters']=d['characters']
+            if 'lootDrops' in d:options['loot_drops']=d['lootDrops']
+            if 'visible' not in d and 'topmost' not in d and not options:return self.display.state()
+            return self.display.configure(d.get('visible'),d.get('topmost'),**options)
         if op=='widget-rewards':
             return dict(accepted=self.display.update_rewards(d))
         if op=='widget-wait':

@@ -241,6 +241,80 @@ class WidgetDesktop(unittest.TestCase):
         self.assertFalse(self.u.IsWindow(view.tip))
         self.assertFalse(self.errors)
 
+    def test_shield_drops_stop_and_do_not_replay_when_shown_again(self):
+        self.state.update(job='one',key='plan',quartz=12,cards=6)
+        self.window.configure(True, False)
+        self.wait(lambda: self.window._window and self.window._window.shown)
+        view = self.window._window
+        original = view._blit
+        origin = view.xy,view.size
+        frames = []
+        def capture(hwnd, image, point):
+            original(hwnd,image,point)
+            if hwnd == view.hwnd:
+                frames.append(hash(image.tobytes()))
+        view._blit = capture
+        self.state.update(quartz=30,cards=9)
+        view.wake()
+        self.wait(lambda: len(set(frames)) >= 3)
+        self.wait(lambda: view.spill.active is None and
+                  frames[-1] == hash(ww._render(self.state,view.last[0],view.spill.scene(9)).tobytes()))
+        self.assertNotEqual(frames[-1],hash(ww._render(self.state,view.last[0]).tobytes()))
+        self.assertEqual((view.xy,view.size), origin)
+        final_count = len(frames)
+        time.sleep(.3)
+        self.assertEqual(len(frames),final_count)
+        self.state.update(elapsed=80)
+        view.wake()
+        self.wait(lambda: len(frames)>final_count)
+        self.assertEqual(frames[-1],hash(ww._render(
+            self.state,view.last[0],view.spill.scene(10)).tobytes()))
+        self.window.configure(False,False)
+        self.wait(lambda: not self.u.IsWindowVisible(view.hwnd))
+        self.state.update(quartz=90,cards=15)
+        self.window.configure(True,False)
+        self.wait(lambda: view.shown and view.last and view.last[1]==self.state)
+        self.assertIsNone(view.spill.active)
+        self.assertFalse(self.errors)
+
+    def test_switch_removes_ground_immediately_and_stops_repainting(self):
+        self.state.update(job='one',key='plan',quartz=12,cards=6,lootDrops=True)
+        self.window.configure(True, False)
+        self.wait(lambda: self.window._window and self.window._window.shown)
+        view = self.window._window
+        original = view._blit
+        origin = view.xy,view.size
+        tray = hash(ww._render(self.state,view.last[0]).tobytes())
+        frames = []
+        def capture(hwnd,image,point):
+            original(hwnd,image,point)
+            if hwnd == view.hwnd:
+                frames.append(hash(image.tobytes()))
+        view._blit = capture
+        def change(**kwargs):
+            self.state.update(kwargs)
+            view.wake()
+            self.wait(lambda: view.last and view.last[1] == self.state)
+        change(quartz=120,cards=40)
+        self.wait(lambda: len(set(frames))>=3)
+        self.assertIsNotNone(view.spill.active)
+        change(lootDrops=False)
+        self.assertEqual(frames[-1],tray)
+        self.assertIsNone(view.spill.active)
+        change(quartz=121,cards=41)
+        self.assertEqual(frames[-1],tray)
+        stopped = len(frames)
+        time.sleep(.3)
+        self.assertEqual(len(frames),stopped)
+        change(lootDrops=True)
+        self.assertIsNone(view.spill.active)
+        self.assertNotEqual(frames[-1],tray)
+        self.assertEqual(frames[-1],hash(ww._render(self.state,view.last[0],view.spill.scene(0)).tobytes()))
+        change(quartz=122)
+        self.assertIsNotNone(view.spill.active)
+        self.assertEqual((view.xy,view.size),origin)
+        self.assertFalse(self.errors)
+
     def test_failed_render_allows_retry(self):
         def broken():
             raise RuntimeError('broken-private-state')

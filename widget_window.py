@@ -8,6 +8,8 @@ import struct
 import threading
 import time
 
+from widget_loot import Spill
+
 
 def _load_placement(path):
     try:
@@ -50,9 +52,9 @@ def _clamp(point, size, work):
     return max(left, min(x, max_x)), max(top, min(y, max_y))
 
 
-def _render(state, scale):
+def _render(state, scale, drop=None):
     from widget_render import render
-    return render(state, scale=scale)
+    return render(state, scale=scale, drop=drop)
 
 
 def _detail_position(xy, size, tip, work, gap):
@@ -139,7 +141,7 @@ class WidgetWindow:
 
 
 _REFRESH = 0x8000 + 61
-_TICK, _DRAG, _TITLE = 1, 2, 3
+_TICK, _DRAG, _TITLE, _SPILL = 1, 2, 3, 4
 _WM_TIMER, _WM_CLOSE = 0x113, 0x10
 _WM_MOUSEMOVE, _WM_MOUSEHOVER, _WM_MOUSELEAVE = 0x200, 0x2a1, 0x2a3
 _TME_HOVER, _TME_LEAVE, _TME_CANCEL = 1, 2, 0x80000000
@@ -183,6 +185,7 @@ class _Overlay:
         self.tracking = self.hover = False
         self.title_strip = self.tip_frame = None
         self.title_since = 0.
+        self.spill = Spill()
         self.drag = self.pinned = self.last = self.error = None
         self.size = (1, 1)
         legacy, self.panel = _load_placement(owner.position_file)
@@ -376,6 +379,8 @@ class _Overlay:
             stopped, visible, pinned = self.owner._stopped, self.owner._visible, self.owner._topmost
         if stopped or not visible:
             self._hide_tip()
+            self.u.KillTimer(self.hwnd, _SPILL)
+            self.spill.suspend()
             if self.menu_active:
                 self.u.EndMenu()
             self._stop_drag()
@@ -392,7 +397,17 @@ class _Overlay:
         scale = self._scale()
         state = dict(self.owner.snapshot())
         if self.last != (scale, state):
-            self._paint(_render(state, scale), scale)
+            now = time.monotonic()
+            playing = self.spill.active is not None
+            self.spill.observe(state, now)
+            drop = self.spill.scene(now)
+            if self.spill.active and not playing:
+                if not self.u.SetTimer(self.hwnd, _SPILL, 32, None):
+                    self.spill.active = None
+                    drop = self.spill.scene(now)
+            elif playing and not self.spill.active:
+                self.u.KillTimer(self.hwnd, _SPILL)
+            self._paint(_render(state, scale, drop), scale)
             self.last = scale, state
             if self.hover:
                 self._show_tip()
@@ -404,6 +419,19 @@ class _Overlay:
             self.u.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE
             _check(self.u.SetTimer(self.hwnd, _TICK, 250, None))
             self.shown = True
+
+    def _drop_frame(self):
+        # 仅复用上次快照，落地即停止计时。不会提高对周回线程的轮询频率。
+        if not self.spill.active or not self.shown:
+            return
+        drop = self.spill.scene(time.monotonic())
+        if not self.spill.active:
+            self.u.KillTimer(self.hwnd, _SPILL)
+        if self.drag is not None or not self.last:
+            self.last = None
+            return
+        scale, state = self.last
+        self._blit(self.hwnd, _render(state, scale, drop), self.xy)
 
     def _move(self):
         point = w.POINT()
@@ -474,6 +502,8 @@ class _Overlay:
                 self._refresh()
             elif message == _WM_TIMER and param == _TITLE:
                 self._scroll_title()
+            elif message == _WM_TIMER and param == _SPILL:
+                self._drop_frame()
             elif message == _WM_CLOSE:
                 with self.owner._lock:
                     manual = self.owner._visible and not self.owner._stopped
